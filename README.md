@@ -122,6 +122,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_ab_edge_cas
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_view_transform.ps1   #  7 checks: independent zoom/pan and ROI restore
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_vfr_sync.ps1         #  7 checks: VFR detection, duration, seek, step
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_eight_sources.ps1    #  7 checks: 8 sources, pause, memory, close
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stress_eight_4k60.ps1        # 7 checks: 8 x 4K60, GPU/VRAM sampling, clock tracking
 ```
 
 They bring the application window to the foreground while running and report PASS/FAIL plus an exit code.
@@ -155,6 +156,7 @@ Test the resulting `portable\VideoCompareStudio` folder on a clean Windows machi
 - [`docs/hdr_pipeline.md`](docs/hdr_pipeline.md)
 - [`docs/hdr_color_pipeline.md`](docs/hdr_color_pipeline.md) — detailed HDR requirements and acceptance matrix
 - [`docs/phase3_multi_source.md`](docs/phase3_multi_source.md)
+- [`docs/performance_4k60.md`](docs/performance_4k60.md) — 8 × 4K60 H.264 / HEVC Main10 stress results
 - [`docs/gpu_hardware_decode_4060ti.md`](docs/gpu_hardware_decode_4060ti.md) — D3D11VA path, expected decode policy and diagnostics
 - [`docs/phase3_validation_prompt.md`](docs/phase3_validation_prompt.md)
 - [`docs/harness_workflow.md`](docs/harness_workflow.md)

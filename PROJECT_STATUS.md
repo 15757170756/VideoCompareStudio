@@ -103,6 +103,7 @@ This is source-level behavior only until the Windows manual validation cases in 
 | Independent view / ROI restore | **Passed** 2026-11-28: `scripts/validate_view_transform.ps1`, 7/7 (unlinked zoom, Candidate view on Shift, exact Reference ROI restore) |
 | VFR / mixed frame rate | **Passed** 2026-11-28: `scripts/validate_vfr_sync.ps1`, 7/7 (VFR flag, shorter-source duration, PTS seek, mixed playback, frame step) |
 | Eight-source short-run stability | **Passed** 2026-11-28: `scripts/validate_eight_sources.ps1`, 7/7 (8 sources, GPU=6/CPU=2, 649 MB working set, pause, clean close) |
+| Eight × 4K60 (H.264 and HEVC Main10) | **Passed** 2026-11-28: `scripts/stress_eight_4k60.ps1`, 7/7 each; 8/8 D3D11VA, 10 s clock delta ≤ 205 ms, decoder 79–94 %, VRAM peak 4.9 GB / 7.6 GB of 8 GB. See `docs/performance_4k60.md` |
 | Canon R6 HEVC 10-bit 4:2:2 PQ sample | Not run |
 | HDR display validation on HDR and SDR monitors | Not run |
 | Portable folder on clean Windows machine | Not run |

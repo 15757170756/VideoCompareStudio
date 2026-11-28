@@ -40,7 +40,9 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
 - [-] **P1.2 — Eight-source stability**
   - Load 8 × 1080p clips, play/pause/seek/step repeatedly, close and reload sources.
   - Track CPU, GPU, RAM, VRAM, queue depth, dropped/late frames and decoder errors.
-  - Verified 2026-11-28 (`validate_eight_sources.ps1`, 7/7): 8 concurrent sources (6 D3D11VA, 2 software), 4 s playback, pause stability, 649 MB working set, clean close; screenshot `build/eight_sources.png`. Remaining: 8×1080p uniform set, repeated seek/step cycles, 30-minute soak, GPU/VRAM counters.
+  - Verified 2026-11-28 (`validate_eight_sources.ps1`, 7/7): 8 concurrent sources (6 D3D11VA, 2 software), 4 s playback, pause stability, 649 MB working set, clean close; screenshot `build/eight_sources.png`.
+  - 4K60 stress 2026-11-28 (`stress_eight_4k60.ps1`, 7/7 each): 8 × 4K60 H.264 and 8 × 4K60 HEVC Main10 both real-time (10 s clock delta ≤ 205 ms, decoder 79–85 % avg, 94 % peak), VRAM peak 4.9 GB / 7.6 GB of 8 GB. See `docs/performance_4k60.md`.
+  - Remaining: repeated seek/step cycles under 4K60, 30-minute soak, per-source dropped/late frame counters.
 - [ ] **P1.3 — Seek cancellation and queue flushing**
   - Rapidly change start frames and seek positions.
   - Ensure stale queued frames cannot appear after a newer seek request.
@@ -123,7 +125,8 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
 
 ## P6 — Release hardening
 
-- [ ] **P6.1 — Performance matrix**: 8×1080p60, mixed 4K, HEVC 10-bit 4:2:2, HDR clips.
+- [-] **P6.1 — Performance matrix**: 8×1080p60, mixed 4K, HEVC 10-bit 4:2:2, HDR clips.
+  - 2026-11-28: 8 × 4K60 H.264 and 8 × 4K60 HEVC Main10 measured real-time on RTX 4060 Ti (`docs/performance_4k60.md`). Remaining: 8 × 1080p60, HEVC 4:2:2, HDR sources.
 - [ ] **P6.2 — Long-run soak**: at least 60 minutes of playback and repeated load/close/seek cycles.
 - [ ] **P6.3 — Crash/resource audit**: FFmpeg references, D3D11 surfaces, COM lifetimes, threads, cancellation and shutdown.
 - [ ] **P6.4 — User documentation**: quick start, supported formats, decoder status, known limitations and troubleshooting.
