@@ -1,0 +1,112 @@
+#pragma once
+
+#include "compare/compare_engine.h"
+#include "media/decoder_session.h"
+#include "media/media_probe.h"
+#include "media/media_types.h"
+#include "sync/master_clock.h"
+
+#include <QMainWindow>
+#include <QEvent>
+#include <QFutureWatcher>
+#include <QVector>
+#include <QStringList>
+
+#include <array>
+
+class QTimer;
+
+namespace vcs {
+
+class D3D11Context;
+class MediaPanel;
+class VideoGrid;
+class TimelineWidget;
+class InspectorPanel;
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+
+public:
+    MainWindow(
+        const QString& ffmpegVersion,
+        bool ffmpegReady,
+        D3D11Context* d3d11Context,
+        QWidget* parent = nullptr);
+    ~MainWindow() override;
+
+    // Used by the command line entry point and tests to load sources without
+    // driving the Add-videos file dialog.
+    void openMediaFiles(const QStringList& paths);
+    // Starts master-clock playback once all sources finish their start-frame seek.
+    void startPlayback();
+
+private slots:
+    void addMediaFiles(const QStringList& paths);
+    void updateTimeline();
+    void onMediaProbeFinished();
+    void applyStartFrames(const QVector<qint64>& frameNumbers);
+    void onCompareSettingsChanged(int mode, int referenceSlot, int targetSlot,
+                                  double wipePosition, double overlayOpacity);
+    void onHdrSettingsChanged(int outputMode, int targetPeakNits, int toneMapMode);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    void buildUi();
+    void updateABSwapState();
+    void refreshMediaViews();
+    void startDecoderForSlot(int slot);
+    void updatePlaybackDuration();
+    void beginPlaybackWhenReady();
+    void updateDecoderStatus();
+    void updateComparisonPreview();
+    void updatePreviewRequirements();
+    bool anyStartSeekPending() const;
+
+    static constexpr int MaxSources = 8;
+
+    D3D11Context* d3d11Context_ = nullptr;
+    MediaPanel* mediaPanel_ = nullptr;
+    VideoGrid* videoGrid_ = nullptr;
+    TimelineWidget* timeline_ = nullptr;
+    InspectorPanel* inspector_ = nullptr;
+
+    QVector<MediaMetadata> mediaItems_;
+    MasterClock masterClock_;
+    std::array<DecoderSession, MaxSources> decoders_;
+    std::array<DecodedFramePtr, MaxSources> currentFrames_{};
+    std::array<qint64, MaxSources> sourceStartPtsUs_{};
+    std::array<bool, MaxSources> decoderStarted_{};
+    std::array<bool, MaxSources> sourceStartPending_{};
+    std::array<bool, MaxSources> forceNextFrame_{};
+    std::array<qint64, MaxSources> requestedStartFrames_{};
+
+    QTimer* uiTimer_ = nullptr;
+    QFutureWatcher<QVector<MediaProbeResult>>* probeWatcher_ = nullptr;
+
+    bool playWhenReady_ = false;
+    bool autoPlayRequested_ = false;
+    bool stepAnchorPending_ = false;
+    bool abFlickerEnabled_ = true;
+    bool shiftHeld_ = false;
+    int compareMode_ = static_cast<int>(CompareMode::Grid);
+    int referenceSlot_ = 0;
+    int targetSlot_ = 1;
+    double wipePosition_ = 0.5;
+    double overlayOpacity_ = 0.5;
+    int hdrOutputMode_ = 0;
+    int hdrTargetPeakNits_ = 600;
+    int hdrToneMapMode_ = 0;
+    qint64 lastCompareReferencePts_ = -1;
+    qint64 lastCompareTargetPts_ = -1;
+    int lastCompareMode_ = -1;
+    bool lastBlinkState_ = false;
+    bool hasLastCompareViews_ = false;
+    ViewTransform lastCompareReferenceView_;
+    ViewTransform lastCompareTargetView_;
+    QString lastDecoderStatus_;
+};
+
+} // namespace vcs

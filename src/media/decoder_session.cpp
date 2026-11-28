@@ -1,0 +1,1084 @@
+#include "media/decoder_session.h"
+
+#include "media/decode_planner.h"
+#include "render/d3d11_context.h"
+
+#include <QFileInfo>
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <limits>
+#include <utility>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/error.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/mathematics.h>
+#include <libavutil/pixfmt.h>
+#include <libswscale/swscale.h>
+}
+
+namespace vcs {
+namespace {
+
+QString ffmpegErrorString(int errorCode)
+{
+    char buffer[AV_ERROR_MAX_STRING_SIZE]{};
+    av_strerror(errorCode, buffer, sizeof(buffer));
+    return QString::fromLocal8Bit(buffer);
+}
+
+std::shared_ptr<AVFrame> ownFrame(AVFrame* frame)
+{
+    return std::shared_ptr<AVFrame>(frame, [](AVFrame* value) {
+        if (value) {
+            av_frame_free(&value);
+        }
+    });
+}
+
+} // namespace
+
+DecoderSession::~DecoderSession()
+{
+    stop();
+}
+
+bool DecoderSession::start(
+    const MediaMetadata& metadata, D3D11Context* d3d11Context, int activeHighResolutionStreams)
+{
+    stop();
+    metadata_ = metadata;
+    decodePath_ = metadata.filePath;
+    activeHighResolutionStreams_ = qMax(1, activeHighResolutionStreams);
+    selectedProxy_ = false;
+    d3d11Context_ = d3d11Context;
+    stopRequested_.store(false);
+    ready_.store(false);
+    playing_.store(false);
+    terminal_.store(false);
+    proxyRecommended_.store(false);
+    decodedFrameCount_.store(0);
+    lastDisplayedPtsUs_.store(-1);
+    lastQueuedPtsUs_.store(-1);
+    activeModeValue_.store(static_cast<int>(DecodeMode::Software));
+    timestampOriginPts_ = 0;
+    lastSourcePts_ = 0;
+    frameIndex_ = 0;
+    hasTimestampOrigin_ = false;
+    demuxEof_ = false;
+    decoderEofSent_ = false;
+    decodedPending_.clear();
+    clearFrames();
+    {
+        std::lock_guard lock(commandMutex_);
+        pendingSeekUs_.reset();
+        pendingFrameIndex_.reset();
+        pendingStep_ = 0;
+        pendingStepBasePtsUs_ = 0;
+    }
+    {
+        std::lock_guard lock(statusMutex_);
+        statusMessage_.clear();
+        lastError_.clear();
+    }
+    setStatus(QStringLiteral("Opening %1…").arg(metadata.fileName));
+    worker_ = std::thread(&DecoderSession::workerMain, this);
+    return true;
+}
+
+void DecoderSession::stop()
+{
+    stopRequested_.store(true);
+    playing_.store(false);
+    commandCondition_.notify_all();
+    frameCondition_.notify_all();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    closeDecoder();
+    if (packet_) {
+        av_packet_free(&packet_);
+    }
+    if (formatContext_) {
+        avformat_close_input(&formatContext_);
+    }
+    if (swsContext_) {
+        sws_freeContext(swsContext_);
+        swsContext_ = nullptr;
+    }
+    videoStream_ = nullptr;
+    videoStreamIndex_ = -1;
+    ready_.store(false);
+    terminal_.store(true);
+    clearFrames();
+}
+
+void DecoderSession::setPlaying(bool playing)
+{
+    playing_.store(playing);
+    commandCondition_.notify_all();
+}
+
+void DecoderSession::seek(qint64 timelinePtsUs)
+{
+    terminal_.store(false);
+    {
+        std::lock_guard lock(commandMutex_);
+        pendingSeekUs_ = qMax<qint64>(0, timelinePtsUs);
+        pendingFrameIndex_.reset();
+        pendingStep_ = 0;
+    }
+    clearFrames();
+    commandCondition_.notify_all();
+}
+
+void DecoderSession::seekToFrameIndex(qint64 frameIndex)
+{
+    playing_.store(false);
+    terminal_.store(false);
+    {
+        std::lock_guard lock(commandMutex_);
+        pendingFrameIndex_ = qMax<qint64>(0, frameIndex);
+        pendingSeekUs_.reset();
+        pendingStep_ = 0;
+    }
+    clearFrames();
+    commandCondition_.notify_all();
+}
+
+void DecoderSession::setPreviewRequired(bool required)
+{
+    previewRequired_.store(required);
+}
+
+void DecoderSession::step(int frameDelta, qint64 currentDisplayedPtsUs)
+{
+    if (frameDelta == 0) {
+        return;
+    }
+    terminal_.store(false);
+    {
+        std::lock_guard lock(commandMutex_);
+        pendingStep_ = frameDelta > 0 ? 1 : -1;
+        pendingStepBasePtsUs_ = qMax<qint64>(0, currentDisplayedPtsUs);
+        pendingSeekUs_.reset();
+        pendingFrameIndex_.reset();
+    }
+    playing_.store(false);
+    clearFrames();
+    commandCondition_.notify_all();
+}
+
+bool DecoderSession::tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame)
+{
+    std::lock_guard lock(frameMutex_);
+    if (frames_.empty()) {
+        return false;
+    }
+
+    while (frames_.size() >= 2 && frames_[1]->timelinePtsUs <= targetPtsUs) {
+        frames_.pop_front();
+    }
+
+    if (!frames_.empty() && frames_.front()->timelinePtsUs <= targetPtsUs) {
+        frame = frames_.front();
+        frames_.pop_front();
+        lastDisplayedPtsUs_.store(frame->timelinePtsUs);
+        frameCondition_.notify_all();
+        return true;
+    }
+    return false;
+}
+
+bool DecoderSession::tryTakeNextFrame(DecodedFramePtr& frame)
+{
+    std::lock_guard lock(frameMutex_);
+    if (frames_.empty()) {
+        return false;
+    }
+    frame = frames_.front();
+    frames_.pop_front();
+    lastDisplayedPtsUs_.store(frame->timelinePtsUs);
+    frameCondition_.notify_all();
+    return true;
+}
+
+bool DecoderSession::isReady() const
+{
+    return ready_.load();
+}
+
+bool DecoderSession::isPlaying() const
+{
+    return playing_.load();
+}
+
+bool DecoderSession::isTerminal() const
+{
+    return terminal_.load();
+}
+
+bool DecoderSession::hasQueuedFrames() const
+{
+    std::lock_guard lock(frameMutex_);
+    return !frames_.empty();
+}
+
+DecodeMode DecoderSession::activeMode() const
+{
+    return static_cast<DecodeMode>(activeModeValue_.load());
+}
+
+bool DecoderSession::proxyRecommended() const
+{
+    return proxyRecommended_.load();
+}
+
+QString DecoderSession::statusMessage() const
+{
+    std::lock_guard lock(statusMutex_);
+    if (lastError_.isEmpty()) {
+        return statusMessage_;
+    }
+    return statusMessage_ + QStringLiteral(" — ") + lastError_;
+}
+
+QString DecoderSession::lastError() const
+{
+    std::lock_guard lock(statusMutex_);
+    return lastError_;
+}
+
+qint64 DecoderSession::decodedFrameCount() const
+{
+    return decodedFrameCount_.load();
+}
+
+void DecoderSession::setStatus(const QString& message, const QString& error)
+{
+    std::lock_guard lock(statusMutex_);
+    statusMessage_ = message;
+    lastError_ = error;
+}
+
+bool DecoderSession::openInput()
+{
+    const QByteArray path = QFileInfo(decodePath_.isEmpty() ? metadata_.filePath : decodePath_)
+        .absoluteFilePath().toUtf8();
+    int result = avformat_open_input(&formatContext_, path.constData(), nullptr, nullptr);
+    if (result < 0) {
+        setStatus(QStringLiteral("Cannot open media"), ffmpegErrorString(result));
+        return false;
+    }
+
+    result = avformat_find_stream_info(formatContext_, nullptr);
+    if (result < 0) {
+        setStatus(QStringLiteral("Cannot read stream information"), ffmpegErrorString(result));
+        return false;
+    }
+
+    videoStreamIndex_ = av_find_best_stream(
+        formatContext_, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (videoStreamIndex_ < 0) {
+        setStatus(QStringLiteral("No video stream found"), ffmpegErrorString(videoStreamIndex_));
+        return false;
+    }
+
+    videoStream_ = formatContext_->streams[videoStreamIndex_];
+    packet_ = av_packet_alloc();
+    if (!packet_) {
+        setStatus(QStringLiteral("Cannot allocate FFmpeg packet"), QStringLiteral("av_packet_alloc failed"));
+        return false;
+    }
+    return true;
+}
+
+bool DecoderSession::openDecoder(bool hardware)
+{
+    closeDecoder();
+    const AVCodecParameters* parameters = videoStream_->codecpar;
+    const AVCodec* decoder = avcodec_find_decoder(parameters->codec_id);
+    if (!decoder) {
+        setStatus(QStringLiteral("No decoder for %1").arg(metadata_.codecName),
+                  QStringLiteral("avcodec_find_decoder returned null"));
+        return false;
+    }
+
+    codecContext_ = avcodec_alloc_context3(decoder);
+    if (!codecContext_) {
+        setStatus(QStringLiteral("Cannot allocate decoder"), QStringLiteral("avcodec_alloc_context3 failed"));
+        return false;
+    }
+
+    int result = avcodec_parameters_to_context(codecContext_, parameters);
+    if (result < 0) {
+        setStatus(QStringLiteral("Cannot configure decoder"), ffmpegErrorString(result));
+        closeDecoder();
+        return false;
+    }
+    codecContext_->pkt_timebase = videoStream_->time_base;
+
+    if (hardware) {
+        if (!d3d11Context_ || !d3d11Context_->ffmpegHardwareDeviceContext()) {
+            closeDecoder();
+            return false;
+        }
+        codecContext_->get_format = &DecoderSession::chooseHardwarePixelFormat;
+        codecContext_->hw_device_ctx = av_buffer_ref(d3d11Context_->ffmpegHardwareDeviceContext());
+        codecContext_->extra_hw_frames = 8;
+        if (!codecContext_->hw_device_ctx) {
+            closeDecoder();
+            return false;
+        }
+    } else {
+        codecContext_->thread_count = 0;
+        codecContext_->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    }
+
+    result = avcodec_open2(codecContext_, decoder, nullptr);
+    if (result < 0) {
+        setStatus(hardware ? QStringLiteral("D3D11VA decoder open failed; retrying software")
+                           : QStringLiteral("Software decoder open failed"),
+                  ffmpegErrorString(result));
+        closeDecoder();
+        return false;
+    }
+
+    activeModeValue_.store(static_cast<int>(hardware
+        ? DecodeMode::HardwareD3D11VA : DecodeMode::Software));
+    demuxEof_ = false;
+    decoderEofSent_ = false;
+    decodedPending_.clear();
+    return true;
+}
+
+void DecoderSession::closeDecoder()
+{
+    if (codecContext_) {
+        avcodec_free_context(&codecContext_);
+    }
+}
+
+bool DecoderSession::seekTo(qint64 timelinePtsUs)
+{
+    if (!formatContext_ || !videoStream_ || !codecContext_ || !hasTimestampOrigin_) {
+        return false;
+    }
+    const qint64 targetPts = ptsMapper_.toSourcePts(timelinePtsUs);
+    const int result = avformat_seek_file(
+        formatContext_, videoStreamIndex_, std::numeric_limits<qint64>::min(),
+        targetPts, targetPts, AVSEEK_FLAG_BACKWARD);
+    if (result < 0) {
+        setStatus(QStringLiteral("Seek failed"), ffmpegErrorString(result));
+        return false;
+    }
+
+    avcodec_flush_buffers(codecContext_);
+    avformat_flush(formatContext_);
+    av_packet_unref(packet_);
+    decodedPending_.clear();
+    demuxEof_ = false;
+    decoderEofSent_ = false;
+    return true;
+}
+
+AVPixelFormat DecoderSession::chooseHardwarePixelFormat(
+    AVCodecContext*, const AVPixelFormat* formats)
+{
+    for (const AVPixelFormat* format = formats; *format != AV_PIX_FMT_NONE; ++format) {
+        if (*format == AV_PIX_FMT_D3D11) {
+            return *format;
+        }
+    }
+    return AV_PIX_FMT_NONE;
+}
+
+DecodedFramePtr DecoderSession::makeDecodedFrame(AVFrame* rawFrame, QString& error)
+{
+    if (!rawFrame) {
+        return {};
+    }
+
+    auto result = std::make_shared<DecodedFrame>();
+    result->nativeFrame = ownFrame(rawFrame);
+    result->width = rawFrame->width;
+    result->height = rawFrame->height;
+    result->pixelFormat = rawFrame->format;
+    result->hardwareFrame = rawFrame->format == AV_PIX_FMT_D3D11;
+
+    qint64 sourcePts = rawFrame->best_effort_timestamp;
+    if (sourcePts == AV_NOPTS_VALUE) {
+        sourcePts = rawFrame->pts;
+    }
+    if (sourcePts == AV_NOPTS_VALUE) {
+        result->synthesizedTimestamp = true;
+        qint64 stepTicks = 0;
+        if (metadata_.frameRate > 0.0 && videoStream_->time_base.num > 0) {
+            const AVRational frameRate = av_d2q(metadata_.frameRate, 1000000);
+            stepTicks = av_rescale_q(1, av_inv_q(frameRate), videoStream_->time_base);
+        }
+        if (stepTicks <= 0) {
+            stepTicks = 1;
+        }
+        sourcePts = hasTimestampOrigin_ ? lastSourcePts_ + stepTicks
+                                        : (videoStream_->start_time != AV_NOPTS_VALUE
+                                               ? videoStream_->start_time : 0);
+    }
+
+    if (!hasTimestampOrigin_) {
+        timestampOriginPts_ = sourcePts;
+        ptsMapper_.configure(timestampOriginPts_, videoStream_->time_base.num, videoStream_->time_base.den);
+        hasTimestampOrigin_ = true;
+    }
+    lastSourcePts_ = sourcePts;
+    result->sourcePts = sourcePts;
+    result->timelinePtsUs = ptsMapper_.toTimelineUs(sourcePts);
+    result->timelinePtsUs = qMax<qint64>(0, result->timelinePtsUs);
+    // Frames before the first displayable source timestamp can appear when
+    // seeking to a preceding keyframe. They are decoder preroll, not user frames.
+    result->decodeOrdinal = sourcePts < timestampOriginPts_ ? -1 : frameIndex_++;
+
+
+    if (!result->hardwareFrame || previewRequired_.load()) {
+        AVFrame* transferredFrame = nullptr;
+        const AVFrame* previewSource = rawFrame;
+        if (result->hardwareFrame) {
+            transferredFrame = av_frame_alloc();
+            if (!transferredFrame
+                || av_hwframe_transfer_data(transferredFrame, rawFrame, 0) < 0) {
+                if (transferredFrame) {
+                    av_frame_free(&transferredFrame);
+                }
+                // Native D3D11 frame remains valid for zero-copy presentation.
+                // A preview is optional and only required by CPU compare modes.
+                previewSource = nullptr;
+            } else {
+                previewSource = transferredFrame;
+            }
+        }
+
+        if (previewSource) {
+            const auto sourceFormat = static_cast<AVPixelFormat>(previewSource->format);
+            constexpr int kPreviewMaxWidth = 1280;
+            constexpr int kPreviewMaxHeight = 720;
+            const double previewScale = qMin(
+                1.0,
+                qMin(static_cast<double>(kPreviewMaxWidth) / previewSource->width,
+                     static_cast<double>(kPreviewMaxHeight) / previewSource->height));
+            const int previewWidth = qMax(1, static_cast<int>(previewSource->width * previewScale));
+            const int previewHeight = qMax(1, static_cast<int>(previewSource->height * previewScale));
+            swsContext_ = sws_getCachedContext(
+                swsContext_, previewSource->width, previewSource->height, sourceFormat,
+                previewWidth, previewHeight, AV_PIX_FMT_BGRA,
+                SWS_BILINEAR | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
+            if (!swsContext_) {
+                if (transferredFrame) av_frame_free(&transferredFrame);
+                error = QStringLiteral("sws_getCachedContext failed for %1x%2 format %3")
+                    .arg(previewSource->width).arg(previewSource->height).arg(previewSource->format);
+                return {};
+            }
+
+            int swsColorSpace = previewSource->width >= 1280 ? SWS_CS_ITU709 : SWS_CS_ITU601;
+            if (previewSource->colorspace == AVCOL_SPC_BT709) {
+                swsColorSpace = SWS_CS_ITU709;
+            } else if (previewSource->colorspace == AVCOL_SPC_BT2020_NCL
+                       || previewSource->colorspace == AVCOL_SPC_BT2020_CL) {
+                swsColorSpace = SWS_CS_BT2020;
+            }
+            const int* coefficients = sws_getCoefficients(swsColorSpace);
+            const int sourceRange = previewSource->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
+            sws_setColorspaceDetails(
+                swsContext_, coefficients, sourceRange, coefficients, 1,
+                0, 1 << 16, 1 << 16);
+
+            QImage preview(previewWidth, previewHeight, QImage::Format_ARGB32);
+            if (preview.isNull()) {
+                if (transferredFrame) av_frame_free(&transferredFrame);
+                error = QStringLiteral("Could not allocate preview image.");
+                return {};
+            }
+            uint8_t* destination[4] = { preview.bits(), nullptr, nullptr, nullptr };
+            int destinationStride[4] = { static_cast<int>(preview.bytesPerLine()), 0, 0, 0 };
+            const int scaledRows = sws_scale(
+                swsContext_, previewSource->data, previewSource->linesize, 0, previewSource->height,
+                destination, destinationStride);
+            if (scaledRows == previewHeight) {
+                result->softwarePreview = std::move(preview);
+            } else {
+                error = QStringLiteral("sws_scale returned %1 rows; expected %2.")
+                    .arg(scaledRows).arg(previewHeight);
+                if (transferredFrame) av_frame_free(&transferredFrame);
+                return {};
+            }
+        }
+        if (transferredFrame) {
+            av_frame_free(&transferredFrame);
+        }
+    }
+
+    decodedFrameCount_.fetch_add(1);
+    return result;
+}
+
+bool DecoderSession::receiveAvailableFrames(QString& error)
+{
+    for (;;) {
+        AVFrame* rawFrame = av_frame_alloc();
+        if (!rawFrame) {
+            error = QStringLiteral("av_frame_alloc failed");
+            return false;
+        }
+
+        const int result = avcodec_receive_frame(codecContext_, rawFrame);
+        if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) {
+            av_frame_free(&rawFrame);
+            return true;
+        }
+        if (result < 0) {
+            av_frame_free(&rawFrame);
+            error = ffmpegErrorString(result);
+            return false;
+        }
+
+        auto decoded = makeDecodedFrame(rawFrame, error);
+        if (!decoded) {
+            // makeDecodedFrame takes ownership of rawFrame as soon as it is called.
+            return false;
+        }
+        decodedPending_.push_back(std::move(decoded));
+    }
+}
+
+DecoderSession::ReadResult DecoderSession::decodeNextFrame(DecodedFramePtr& frame, QString& error)
+{
+    if (!decodedPending_.empty()) {
+        frame = std::move(decodedPending_.front());
+        decodedPending_.pop_front();
+        return ReadResult::Frame;
+    }
+
+    while (!stopRequested_.load()) {
+        if (demuxEof_) {
+            if (!decoderEofSent_) {
+                int sendResult = avcodec_send_packet(codecContext_, nullptr);
+                if (sendResult == AVERROR(EAGAIN)) {
+                    if (!receiveAvailableFrames(error)) {
+                        return ReadResult::Error;
+                    }
+                    sendResult = avcodec_send_packet(codecContext_, nullptr);
+                }
+                if (sendResult < 0 && sendResult != AVERROR_EOF) {
+                    error = ffmpegErrorString(sendResult);
+                    return ReadResult::Error;
+                }
+                decoderEofSent_ = true;
+            }
+            if (!receiveAvailableFrames(error)) {
+                return ReadResult::Error;
+            }
+            if (!decodedPending_.empty()) {
+                frame = std::move(decodedPending_.front());
+                decodedPending_.pop_front();
+                return ReadResult::Frame;
+            }
+            return ReadResult::EndOfFile;
+        }
+
+        const int readResult = av_read_frame(formatContext_, packet_);
+        if (readResult == AVERROR_EOF) {
+            demuxEof_ = true;
+            continue;
+        }
+        if (readResult < 0) {
+            error = ffmpegErrorString(readResult);
+            return ReadResult::Error;
+        }
+
+        if (packet_->stream_index != videoStreamIndex_) {
+            av_packet_unref(packet_);
+            continue;
+        }
+
+        int sendResult = avcodec_send_packet(codecContext_, packet_);
+        if (sendResult == AVERROR(EAGAIN)) {
+            if (!receiveAvailableFrames(error)) {
+                av_packet_unref(packet_);
+                return ReadResult::Error;
+            }
+            sendResult = avcodec_send_packet(codecContext_, packet_);
+        }
+        av_packet_unref(packet_);
+
+        if (sendResult < 0) {
+            error = ffmpegErrorString(sendResult);
+            return ReadResult::Error;
+        }
+        if (!receiveAvailableFrames(error)) {
+            return ReadResult::Error;
+        }
+        if (!decodedPending_.empty()) {
+            frame = std::move(decodedPending_.front());
+            decodedPending_.pop_front();
+            return ReadResult::Frame;
+        }
+    }
+    return ReadResult::EndOfFile;
+}
+
+bool DecoderSession::fallbackToSoftware(qint64 resumeAtPtsUs, QString& error)
+{
+    setStatus(QStringLiteral("D3D11VA failed; reopening with software decode…"));
+    if (!openDecoder(false)) {
+        error = lastError();
+        return false;
+    }
+
+    if (hasTimestampOrigin_) {
+        if (!seekTo(resumeAtPtsUs)) {
+            error = lastError();
+            return false;
+        }
+        // Seeking lands on a keyframe. Decode forward to the first display-time
+        // frame at/after the resume point so a hardware failure cannot rewind playback.
+        for (;;) {
+            DecodedFramePtr resumed;
+            const ReadResult readResult = decodeNextFrame(resumed, error);
+            if (readResult == ReadResult::Error) {
+                return false;
+            }
+            if (readResult == ReadResult::EndOfFile) {
+                break;
+            }
+            if (resumed->decodeOrdinal >= 0 && resumed->timelinePtsUs >= resumeAtPtsUs) {
+                decodedPending_.push_front(std::move(resumed));
+                break;
+            }
+        }
+    } else {
+        const qint64 startPts = videoStream_->start_time != AV_NOPTS_VALUE
+            ? videoStream_->start_time : 0;
+        const int seekResult = avformat_seek_file(
+            formatContext_, videoStreamIndex_, std::numeric_limits<qint64>::min(),
+            startPts, startPts, AVSEEK_FLAG_BACKWARD);
+        if (seekResult < 0) {
+            error = ffmpegErrorString(seekResult);
+            return false;
+        }
+        avcodec_flush_buffers(codecContext_);
+        avformat_flush(formatContext_);
+        av_packet_unref(packet_);
+        demuxEof_ = false;
+        decoderEofSent_ = false;
+        decodedPending_.clear();
+    }
+
+    activeModeValue_.store(static_cast<int>(DecodeMode::Software));
+    setStatus(QStringLiteral("Software decode active"));
+    return true;
+}
+
+void DecoderSession::pushFrame(const DecodedFramePtr& frame)
+{
+    if (!frame) {
+        return;
+    }
+    std::unique_lock lock(frameMutex_);
+    frameCondition_.wait(lock, [this]() {
+        return frames_.size() < MaxQueuedFrames || stopRequested_.load();
+    });
+    if (stopRequested_.load()) {
+        return;
+    }
+    // A seek/step can be requested while the worker is waiting for queue space.
+    // Never enqueue a pre-command frame after the UI has cleared the queue.
+    {
+        std::lock_guard commandLock(commandMutex_);
+        if (pendingSeekUs_.has_value() || pendingFrameIndex_.has_value() || pendingStep_ != 0) {
+            return;
+        }
+    }
+    frames_.push_back(frame);
+    lastQueuedPtsUs_.store(frame->timelinePtsUs);
+    frameCondition_.notify_all();
+}
+
+void DecoderSession::clearFrames()
+{
+    std::lock_guard lock(frameMutex_);
+    frames_.clear();
+    lastQueuedPtsUs_.store(-1);
+    frameCondition_.notify_all();
+}
+
+bool DecoderSession::consumeCommands(
+    std::optional<qint64>& seekRequest,
+    std::optional<qint64>& frameIndexRequest,
+    int& stepRequest,
+    qint64& stepBasePts)
+{
+    std::lock_guard lock(commandMutex_);
+    if (pendingFrameIndex_) {
+        frameIndexRequest = pendingFrameIndex_;
+        pendingFrameIndex_.reset();
+        seekRequest.reset();
+        stepRequest = 0;
+        return true;
+    }
+    if (pendingSeekUs_) {
+        seekRequest = pendingSeekUs_;
+        pendingSeekUs_.reset();
+        frameIndexRequest.reset();
+        stepRequest = 0;
+        return true;
+    }
+    if (pendingStep_ != 0) {
+        stepRequest = pendingStep_;
+        stepBasePts = pendingStepBasePtsUs_;
+        pendingStep_ = 0;
+        frameIndexRequest.reset();
+        return true;
+    }
+    return false;
+}
+
+void DecoderSession::workerMain()
+{
+    DecodePlanner planner;
+    const QString proxyPath = metadata_.filePath + QStringLiteral(".vcsproxy.mp4");
+    const bool proxyAvailable = QFileInfo::exists(proxyPath);
+    const DecodePlan plan = planner.makePlan(
+        metadata_, activeHighResolutionStreams_,
+        d3d11Context_ && d3d11Context_->isHardwareDecodeAvailable(),
+        proxyAvailable,
+        d3d11Context_ ? d3d11Context_->adapterVendorId() : 0,
+        d3d11Context_ ? d3d11Context_->adapterDeviceId() : 0);
+    proxyRecommended_.store(plan.proxyRecommended);
+    selectedProxy_ = plan.mode == DecodeMode::Proxy;
+    if (selectedProxy_) {
+        decodePath_ = proxyPath;
+    }
+
+    bool inputOpened = openInput();
+    if (!inputOpened && selectedProxy_) {
+        const QString proxyError = lastError();
+        if (formatContext_) {
+            avformat_close_input(&formatContext_);
+        }
+        if (packet_) {
+            av_packet_free(&packet_);
+        }
+        videoStream_ = nullptr;
+        videoStreamIndex_ = -1;
+        selectedProxy_ = false;
+        decodePath_ = metadata_.filePath;
+        proxyRecommended_.store(true);
+        setStatus(QStringLiteral("Proxy unavailable; falling back to source decode"), proxyError);
+        inputOpened = openInput();
+    }
+
+    if (!inputOpened) {
+        if (formatContext_) {
+            avformat_close_input(&formatContext_);
+        }
+        if (packet_) {
+            av_packet_free(&packet_);
+        }
+        videoStream_ = nullptr;
+        videoStreamIndex_ = -1;
+        ready_.store(false);
+        playing_.store(false);
+        terminal_.store(true);
+        return;
+    }
+
+    bool hardwareRequested = plan.mode == DecodeMode::HardwareD3D11VA && !selectedProxy_;
+    if (!openDecoder(hardwareRequested)) {
+        if (hardwareRequested) {
+            hardwareRequested = false;
+            if (!openDecoder(false)) {
+                playing_.store(false);
+                terminal_.store(true);
+                setStatus(QStringLiteral("Decoder initialization failed"), lastError());
+                return;
+            }
+        } else {
+            playing_.store(false);
+            terminal_.store(true);
+            setStatus(QStringLiteral("Decoder initialization failed"), lastError());
+            return;
+        }
+    }
+
+    if (selectedProxy_) {
+        activeModeValue_.store(static_cast<int>(DecodeMode::Proxy));
+    }
+
+    DecodedFramePtr firstFrame;
+    QString decodeError;
+    ReadResult firstResult = decodeNextFrame(firstFrame, decodeError);
+    if (firstResult == ReadResult::Error && hardwareRequested) {
+        if (!fallbackToSoftware(0, decodeError)) {
+            playing_.store(false);
+            terminal_.store(true);
+            setStatus(QStringLiteral("Hardware and software decode both failed"), decodeError);
+            return;
+        }
+        firstResult = decodeNextFrame(firstFrame, decodeError);
+    }
+    if (firstResult != ReadResult::Frame) {
+        playing_.store(false);
+        terminal_.store(true);
+        setStatus(QStringLiteral("Could not decode the first video frame"), decodeError);
+        return;
+    }
+
+    ready_.store(true);
+    QString activeText;
+    if (activeMode() == DecodeMode::HardwareD3D11VA) {
+        activeText = QStringLiteral("D3D11VA decode active · shared D3D11 device");
+    } else if (activeMode() == DecodeMode::Proxy) {
+        activeText = QStringLiteral("Proxy decode active · preview only");
+    } else {
+        activeText = QStringLiteral("Software decode active · source frames retained");
+    }
+    if (plan.hardwareRejectedForFormat) {
+        activeText += QStringLiteral(" · HEVC 10-bit 4:2:2 rejected for this NVIDIA NVDEC generation");
+    }
+    if (proxyRecommended_.load()) {
+        activeText += QStringLiteral(" · proxy recommended for multi-stream preview");
+    }
+    setStatus(activeText);
+    pushFrame(firstFrame);
+
+    while (!stopRequested_.load()) {
+        std::optional<qint64> seekRequest;
+        std::optional<qint64> frameIndexRequest;
+        int stepRequest = 0;
+        qint64 stepBasePts = 0;
+        consumeCommands(seekRequest, frameIndexRequest, stepRequest, stepBasePts);
+
+        if (frameIndexRequest.has_value()) {
+            const qint64 requestedIndex = qMax<qint64>(0, *frameIndexRequest);
+            setStatus(QStringLiteral("Scanning display order to frame %1…").arg(requestedIndex));
+            if (!seekTo(0)) {
+                setStatus(QStringLiteral("Frame-index seek failed"), lastError());
+                playing_.store(false);
+                terminal_.store(true);
+                continue;
+            }
+            // Reset the display-order counter after returning to the source origin.
+            // Frames decoded before the original first timestamp are marked as preroll
+            // (decodeOrdinal == -1) and do not count toward the requested index.
+            frameIndex_ = 0;
+            qint64 nominalStepTicks = 1;
+            if (metadata_.frameRate > 0.0 && videoStream_->time_base.num > 0) {
+                const AVRational rate = av_d2q(metadata_.frameRate, 1000000);
+                nominalStepTicks = av_rescale_q(
+                    1, av_inv_q(rate), videoStream_->time_base);
+                nominalStepTicks = qMax<qint64>(1, nominalStepTicks);
+            }
+            // If the stream has missing frame PTS, restart timestamp synthesis
+            // from the source origin rather than from the last pre-seek frame.
+            lastSourcePts_ = timestampOriginPts_ - nominalStepTicks;
+            DecodedFramePtr selected;
+            bool found = false;
+            for (;;) {
+                const ReadResult result = decodeNextFrame(selected, decodeError);
+                if (result == ReadResult::Error) {
+                    if (activeMode() == DecodeMode::HardwareD3D11VA
+                        && fallbackToSoftware(0, decodeError)) {
+                        // Restart the exact frame scan from source origin after
+                        // switching decoder implementations.
+                        if (seekTo(0)) {
+                            frameIndex_ = 0;
+                            continue;
+                        }
+                    }
+                    setStatus(QStringLiteral("Frame-index seek decode failed"), decodeError);
+                    playing_.store(false);
+                    terminal_.store(true);
+                    break;
+                }
+                if (result == ReadResult::EndOfFile) {
+                    terminal_.store(true);
+                    setStatus(QStringLiteral("Requested start frame %1 is beyond end of source.")
+                                  .arg(requestedIndex));
+                    break;
+                }
+                if (selected->decodeOrdinal < 0) {
+                    continue;
+                }
+                if (selected->decodeOrdinal >= requestedIndex) {
+                    terminal_.store(false);
+                    pushFrame(selected);
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                setStatus(QStringLiteral("Positioned at display frame %1").arg(requestedIndex));
+            }
+            continue;
+        }
+
+        if (seekRequest.has_value()) {
+            if (!seekTo(*seekRequest)) {
+                playing_.store(false);
+                terminal_.store(true);
+                continue;
+            }
+            DecodedFramePtr selected;
+            for (;;) {
+                const ReadResult result = decodeNextFrame(selected, decodeError);
+                if (result == ReadResult::Error) {
+                    if (activeMode() == DecodeMode::HardwareD3D11VA
+                        && fallbackToSoftware(*seekRequest, decodeError)) {
+                        continue;
+                    }
+                    setStatus(QStringLiteral("Decode failed after seek"), decodeError);
+                    playing_.store(false);
+                    terminal_.store(true);
+                    break;
+                }
+                if (result == ReadResult::EndOfFile) {
+                    terminal_.store(true);
+                    break;
+                }
+                if (selected->decodeOrdinal < 0) {
+                    continue;
+                }
+                if (selected->timelinePtsUs >= *seekRequest) {
+                    terminal_.store(false);
+                    pushFrame(selected);
+                    break;
+                }
+            }
+            continue;
+        }
+
+        if (stepRequest != 0) {
+            if (stepRequest < 0 && stepBasePts == 0) {
+                if (seekTo(0)) {
+                    DecodedFramePtr first;
+                    bool foundFirst = false;
+                    for (;;) {
+                        const ReadResult result = decodeNextFrame(first, decodeError);
+                        if (result != ReadResult::Frame) break;
+                        if (first->decodeOrdinal >= 0) {
+                            foundFirst = true;
+                            break;
+                        }
+                    }
+                    if (foundFirst) {
+                        terminal_.store(false);
+                        pushFrame(first);
+                    } else {
+                        terminal_.store(true);
+                    }
+                } else {
+                    terminal_.store(true);
+                }
+                continue;
+            }
+            const qint64 target = stepRequest > 0
+                ? stepBasePts + 1 : qMax<qint64>(0, stepBasePts - 1);
+            if (!seekTo(target)) {
+                terminal_.store(true);
+                continue;
+            }
+
+            DecodedFramePtr selected;
+            DecodedFramePtr previous;
+            for (;;) {
+                const ReadResult result = decodeNextFrame(selected, decodeError);
+                if (result == ReadResult::Error) {
+                    if (activeMode() == DecodeMode::HardwareD3D11VA
+                        && fallbackToSoftware(target, decodeError)) {
+                        continue;
+                    }
+                    setStatus(QStringLiteral("Frame step failed"), decodeError);
+                    terminal_.store(true);
+                    break;
+                }
+                if (result == ReadResult::EndOfFile) {
+                    if (stepRequest < 0 && previous) {
+                        terminal_.store(false);
+                        pushFrame(previous);
+                    } else {
+                        terminal_.store(true);
+                    }
+                    break;
+                }
+
+                if (selected->decodeOrdinal < 0) {
+                    continue;
+                }
+
+                if (stepRequest > 0) {
+                    if (selected->timelinePtsUs > stepBasePts) {
+                        terminal_.store(false);
+                        pushFrame(selected);
+                        break;
+                    }
+                } else {
+                    if (selected->timelinePtsUs >= stepBasePts) {
+                        if (previous) {
+                            terminal_.store(false);
+                            pushFrame(previous);
+                        } else {
+                            terminal_.store(true);
+                        }
+                        break;
+                    }
+                    previous = selected;
+                }
+            }
+            continue;
+        }
+
+        if (playing_.load()) {
+            DecodedFramePtr next;
+            const ReadResult result = decodeNextFrame(next, decodeError);
+            if (result == ReadResult::Frame) {
+                pushFrame(next);
+                continue;
+            }
+            if (result == ReadResult::Error && activeMode() == DecodeMode::HardwareD3D11VA) {
+                const qint64 lastDisplayed = lastDisplayedPtsUs_.load();
+                const qint64 lastQueued = lastQueuedPtsUs_.load();
+                const qint64 lastCommitted = qMax(lastDisplayed, lastQueued);
+                const qint64 resumePts = qMax<qint64>(0, lastCommitted + (lastCommitted >= 0 ? 1 : 0));
+                if (fallbackToSoftware(resumePts, decodeError)) {
+                    continue;
+                }
+            }
+            if (result == ReadResult::EndOfFile) {
+                playing_.store(false);
+                terminal_.store(true);
+                setStatus(QStringLiteral("End of file"));
+            } else {
+                playing_.store(false);
+                terminal_.store(true);
+                setStatus(QStringLiteral("Decode stopped after error"), decodeError);
+            }
+            continue;
+        }
+
+        std::unique_lock lock(commandMutex_);
+        commandCondition_.wait_for(lock, std::chrono::milliseconds(50), [this]() {
+            return stopRequested_.load() || playing_.load()
+                || pendingSeekUs_.has_value() || pendingFrameIndex_.has_value()
+                || pendingStep_ != 0;
+        });
+    }
+
+    ready_.store(false);
+    terminal_.store(true);
+    setStatus(QStringLiteral("Decoder stopped"));
+}
+
+} // namespace vcs

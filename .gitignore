@@ -1,0 +1,29 @@
+# Build outputs
+/build/
+/out/
+/cmake-build-*/
+/.cache/
+
+# Visual Studio
+.vs/
+*.sln
+*.vcxproj*
+*.user
+*.suo
+*.pdb
+*.ilk
+*.obj
+*.pch
+
+# Runtime / packaging
+/dist/
+/portable/
+*.log
+
+# IDE
+.idea/
+.vscode/
+.deepseek/
+*.userprefs
+*.tmp
+*.bak

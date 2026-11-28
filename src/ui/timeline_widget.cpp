@@ -1,0 +1,91 @@
+#include "ui/timeline_widget.h"
+
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QSlider>
+#include <QSignalBlocker>
+
+namespace vcs {
+
+namespace {
+QString formatTime(double seconds)
+{
+    const int totalMilliseconds = qMax(0, static_cast<int>(seconds * 1000.0));
+    const int hours = totalMilliseconds / 3600000;
+    const int minutes = (totalMilliseconds / 60000) % 60;
+    const int secs = (totalMilliseconds / 1000) % 60;
+    const int millis = totalMilliseconds % 1000;
+    return QStringLiteral("%1:%2:%3.%4")
+        .arg(hours, 2, 10, QLatin1Char('0'))
+        .arg(minutes, 2, 10, QLatin1Char('0'))
+        .arg(secs, 2, 10, QLatin1Char('0'))
+        .arg(millis, 3, 10, QLatin1Char('0'));
+}
+}
+
+TimelineWidget::TimelineWidget(QWidget* parent)
+    : QWidget(parent)
+{
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(8, 4, 8, 8);
+
+    slider_ = new QSlider(Qt::Horizontal, this);
+    slider_->setRange(0, 10000);
+    root->addWidget(slider_);
+
+    auto* controls = new QHBoxLayout();
+    auto* stepBack = new QPushButton("◀|", this);
+    playButton_ = new QPushButton("Play", this);
+    auto* stepForward = new QPushButton("|▶", this);
+    timeLabel_ = new QLabel("00:00:00.000 / 00:00:00.000", this);
+
+    controls->addWidget(stepBack);
+    controls->addWidget(playButton_);
+    controls->addWidget(stepForward);
+    controls->addStretch(1);
+    controls->addWidget(timeLabel_);
+    root->addLayout(controls);
+
+    connect(playButton_, &QPushButton::clicked, this, [this]() {
+        playing_ = !playing_;
+        setPlaying(playing_);
+        emit playToggled(playing_);
+    });
+    connect(stepBack, &QPushButton::clicked, this, [this]() {
+        emit stepFramesRequested(-1);
+    });
+    connect(stepForward, &QPushButton::clicked, this, [this]() {
+        emit stepFramesRequested(1);
+    });
+    connect(slider_, &QSlider::sliderReleased, this, [this]() {
+        const double fraction = static_cast<double>(slider_->value()) / slider_->maximum();
+        emit seekRequested(fraction * durationSeconds_);
+    });
+}
+
+void TimelineWidget::setDuration(double seconds)
+{
+    durationSeconds_ = qMax(0.0, seconds);
+    setCurrentTime(0.0);
+}
+
+void TimelineWidget::setCurrentTime(double seconds)
+{
+    const double clamped = qBound(0.0, seconds, durationSeconds_);
+    const QSignalBlocker blocker(slider_);
+    const int value = durationSeconds_ > 0.0
+        ? static_cast<int>((clamped / durationSeconds_) * slider_->maximum())
+        : 0;
+    slider_->setValue(value);
+    timeLabel_->setText(QStringLiteral("%1 / %2")
+        .arg(formatTime(clamped), formatTime(durationSeconds_)));
+}
+
+void TimelineWidget::setPlaying(bool playing)
+{
+    playing_ = playing;
+    playButton_->setText(playing_ ? "Pause" : "Play");
+}
+
+} // namespace vcs

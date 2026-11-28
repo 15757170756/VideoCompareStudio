@@ -1,0 +1,142 @@
+# VideoCompare Studio — Project Status
+
+> Baseline: `0.3.1` (Phase 3 + Shift A/B Flicker source snapshot)  
+> Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
+> Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
+
+## 1. Executive status
+
+This repository builds and runs on the target Windows machine as of 2026-11-28. The 0.3.1 Phase 3 source tree was configured, compiled, tested (6/6 CTest) and exercised with two real H.264 clips: both tiles decoded through D3D11VA and played in sync under the master clock.
+
+It is still **not a release-verified application**: 8-source load, VFR/mixed-FPS matrices, Canon HEVC 10-bit 4:2:2, HDR displays, portable packaging and the full A/B checklist remain unverified.
+
+**Next focus: TASKS.md P0.4/P0.5 (GUI and A/B validation), then P1.1/P1.2 (sync matrices).** Do not start HDR/export work before these.
+
+### Build environment used for this verification
+
+| Item | Value |
+|---|---|
+| OS | Windows 11 专业版 (10.0.26300) |
+| GPU | NVIDIA GeForce RTX 4060 Ti, driver 32.0.16.1088 |
+| Visual Studio | Community 2022 17.14.45, MSVC toolset 14.44.35207 |
+| Windows SDK | 10.0.26100.0 |
+| CMake | 4.5.1 |
+| Qt | 6.8.3 msvc2022_64 |
+| FFmpeg | 9.1 shared full build (libavcodec 63, libavformat 63, libavutil 61) |
+| Generator | Ninja 1.12.1 + MSVC x64 (Release) |
+
+The Visual Studio instance was in an incomplete state after an interrupted installer operation; the MSVC toolset and SDK were restored with the Visual Studio Installer. `scripts/build_ninja.cmd` is the reproducible local build entry point for this machine (Ninja is used because the VS "CMake tools" component is not installed).
+
+## 2. Feature status
+
+Status vocabulary:
+- **Source implemented / unverified**: code is present; Windows runtime behavior still needs validation.
+- **Partial**: a UI or an initial implementation exists, but the end-to-end behavior is incomplete.
+- **Not implemented**: no production implementation is present yet.
+
+| Area | Current status | Evidence / limitation |
+|---|---|---|
+| Qt6 desktop shell | Verified (2-source smoke test) | Launches at 1680×960 logical; panels, timeline and status bar render |
+| 2×4, up to 8 video tiles | Partial | 2 of 8 tiles exercised with real media; 8-source layout not yet loaded |
+| FFmpeg media probing | Verified (H.264 MP4) | `src/media/media_probe.*`, metadata shown in tiles |
+| Independent decoder sessions | Verified (2 sessions) | Both sessions decoded concurrently through D3D11VA |
+| Master clock and source PTS offsets | Partial | Master clock advanced and drove both tiles; offsets/seek matrix not yet exercised |
+| Per-source start frame selection | Source implemented / unverified | Decode-order scan from source origin; slow for large frame numbers |
+| Global seek / frame stepping | Source implemented / unverified | Must validate mixed FPS, VFR, B-frame behavior |
+| Linked / independent zoom and pan | Source implemented / unverified | `ViewTransform`, `VideoGrid`, `D3D11VideoWidget` |
+| Shift-held A/B Flicker | Source implemented / unverified | Compare-tab Reference/Candidate pair; reuses retained decoded frame references |
+| Split / Wipe / Overlay / Blink | Partial | Selected-pair CPU preview composition |
+| Difference Map | Partial | 8-bit BGRA preview-space difference only; not a source-domain metric |
+| D3D11VA presentation | Verified (2 concurrent 1080p/720p H.264) | Shared D3D11 device/context; status bar reported D3D11VA active |
+| Software decode fallback | Partial | Initial fallback exists; codec/profile/pixel-format matrix needs validation |
+| 4:2:2 10-bit PQ playback | Partial | Software/proxy path may be required; no performance guarantee |
+| Proxy generation | Partial | `scripts/generate_proxy.ps1` is a manual helper, not a complete adaptive proxy manager |
+| HDR inspector | Partial | UI and static signal summary exist; controls do not yet transform rendered pixels |
+| HDR10 / HLG color management | Not implemented end-to-end | See `docs/hdr_pipeline.md` and `docs/hdr_color_pipeline.md` |
+| HDR10+ dynamic metadata | Not implemented end-to-end | Per-frame metadata retention and rendering must be implemented and tested |
+| Dolby Vision profile-aware rendering | Not implemented end-to-end | P5/P8/P7 handling and truthful fallbacks required |
+| HDR Vivid / CUVA 005.1 | Not implemented end-to-end | Requires actual metadata parsing and validated processing path |
+| Full-resolution software ROI | Not implemented | CPU preview is capped at 1280×720 |
+| Central D3D11 compositor | Not implemented | Current renderer uses per-tile swap chains |
+| Comparison video export | Not implemented | No production export engine yet |
+| Session save/load | Not implemented | No project/session serialization yet |
+| Audio sync/mix | Not implemented | Current scope is video comparison |
+| Windows portable package | Partial | Packaging script exists; clean-machine validation required |
+
+## 3. Current architecture snapshot
+
+- `src/app`: application orchestration and UI-to-engine coordination.
+- `src/ui`: media panel, 2×4 grid, timeline and inspector.
+- `src/media`: FFmpeg probing, decode planning, frame ownership and decoder worker.
+- `src/sync`: master clock and PTS mapping.
+- `src/render`: D3D11 device and per-tile video presentation.
+- `src/compare`: ROI mapping and preview comparison composition.
+- `src/export`: not yet present; planned.
+- `src/project`: not yet present; planned.
+
+## 4. Current A/B Flicker behavior
+
+1. Select Reference A and Candidate B in the Compare inspector.
+2. With A/B Flicker enabled, hold Shift to show B's latest decoded frame in A's tile.
+3. Release Shift to restore A.
+4. B's own tile remains visible.
+5. The implementation reuses `DecodedFramePtr` objects and does not intentionally seek, pause or re-decode when toggling.
+6. With independent view transforms, A temporarily adopts B's ROI transform and restores A's saved transform when Shift is released.
+7. Application deactivation resets the temporary state to avoid a stuck swap.
+
+This is source-level behavior only until the Windows manual validation cases in `docs/phase3_validation_prompt.md` pass.
+
+## 5. Verification status
+
+| Verification | Status |
+|---|---|
+| ZIP archive integrity | Passed when handoff archive was assembled |
+| Standalone `ViewTransform` test in authoring environment | Passed previously |
+| Full CMake configure on Windows | **Passed** 2026-11-28 (Ninja, MSVC 19.44.35230, SDK 10.0.26100) |
+| MSVC Release build | **Passed** 2026-11-28, 0 warnings of C4xxx/C5xxx level |
+| CTest on Windows | **Passed** 2026-11-28, 6/6 tests |
+| Two-source real-video playback | **Passed** 2026-11-28: clipA 1280×720@30 H.264, clipB 1920×1080@25 H.264; D3D11VA on both; timeline advanced 3.520 s → 5.689 s in 2 s |
+| Eight-source real-video playback | Not run |
+| Canon R6 HEVC 10-bit 4:2:2 PQ sample | Not run |
+| HDR display validation on HDR and SDR monitors | Not run |
+| Portable folder on clean Windows machine | Not run |
+
+### Build / test evidence (2026-11-28)
+
+- Configure: `scripts\build_ninja.cmd` → `The CXX compiler identification is MSVC 19.44.35230.0`, `Build files have been written to: .../build` (exit 0).
+- Build: `scripts\build_ninja.cmd build` → `VideoCompareStudio.exe` linked, 0 warnings (exit 0).
+- Test: `ctest --test-dir build -C Release --output-on-failure` → 100% tests passed, 6/6, 0.21 s (exit 0).
+- Runtime: launched `VideoCompareStudio.exe <clipA> <clipB> --play`; status bar reported `A: D3D11VA decode active · shared D3D11 device | B: D3D11VA decode active · shared D3D11 device`; screenshots `build/play_t1.png` / `build/play_t2.png` show decoded frames and advancing timeline.
+
+Two build-blocking FFmpeg 9.1 API differences were fixed:
+- FFmpeg 9 headers no longer wrap declarations in `extern "C"`; `src/sync/pts_mapper.cpp` now includes them inside an `extern "C"` block.
+- `av_guess_frame_rate()` takes a non-const `AVStream*` in FFmpeg 9 (`src/media/media_probe.cpp`).
+
+Additional compile fixes: `slots` is a Qt keyword (renamed local in `main_window.cpp`), `qBound<LONG>` overload ambiguity in `d3d11_video_widget.cpp`, and `std::mutex` const-correctness in `decoder_session.h`.
+
+## 6. Immediate next action
+
+The baseline build/test gate is closed. Next:
+1. P0.4 — complete the GUI smoke test with the two test clips: play/pause, seek, frame step, start-frame offsets, close/reopen.
+2. P0.5 — run the A/B Flicker checklist in `docs/phase3_validation_prompt.md`.
+3. P1.1/P1.2 — mixed-FPS/VFR sync matrix and 8-source stability.
+
+Use `build/testmedia/clipA_720p30.mp4` and `clipB_1080p25.mp4` (generated by the FFmpeg `testsrc2` source) for repeatable smoke tests.
+
+## 7. Update discipline
+
+At the end of every meaningful task, update:
+- this file: current implementation and verification status;
+- `TASKS.md`: task state and next task;
+- `BUGS.md`: confirmed bugs, limitations and regressions;
+- `DECISIONS.md`: only when a technical decision changes;
+- the relevant design document and tests.
+
+### Authoring-environment unit-test evidence
+
+The following dependency-light tests were compiled with `g++ -std=c++20` and executed successfully while assembling this handoff package:
+- `tests/test_master_clock.cpp` + `src/sync/master_clock.cpp`;
+- `tests/test_roi_mapper.cpp` + `src/compare/roi_mapper.cpp`;
+- `tests/test_view_transform.cpp`.
+
+These are not substitutes for the full Windows CMake/CTest suite. Qt/FFmpeg-dependent tests and the application itself were not built in this environment.

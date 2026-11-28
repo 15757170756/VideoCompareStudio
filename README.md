@@ -1,0 +1,134 @@
+# VideoCompare Studio
+
+Windows desktop application for synchronized comparison of up to eight videos, intended for general video review and SR/VSR/JDD algorithm evaluation.
+
+- **Current source baseline:** 0.3.1 — Phase 3 + Shift A/B Flicker
+- **Stack:** C++20, Qt 6 Widgets, FFmpeg, Direct3D 11, CMake, MSVC 2022 x64
+- **Default layout:** 2 × 4
+- **Distribution target:** portable Windows folder
+- **Primary development agent:** DeepSeek Harness
+
+## Read this first
+
+1. [`HARNESS_START_HERE.md`](HARNESS_START_HERE.md) — first prompt to give DeepSeek Harness.
+2. [`PROJECT_STATUS.md`](PROJECT_STATUS.md) — what exists and what has actually been verified.
+3. [`TASKS.md`](TASKS.md) — prioritized implementation backlog.
+4. [`BUGS.md`](BUGS.md) — known gaps and unverified risks.
+5. [`DECISIONS.md`](DECISIONS.md) — technical decisions that should not be casually changed.
+6. [`AGENTS.md`](AGENTS.md) — coding-agent rules.
+
+## Current implementation snapshot
+
+The source tree contains:
+
+- Qt6 desktop shell with media panel, 2×4 video grid, timeline and Inspector tabs.
+- Up to eight FFmpeg decoder sessions coordinated by one master clock.
+- Per-source start-frame selection by decoded display-order scan.
+- Per-source PTS start offsets and timestamp-based frame selection.
+- Global seek and frame stepping.
+- Linked and independent zoom/pan.
+- Selected-pair Split, Wipe, Overlay, Blink and preview Difference modes.
+- Shift-held A/B Flicker: select Reference and Candidate, hold Shift to temporarily show Candidate in the Reference tile, release to restore Reference.
+- D3D11 video presentation and an initial software fallback/preview path.
+- HDR inspector controls and static input signal summary.
+
+**This is a source implementation snapshot, not a Windows-verified release.** See `PROJECT_STATUS.md` and `BUGS.md` for the exact status.
+
+## Important limitations
+
+- The Windows/MSVC/Qt/FFmpeg build and real 8-source playback must be verified on the target PC.
+- HDR inspector values do not yet drive a validated HDR pixel-processing pipeline.
+- Difference is currently an 8-bit BGRA preview-space operation, not a technical source-domain metric.
+- Software CPU preview is capped at 1280×720; full-resolution software ROI inspection is still required.
+- The renderer currently uses per-tile D3D11 swap chains; a shared compositor remains future work.
+- Exact frame-number seeking scans from source origin; a frame-index cache is needed for fast large offsets.
+- 8×4K60 HEVC 4:2:2 software decoding is not guaranteed to be real-time.
+- Comparison export, project/session save/load and audio synchronization are not implemented.
+
+## Windows development prerequisites
+
+- Windows 10/11 x64.
+- Visual Studio 2022 with Desktop development with C++ and Windows SDK.
+- CMake 3.24 or newer.
+- Qt 6 MSVC 2022 x64, including Widgets and Concurrent.
+- FFmpeg x64 development package containing `include`, `lib` and `bin`.
+- Qt and FFmpeg must use compatible architecture/toolchain/runtime builds.
+
+Set environment variables:
+
+```powershell
+$env:Qt6_DIR = "C:\Qt\6.x.x\msvc2022_64\lib\cmake\Qt6"
+$env:FFMPEG_ROOT = "D:\SDK\ffmpeg-shared"
+```
+
+## Configure, build and test
+
+Run from the repository root in a Visual Studio 2022 x64 Developer PowerShell:
+
+```powershell
+./scripts/doctor.ps1
+./scripts/configure.ps1 -Qt6Dir $env:Qt6_DIR -FfmpegRoot $env:FFMPEG_ROOT
+./scripts/build.ps1 -Configuration Release
+```
+
+Equivalent direct commands:
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+  -DQt6_DIR="$env:Qt6_DIR" `
+  -DFFMPEG_ROOT="$env:FFMPEG_ROOT" `
+  -DBUILD_TESTING=ON
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+## Command line
+
+```powershell
+VideoCompareStudio.exe [video files...] [--play]
+```
+
+Files passed on the command line are loaded at startup; `--play` starts synchronized playback after probing and start-frame seeks finish. This path is also used for repeatable smoke tests.
+
+## Verified local build (Ninja)
+
+The machine documented in `PROJECT_STATUS.md` builds with Ninja + MSVC because the Visual Studio "CMake tools" component is not installed. `scripts/build_ninja.cmd` expects `ninja.exe` in the VS CMake tools folder or in `build/tools/ninja.exe`.
+
+```powershell
+./scripts/build_ninja.cmd            # configure
+./scripts/build_ninja.cmd build      # build Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Test clips can be generated with the bundled FFmpeg:
+
+```powershell
+$ff = "$env:FFMPEG_ROOT/bin/ffmpeg.exe"
+& $ff -y -f lavfi -i "testsrc2=size=1280x720:rate=30" -t 8 -c:v libx264 -pix_fmt yuv420p build/testmedia/clipA_720p30.mp4
+& $ff -y -f lavfi -i "testsrc2=size=1920x1080:rate=25" -t 8 -c:v libx264 -pix_fmt yuv420p build/testmedia/clipB_1080p25.mp4
+```
+
+## Portable packaging
+
+After a successful Release build:
+
+```powershell
+./scripts/package_portable.ps1 -Configuration Release -FfmpegRoot $env:FFMPEG_ROOT
+```
+
+Test the resulting `portable\VideoCompareStudio` folder on a clean Windows machine without Qt/FFmpeg development directories on `PATH`. Review FFmpeg licensing and redistribution notices before distributing binaries.
+
+## Design documents
+
+- [`docs/architecture.md`](docs/architecture.md)
+- [`docs/sync_engine.md`](docs/sync_engine.md)
+- [`docs/ui_design.md`](docs/ui_design.md)
+- [`docs/hdr_pipeline.md`](docs/hdr_pipeline.md)
+- [`docs/hdr_color_pipeline.md`](docs/hdr_color_pipeline.md) — detailed HDR requirements and acceptance matrix
+- [`docs/phase3_multi_source.md`](docs/phase3_multi_source.md)
+- [`docs/phase3_validation_prompt.md`](docs/phase3_validation_prompt.md)
+- [`docs/harness_workflow.md`](docs/harness_workflow.md)
+
+## Development rule
+
+Implement one coherent task at a time. Compile, test, record evidence and update the project status before moving to the next task. Do not treat generated code or a visible UI control as proof that the end-to-end feature works.

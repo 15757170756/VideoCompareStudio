@@ -1,0 +1,134 @@
+#pragma once
+
+#include "media/decoded_frame.h"
+#include "media/media_types.h"
+#include "sync/pts_mapper.h"
+
+#include <QString>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+extern "C" {
+#include <libavutil/pixfmt.h>
+}
+
+struct AVCodecContext;
+struct AVFormatContext;
+struct AVPacket;
+struct SwsContext;
+struct AVStream;
+
+namespace vcs {
+
+class D3D11Context;
+
+class DecoderSession {
+public:
+    DecoderSession() = default;
+    ~DecoderSession();
+
+    DecoderSession(const DecoderSession&) = delete;
+    DecoderSession& operator=(const DecoderSession&) = delete;
+
+    bool start(const MediaMetadata& metadata, D3D11Context* d3d11Context, int activeHighResolutionStreams = 1);
+    void stop();
+    void setPlaying(bool playing);
+    void seek(qint64 timelinePtsUs);
+    // Exact display-order frame seek: scans from the beginning and uses decoded
+    // frame order, so VFR sources are not converted through average FPS.
+    void seekToFrameIndex(qint64 frameIndex);
+    void step(int frameDelta, qint64 currentDisplayedPtsUs);
+    void setPreviewRequired(bool required);
+
+    bool tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame);
+    bool tryTakeNextFrame(DecodedFramePtr& frame);
+
+    bool isReady() const;
+    bool isPlaying() const;
+    bool isTerminal() const;
+    bool hasQueuedFrames() const;
+    DecodeMode activeMode() const;
+    bool proxyRecommended() const;
+    QString statusMessage() const;
+    QString lastError() const;
+    qint64 decodedFrameCount() const;
+
+private:
+    enum class ReadResult { Frame, EndOfFile, Error };
+
+    void workerMain();
+    bool openInput();
+    bool openDecoder(bool hardware);
+    void closeDecoder();
+    bool seekTo(qint64 timelinePtsUs);
+    ReadResult decodeNextFrame(DecodedFramePtr& frame, QString& error);
+    bool receiveAvailableFrames(QString& error);
+    DecodedFramePtr makeDecodedFrame(AVFrame* rawFrame, QString& error);
+    bool fallbackToSoftware(qint64 resumeAtPtsUs, QString& error);
+    void pushFrame(const DecodedFramePtr& frame);
+    void clearFrames();
+    bool consumeCommands(
+        std::optional<qint64>& seekRequest,
+        std::optional<qint64>& frameIndexRequest,
+        int& stepRequest,
+        qint64& stepBasePts);
+    void setStatus(const QString& message, const QString& error = QString());
+    static AVPixelFormat chooseHardwarePixelFormat(AVCodecContext* codecContext, const AVPixelFormat* formats);
+
+    MediaMetadata metadata_;
+    QString decodePath_;
+    int activeHighResolutionStreams_ = 1;
+    bool selectedProxy_ = false;
+    D3D11Context* d3d11Context_ = nullptr;
+    std::thread worker_;
+    std::atomic<bool> stopRequested_{false};
+    std::atomic<bool> ready_{false};
+    std::atomic<bool> playing_{false};
+    std::atomic<bool> terminal_{false};
+    std::atomic<bool> proxyRecommended_{false};
+    std::atomic<int> activeModeValue_{static_cast<int>(DecodeMode::Software)};
+    std::atomic<qint64> decodedFrameCount_{0};
+    std::atomic<qint64> lastDisplayedPtsUs_{-1};
+    std::atomic<qint64> lastQueuedPtsUs_{-1};
+    std::atomic<bool> previewRequired_{false};
+
+    mutable std::mutex statusMutex_;
+    QString statusMessage_;
+    QString lastError_;
+
+    std::mutex commandMutex_;
+    std::condition_variable commandCondition_;
+    std::optional<qint64> pendingSeekUs_;
+    std::optional<qint64> pendingFrameIndex_;
+    int pendingStep_ = 0;
+    qint64 pendingStepBasePtsUs_ = 0;
+
+    mutable std::mutex frameMutex_;
+    std::condition_variable frameCondition_;
+    std::deque<DecodedFramePtr> frames_;
+    static constexpr std::size_t MaxQueuedFrames = 3;
+
+    AVFormatContext* formatContext_ = nullptr;
+    AVCodecContext* codecContext_ = nullptr;
+    AVPacket* packet_ = nullptr;
+    AVStream* videoStream_ = nullptr;
+    SwsContext* swsContext_ = nullptr;
+    int videoStreamIndex_ = -1;
+    qint64 timestampOriginPts_ = 0;
+    PtsMapper ptsMapper_;
+    qint64 lastSourcePts_ = 0;
+    qint64 frameIndex_ = 0;
+    bool hasTimestampOrigin_ = false;
+    bool demuxEof_ = false;
+    bool decoderEofSent_ = false;
+    std::deque<DecodedFramePtr> decodedPending_;
+};
+
+} // namespace vcs

@@ -1,0 +1,129 @@
+# Development Backlog
+
+> Work from top to bottom unless a verified blocker requires a different order. Do not mark a task complete merely because code was generated; require a successful build, tests and/or a recorded manual validation.
+
+Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!]` blocked.
+
+## P0 — Make the existing baseline build and run
+
+- [x] **P0.1 — Environment inventory**
+  - Record Windows version, MSVC toolset, CMake version, Qt version/kit, FFmpeg version/build configuration, GPU and driver.
+  - Confirm Qt and FFmpeg are both x64 and compatible with the MSVC runtime.
+  - Record exact commands and output in `PROJECT_STATUS.md`.
+  - Verified 2026-11-28: Windows 11 10.0.26300, MSVC 14.44.35207, CMake 4.5.1, Qt 6.8.3 msvc2022_64, FFmpeg 9.1 shared (avcodec 63), RTX 4060 Ti 32.0.16.1088.
+- [x] **P0.2 — Configure and compile Release**
+  - Run `scripts/doctor.ps1`, `scripts/configure.ps1`, `scripts/build.ps1`.
+  - Fix all compile and link errors without removing existing functionality to make the build pass.
+  - Keep warnings visible; explain any suppressed warning.
+  - Verified 2026-11-28 with `scripts/build_ninja.cmd` (Ninja + MSVC x64, Release): 0 warnings, 0 errors. Fixes: FFmpeg 9 `extern "C"` includes, non-const `av_guess_frame_rate` stream, Qt `slots` keyword, `qBound<LONG>` and `std::mutex` const issues.
+- [x] **P0.3 — CTest baseline**
+  - Run all tests in Release.
+  - Add/fix tests for any defect found in clock, PTS mapping, decode planner, ROI mapping, compare engine or view transforms.
+  - Verified 2026-11-28: 6/6 tests pass in 0.21 s.
+- [-] **P0.4 — Basic GUI smoke test**
+  - Launch the executable, inspect all panels, load one SDR clip, play/pause/seek/step, close cleanly.
+  - Check for crashes, resource leaks, UI freezes and stale status labels.
+  - Done: launches, loads two clips, D3D11VA playback advances under the master clock. Remaining: pause/seek/step/start-frame/close-reopen checks.
+- [ ] **P0.5 — Two-source A/B validation**
+  - Validate Reference/Candidate selection and Shift press/release.
+  - Validate while playing, paused, stepping and after Alt+Tab.
+  - Validate that the Candidate tile keeps playing and the swap does not issue a seek or decoder restart.
+  - Validate independent ROI transforms are restored correctly.
+
+## P1 — Correctness of multi-source playback
+
+- [ ] **P1.1 — Two-source synchronization matrix**
+  - Same FPS, different FPS, different start PTS, B-frames, VFR, missing timestamps and unequal duration.
+  - Verify displayed frame PTS and mapped master time, not just visual impression.
+- [ ] **P1.2 — Eight-source stability**
+  - Load 8 × 1080p clips, play/pause/seek/step repeatedly, close and reload sources.
+  - Track CPU, GPU, RAM, VRAM, queue depth, dropped/late frames and decoder errors.
+- [ ] **P1.3 — Seek cancellation and queue flushing**
+  - Rapidly change start frames and seek positions.
+  - Ensure stale queued frames cannot appear after a newer seek request.
+  - Define behavior when one source reaches EOF before others.
+- [ ] **P1.4 — Frame-index/PTS cache**
+  - Design a persistent per-source index for fast display-order frame seeking.
+  - Preserve correctness for VFR and B-frame reordering; do not estimate frame number using average FPS.
+- [ ] **P1.5 — A/B Flicker hardening**
+  - Add unit-testable state transitions if useful.
+  - Test focus changes, text/numeric controls, slider interaction, source removal and pair changes while Shift is held.
+  - Ensure A/B uses the candidate frame selected for the current master-clock target and does not show stale frames after seek.
+
+## P2 — Render and comparison quality
+
+- [ ] **P2.1 — Full-resolution software ROI**
+  - Replace 1280×720-only inspection with on-demand full-resolution ROI upload or a GPU upload path.
+  - Keep memory bounded and avoid full-frame readback for all eight sources.
+- [ ] **P2.2 — Comparison domain definitions**
+  - Separate display-referred comparison from source/technical comparison.
+  - Display comparison: same output transform and target display.
+  - Technical comparison: common high-precision linear working space before display tone mapping.
+- [ ] **P2.3 — Difference Map v2**
+  - Use a documented domain and precision (FP16/FP32 or suitable integer precision).
+  - Add absolute difference, gain, threshold, heat map and optional perceptual metric.
+  - Never subtract mismatched transfer-encoded YUV values or proxy frames for pixel-exact analysis.
+- [ ] **P2.4 — Central D3D11 compositor**
+  - Replace per-tile swap-chain scaling with a shared GPU compositor when profiling proves it is needed.
+  - Preserve independent source decode and ROI transforms.
+- [ ] **P2.5 — Wipe / Overlay / Blink validation**
+  - Verify correct transform alignment, aspect ratio, alpha behavior, resize and playback continuity.
+
+## P3 — Decode and proxy policy
+
+- [ ] **P3.1 — Capability-based decoder negotiation**
+  - Validate actual GPU/profile/bit-depth/chroma support during decoder initialization and `get_format` negotiation.
+  - Do not infer support from codec name alone.
+- [ ] **P3.2 — Canon R6 HEVC 10-bit 4:2:2 PQ**
+  - Test actual camera samples and report the chosen path (hardware/software/proxy).
+  - Verify PTS, bit depth, chroma format and color tags survive decode.
+- [ ] **P3.3 — Adaptive proxy manager**
+  - Offer proxy generation only when needed; identify proxy files and map their timestamps to the original source.
+  - Proxies are preview-only and must never silently feed technical Difference/PSNR/SSIM analysis.
+- [ ] **P3.4 — Resource budget**
+  - Make decoder queue depth, preview dimensions and number of simultaneous software decoders configurable within safe limits.
+
+## P4 — HDR and color management (release blocker)
+
+- [ ] **P4.1 — Metadata inventory**
+  - Capture stream-level color tags and frame-level dynamic metadata after decode/reordering.
+  - Include transfer, primaries, matrix, range, chroma location, bit depth, mastering metadata and MaxCLL/MaxFALL.
+- [ ] **P4.2 — libplacebo D3D11 integration spike**
+  - Pin a known libplacebo version/build and validate a minimal SDR/PQ/HLG path before broad integration.
+  - Confirm D3D11 device/context ownership and synchronization.
+- [ ] **P4.3 — HDR10 and HLG**
+  - Validate HDR output and SDR tone mapping against reference clips and known display targets.
+- [ ] **P4.4 — HDR10+**
+  - Preserve ST 2094-40 metadata per decoded frame and verify metadata changes after seek and B-frame reordering.
+- [ ] **P4.5 — Dolby Vision**
+  - Identify profiles and base-layer compatibility. Explicitly document P5, P8.1, P8.4, P7 MEL/FEL support and fallback states.
+  - Never label a generic PQ/HLG fallback as full Dolby Vision rendering.
+- [ ] **P4.6 — HDR Vivid / CUVA 005.1**
+  - Verify the selected FFmpeg build exposes the required side data or add a justified parser.
+  - Implement and validate the actual CUVA processing path; metadata detection alone is not support.
+- [ ] **P4.7 — HDR comparison correctness**
+  - Provide display comparison and technical linear-light/perceptual comparison as separate modes.
+
+## P5 — Export and project workflow
+
+- [ ] **P5.1 — Comparison export design**
+  - Define output layouts (2×4 grid, selected A/B, Wipe, Overlay, Difference), resolution, FPS, codec, bit depth, color metadata and audio policy.
+- [ ] **P5.2 — Offline export engine**
+  - Use a deterministic offline scheduler, bounded queues, cancellation and progress reporting.
+  - Do not record the real-time preview window as the export implementation.
+- [ ] **P5.3 — Session save/load**
+  - Save source paths, offsets/start frames, layout, compare pair/mode, ROI transforms, HDR preferences and export presets.
+- [ ] **P5.4 — Portable packaging**
+  - Bundle the correct Qt runtime/plugins and FFmpeg DLLs; handle FFmpeg licenses and notices.
+  - Test on a clean Windows machine without development tools on PATH.
+
+## P6 — Release hardening
+
+- [ ] **P6.1 — Performance matrix**: 8×1080p60, mixed 4K, HEVC 10-bit 4:2:2, HDR clips.
+- [ ] **P6.2 — Long-run soak**: at least 60 minutes of playback and repeated load/close/seek cycles.
+- [ ] **P6.3 — Crash/resource audit**: FFmpeg references, D3D11 surfaces, COM lifetimes, threads, cancellation and shutdown.
+- [ ] **P6.4 — User documentation**: quick start, supported formats, decoder status, known limitations and troubleshooting.
+
+## Current active task
+
+**P0.4 — finish the GUI smoke test, then P0.5 A/B Flicker validation.** Two-source D3D11VA playback is now verified; pause/seek/step/start-frame/close, then the A/B checklist, are the next checks.

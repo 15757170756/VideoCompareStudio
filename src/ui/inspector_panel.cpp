@@ -1,0 +1,304 @@
+#include "ui/inspector_panel.h"
+
+#include <QCheckBox>
+#include <QColor>
+#include <QAbstractItemView>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QLabel>
+#include <QPushButton>
+#include <QSlider>
+#include <QSpinBox>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTableWidgetItem>
+#include <QHeaderView>
+#include <QVBoxLayout>
+
+extern "C" {
+#include <libavutil/pixfmt.h>
+}
+#include <QHBoxLayout>
+
+namespace vcs {
+
+InspectorPanel::InspectorPanel(QWidget* parent)
+    : QWidget(parent)
+{
+    // Do not force a wide inspector: it is hosted in a scroll area so small
+    // logical desktops (high DPI scaling) can still reach the timeline.
+    setMinimumWidth(180);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(8, 8, 8, 8);
+    root->setSpacing(6);
+
+    auto* heading = new QLabel("INSPECTOR", this);
+    heading->setStyleSheet("font-weight: 700; color: #d8dee9; letter-spacing: 1px;");
+    root->addWidget(heading);
+
+    sourceCountLabel_ = new QLabel("0 / 8 sources loaded", this);
+    sourceCountLabel_->setStyleSheet("color: #9aa5b5;");
+    root->addWidget(sourceCountLabel_);
+
+    auto* tabs = new QTabWidget(this);
+    root->addWidget(tabs, 1);
+
+    // Compare tab
+    auto* compareTab = new QWidget(tabs);
+    auto* compareLayout = new QVBoxLayout(compareTab);
+    auto* compareForm = new QFormLayout();
+    compareMode_ = new QComboBox(compareTab);
+    compareMode_->addItems({
+        "Grid", "Split", "Wipe", "Overlay", "Blink", "Difference (preview)"
+    });
+    referenceSource_ = new QComboBox(compareTab);
+    targetSource_ = new QComboBox(compareTab);
+    for (int i = 0; i < 8; ++i) {
+        const QString label = QString(QChar(static_cast<ushort>('A' + i)));
+        referenceSource_->addItem(label, i);
+        targetSource_->addItem(label, i);
+    }
+    targetSource_->setCurrentIndex(1);
+    compareForm->addRow("Display mode", compareMode_);
+    compareForm->addRow("Reference", referenceSource_);
+    compareForm->addRow("Candidate", targetSource_);
+    compareLayout->addLayout(compareForm);
+
+    abFlickerCheck_ = new QCheckBox(
+        "A/B Flicker (hold Shift)", compareTab);
+    abFlickerCheck_->setChecked(true);
+    abFlickerCheck_->setToolTip(
+        "While Shift is held, the Reference tile temporarily displays the Candidate "
+        "source at the same master-clock time. Releasing Shift restores the Reference.");
+    compareLayout->addWidget(abFlickerCheck_);
+
+    auto* wipeLabel = new QLabel("Wipe position · 50%", compareTab);
+    wipeSlider_ = new QSlider(Qt::Horizontal, compareTab);
+    wipeSlider_->setRange(0, 100);
+    wipeSlider_->setValue(50);
+    compareLayout->addWidget(wipeLabel);
+    compareLayout->addWidget(wipeSlider_);
+
+    auto* opacityLabel = new QLabel("Overlay opacity · 50%", compareTab);
+    opacitySlider_ = new QSlider(Qt::Horizontal, compareTab);
+    opacitySlider_->setRange(0, 100);
+    opacitySlider_->setValue(50);
+    compareLayout->addWidget(opacityLabel);
+    compareLayout->addWidget(opacitySlider_);
+
+    auto* compareNote = new QLabel(
+        "Wipe / Overlay / Blink / Difference compare the selected candidate against "
+        "the reference. Difference is currently a display-preview difference, not a "
+        "linear-light HDR measurement. HDR input colors are not yet reference-managed.",
+        compareTab);
+    compareNote->setWordWrap(true);
+    compareNote->setStyleSheet("color: #8491a3; font-size: 10px;");
+    compareLayout->addWidget(compareNote);
+    compareLayout->addStretch(1);
+    tabs->addTab(compareTab, "Compare");
+
+    // Per-source start frame controls
+    auto* syncTab = new QWidget(tabs);
+    auto* syncLayout = new QVBoxLayout(syncTab);
+    auto* syncHelp = new QLabel(
+        "Set the display-order frame at which each source should begin. "
+        "The application scans decoded frames, so this also works for VFR sources.",
+        syncTab);
+    syncHelp->setWordWrap(true);
+    syncHelp->setStyleSheet("color: #9aa5b5; font-size: 10px;");
+    syncLayout->addWidget(syncHelp);
+
+    auto* frameTable = new QTableWidget(8, 2, syncTab);
+    frameTable->setHorizontalHeaderLabels({"Source", "Start frame"});
+    frameTable->verticalHeader()->setVisible(false);
+    frameTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    frameTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    frameTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    frameTable->setSelectionMode(QAbstractItemView::NoSelection);
+    startFrameSpins_.reserve(8);
+    for (int i = 0; i < 8; ++i) {
+        auto* sourceLabel = new QLabel(QString(QChar(static_cast<ushort>('A' + i))), frameTable);
+        sourceLabel->setAlignment(Qt::AlignCenter);
+        frameTable->setCellWidget(i, 0, sourceLabel);
+        auto* spin = new QSpinBox(frameTable);
+        spin->setRange(0, 100000000);
+        spin->setValue(0);
+        spin->setSuffix(" fr");
+        spin->setKeyboardTracking(false);
+        frameTable->setCellWidget(i, 1, spin);
+        startFrameSpins_.append(spin);
+    }
+    syncLayout->addWidget(frameTable, 1);
+    auto* applyFrames = new QPushButton("Apply start frames", syncTab);
+    syncLayout->addWidget(applyFrames);
+    tabs->addTab(syncTab, "Sync");
+
+    // View transform controls
+    auto* viewTab = new QWidget(tabs);
+    auto* viewLayout = new QVBoxLayout(viewTab);
+    linkViewsCheck_ = new QCheckBox("Link zoom and pan across all sources", viewTab);
+    linkViewsCheck_->setChecked(true);
+    viewLayout->addWidget(linkViewsCheck_);
+    auto* viewHelp = new QLabel(
+        "Mouse wheel: zoom the source under the pointer. Drag while zoomed: pan. "
+        "When Link is enabled, the same normalized view is applied to all eight "
+        "sources. Turn it off to independently align each source (for example, "
+        "move every crop to the same face). Right-click a video to reset that view.",
+        viewTab);
+    viewHelp->setWordWrap(true);
+    viewHelp->setStyleSheet("color: #9aa5b5; font-size: 10px;");
+    viewLayout->addWidget(viewHelp);
+    auto* resetViews = new QPushButton("Reset all views", viewTab);
+    viewLayout->addWidget(resetViews);
+    viewLayout->addStretch(1);
+    tabs->addTab(viewTab, "View");
+
+    // HDR / color control panel. The settings model is wired to the application;
+    // the actual libplacebo + CUVA processing backend is a separate implementation milestone.
+    auto* colorTab = new QWidget(tabs);
+    auto* colorLayout = new QVBoxLayout(colorTab);
+    auto* colorForm = new QFormLayout();
+    hdrOutput_ = new QComboBox(colorTab);
+    hdrOutput_->addItems({"Auto (monitor)", "SDR BT.709", "HDR scRGB FP16", "HDR10 PQ"});
+    toneMap_ = new QComboBox(colorTab);
+    toneMap_->addItems({"Auto / metadata-aware", "BT.2390", "BT.2446 Method A", "Hable", "Mobius"});
+    targetPeak_ = new QSpinBox(colorTab);
+    targetPeak_->setRange(80, 10000);
+    targetPeak_->setValue(600);
+    targetPeak_->setSuffix(" nits");
+    colorForm->addRow("Output mode", hdrOutput_);
+    colorForm->addRow("Tone mapping", toneMap_);
+    colorForm->addRow("Target peak", targetPeak_);
+    colorLayout->addLayout(colorForm);
+    auto* inputHeading = new QLabel("INPUT SIGNALS", colorTab);
+    inputHeading->setStyleSheet("font-weight: 700; color: #cbd5e1; margin-top: 8px;");
+    colorLayout->addWidget(inputHeading);
+    colorSourceTable_ = new QTableWidget(8, 5, colorTab);
+    colorSourceTable_->setHorizontalHeaderLabels({"Src", "Signal", "Transfer", "Primaries", "Format"});
+    colorSourceTable_->verticalHeader()->setVisible(false);
+    colorSourceTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    colorSourceTable_->horizontalHeader()->setStretchLastSection(true);
+    colorSourceTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    colorSourceTable_->setSelectionMode(QAbstractItemView::NoSelection);
+    colorSourceTable_->setMaximumHeight(230);
+    colorLayout->addWidget(colorSourceTable_);
+    hdrStatusLabel_ = new QLabel(
+        "HDR controls are available. Color-engine application requires the validated "
+        "libplacebo / Dolby Vision / CUVA backend; unsupported dynamic metadata must "
+        "be reported as fallback, never silently ignored.",
+        colorTab);
+    hdrStatusLabel_->setWordWrap(true);
+    hdrStatusLabel_->setStyleSheet("color: #e0b66b; font-size: 10px;");
+    colorLayout->addWidget(hdrStatusLabel_);
+    colorLayout->addStretch(1);
+    tabs->addTab(colorTab, "Color");
+
+    connect(compareMode_, &QComboBox::currentIndexChanged, this, [this] { emitCompareSettings(); });
+    connect(referenceSource_, &QComboBox::currentIndexChanged, this, [this] { emitCompareSettings(); });
+    connect(targetSource_, &QComboBox::currentIndexChanged, this, [this] { emitCompareSettings(); });
+    connect(abFlickerCheck_, &QCheckBox::toggled,
+            this, &InspectorPanel::abFlickerEnabledChanged);
+    connect(wipeSlider_, &QSlider::valueChanged, this, [this, wipeLabel](int value) {
+        wipeLabel->setText(QStringLiteral("Wipe position · %1%").arg(value));
+        emitCompareSettings();
+    });
+    connect(opacitySlider_, &QSlider::valueChanged, this, [this, opacityLabel](int value) {
+        opacityLabel->setText(QStringLiteral("Overlay opacity · %1%").arg(value));
+        emitCompareSettings();
+    });
+    connect(applyFrames, &QPushButton::clicked, this, [this] {
+        emit startFramesApplyRequested(startFrameValues());
+    });
+    connect(linkViewsCheck_, &QCheckBox::toggled, this, &InspectorPanel::linkViewsChanged);
+    connect(resetViews, &QPushButton::clicked, this, &InspectorPanel::resetViewsRequested);
+    connect(hdrOutput_, &QComboBox::currentIndexChanged, this, [this] { emitHdrSettings(); });
+    connect(toneMap_, &QComboBox::currentIndexChanged, this, [this] { emitHdrSettings(); });
+    connect(targetPeak_, &QSpinBox::valueChanged, this, [this] { emitHdrSettings(); });
+
+    emitCompareSettings();
+    emitHdrSettings();
+}
+
+void InspectorPanel::setSourceCount(int count)
+{
+    sourceCountLabel_->setText(QStringLiteral("%1 / 8 sources loaded").arg(count));
+    if (abFlickerCheck_) {
+        abFlickerCheck_->setEnabled(count >= 2);
+    }
+    for (int i = 0; i < startFrameSpins_.size(); ++i) {
+        startFrameSpins_[i]->setEnabled(i < count);
+    }
+}
+
+void InspectorPanel::setMediaItems(const QVector<MediaMetadata>& items)
+{
+    setSourceCount(items.size());
+    for (int row = 0; row < 8; ++row) {
+        for (int column = 0; column < 5; ++column) {
+            delete colorSourceTable_->takeItem(row, column);
+        }
+    }
+    for (int i = 0; i < items.size() && i < 8; ++i) {
+        const auto& item = items[i];
+        startFrameSpins_[i]->setToolTip(item.fileName);
+        const QString slot = QString(QChar(static_cast<ushort>('A' + i)));
+        const QString signal = item.isHdr ? QStringLiteral("HDR") : QStringLiteral("SDR/Unknown");
+        QString trc = QStringLiteral("TRC #%1").arg(item.colorTransfer);
+        switch (static_cast<AVColorTransferCharacteristic>(item.colorTransfer)) {
+        case AVCOL_TRC_BT709: trc = QStringLiteral("BT.709"); break;
+        case AVCOL_TRC_SMPTE2084: trc = QStringLiteral("PQ / ST2084"); break;
+        case AVCOL_TRC_ARIB_STD_B67: trc = QStringLiteral("HLG"); break;
+        case AVCOL_TRC_IEC61966_2_1: trc = QStringLiteral("sRGB"); break;
+        default: break;
+        }
+        QString primaries = QStringLiteral("Primaries #%1").arg(item.colorPrimaries);
+        switch (static_cast<AVColorPrimaries>(item.colorPrimaries)) {
+        case AVCOL_PRI_BT709: primaries = QStringLiteral("BT.709"); break;
+        case AVCOL_PRI_BT2020: primaries = QStringLiteral("BT.2020"); break;
+        case AVCOL_PRI_SMPTE432: primaries = QStringLiteral("P3-D65"); break;
+        default: break;
+        }
+        const QString format = QStringLiteral("%1-bit %2")
+            .arg(item.bitDepth).arg(item.chromaSubsampling.isEmpty()
+                ? QStringLiteral("chroma?") : item.chromaSubsampling);
+        const QString values[] = {slot, signal, trc, primaries, format};
+        for (int column = 0; column < 5; ++column) {
+            auto* cell = new QTableWidgetItem(values[column]);
+            if (column == 1 && item.isHdr) {
+                cell->setForeground(QColor("#8fc7ff"));
+            }
+            colorSourceTable_->setItem(i, column, cell);
+        }
+    }
+}
+
+QVector<qint64> InspectorPanel::startFrameValues() const
+{
+    QVector<qint64> values;
+    values.reserve(startFrameSpins_.size());
+    for (const auto* spin : startFrameSpins_) {
+        values.append(spin->value());
+    }
+    return values;
+}
+
+void InspectorPanel::emitCompareSettings()
+{
+    emit compareSettingsChanged(
+        compareMode_->currentIndex(),
+        referenceSource_->currentData().toInt(),
+        targetSource_->currentData().toInt(),
+        static_cast<double>(wipeSlider_->value()) / 100.0,
+        static_cast<double>(opacitySlider_->value()) / 100.0);
+}
+
+void InspectorPanel::emitHdrSettings()
+{
+    emit hdrSettingsChanged(
+        hdrOutput_->currentIndex(),
+        targetPeak_->value(),
+        toneMap_->currentIndex());
+}
+
+} // namespace vcs
