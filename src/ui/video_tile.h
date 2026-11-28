@@ -8,6 +8,9 @@
 #include <QFrame>
 
 class QLabel;
+class QDragEnterEvent;
+class QDragMoveEvent;
+class QDropEvent;
 
 namespace vcs {
 
@@ -26,6 +29,14 @@ public:
     void setViewTransform(const ViewTransform& transform);
     ViewTransform viewTransform() const;
     void setViewTransformCallback(std::function<void(int, const ViewTransform&)> callback);
+    // Called with the slot index and a local file path when a video is dropped
+    // onto this tile. Empty tiles show a drop hint and accept drag & drop.
+    void setFileDropCallback(std::function<void(int, const QString&)> callback);
+
+protected:
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     int slotIndex_ = 0;
@@ -35,6 +46,7 @@ private:
     QLabel* decoderStatusLabel_ = nullptr;
     QString lastPlaybackStatus_;
     std::function<void(int, const ViewTransform&)> viewTransformCallback_;
+    std::function<void(int, const QString&)> fileDropCallback_;
 };
 
 } // namespace vcs

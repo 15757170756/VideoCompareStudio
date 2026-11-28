@@ -37,7 +37,8 @@ Status vocabulary:
 | Area | Current status | Evidence / limitation |
 |---|---|---|
 | Qt6 desktop shell | Verified (2-source smoke test) | Launches at 1680×960 logical; panels, timeline and status bar render |
-| 2×4, up to 8 video tiles | Verified (8 tiles short run) | Eight sources loaded and displayed; `build/eight_sources.png` |
+| Adaptive 1–8 source layout | Verified | Compare selector expands the grid (1×1, 1×2, 1×3, 2×2, 2×3, 2×4); 2- and 8-source runs verified |
+| Drag & drop into a specific tile | Verified | Synthetic `QDropEvent` test (`video_tile_drop`) plus slot-targeted loading; empty tiles show a drop hint |
 | FFmpeg media probing | Verified (H.264 MP4) | `src/media/media_probe.*`, metadata shown in tiles |
 | Independent decoder sessions | Verified (2 sessions) | Both sessions decoded concurrently through D3D11VA |
 | Master clock and source PTS offsets | Partial | Playback, pause, step and seek verified with 30 fps + 25 fps and 30 fps + VFR sources; explicit start-PTS offsets and B-frame matrices still pending |
@@ -67,7 +68,7 @@ Status vocabulary:
 ## 3. Current architecture snapshot
 
 - `src/app`: application orchestration and UI-to-engine coordination.
-- `src/ui`: media panel, 2×4 grid, timeline and inspector.
+- `src/ui`: media panel with 1–8 source selector, adaptive grid, timeline and inspector.
 - `src/media`: FFmpeg probing, decode planning, frame ownership and decoder worker.
 - `src/sync`: master clock and PTS mapping.
 - `src/render`: D3D11 device and per-tile video presentation.
@@ -104,6 +105,7 @@ This is source-level behavior only until the Windows manual validation cases in 
 | VFR / mixed frame rate | **Passed** 2026-11-28: `scripts/validate_vfr_sync.ps1`, 7/7 (VFR flag, shorter-source duration, PTS seek, mixed playback, frame step) |
 | Eight-source short-run stability | **Passed** 2026-11-28: `scripts/validate_eight_sources.ps1`, 7/7 (8 sources, GPU=6/CPU=2, 649 MB working set, pause, clean close) |
 | Eight × 4K60 (H.264 and HEVC Main10) | **Passed** 2026-11-28: `scripts/stress_eight_4k60.ps1`, 7/7 each; 8/8 D3D11VA, 10 s clock delta ≤ 205 ms, decoder 79–94 %, VRAM peak 4.9 GB / 7.6 GB of 8 GB. See `docs/performance_4k60.md` |
+| Adaptive source layout and drag & drop | **Passed** 2026-11-28: count 2→4→8 re-layout, 2→1→2 restores the hidden source, `--slot` targeted loading, CTest `video_tile_drop` (synthetic drop event) |
 | Canon R6 HEVC 10-bit 4:2:2 PQ sample | Not run |
 | HDR display validation on HDR and SDR monitors | Not run |
 | Portable folder on clean Windows machine | Not run |

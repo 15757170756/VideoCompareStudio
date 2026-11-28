@@ -26,6 +26,9 @@ public class VcsEight {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint attachTo, bool attachFlag);
 }
 '@ -ErrorAction SilentlyContinue
 [VcsEight]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
@@ -90,10 +93,18 @@ function Wait-Until([scriptblock]$condition, [int]$timeoutMs) {
 }
 
 function Ensure-Foreground([IntPtr]$handle) {
-    [VcsEight]::SetWindowPos($handle, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
-    [VcsEight]::SetForegroundWindow($handle) | Out-Null
-    Start-Sleep -Milliseconds 250
-    return ([VcsEight]::GetForegroundWindow() -eq $handle)
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        $foreground = [VcsEight]::GetForegroundWindow()
+        $foregroundThread = [VcsEight]::GetWindowThreadProcessId($foreground, [IntPtr]::Zero)
+        $currentThread = [VcsEight]::GetCurrentThreadId()
+        [VcsEight]::AttachThreadInput($currentThread, $foregroundThread, $true) | Out-Null
+        [VcsEight]::SetWindowPos($handle, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
+        [VcsEight]::SetForegroundWindow($handle) | Out-Null
+        [VcsEight]::AttachThreadInput($currentThread, $foregroundThread, $false) | Out-Null
+        Start-Sleep -Milliseconds 300
+        if ([VcsEight]::GetForegroundWindow() -eq $handle) { return $true }
+    }
+    return $false
 }
 
 function Save-Screen([string]$path) {

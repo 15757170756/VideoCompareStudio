@@ -30,6 +30,11 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
   - Validate that the Candidate tile keeps playing and the swap does not issue a seek or decoder restart.
   - Validate independent ROI transforms are restored correctly.
   - Verified 2026-11-28: `validate_ui_smoke.ps1` (paused swap/restore), `validate_ab_edge_cases.ps1` (playing, Alt+Tab reset, stepping; 11/11), `validate_view_transform.ps1` (independent ROI restore; 7/7). Master clock kept advancing during Shift, so no seek/decoder restart was triggered.
+- [x] **P0.6 — Adaptive source layout and drag & drop**
+  - Replace the fixed eight-tile view with a user-selectable 1–8 source count.
+  - Expand the grid layout with the count and keep hidden sources loaded.
+  - Accept a dropped video file on a specific tile (fill or replace that slot).
+  - Verified 2026-11-28: 2→4→8 layouts, 2→1→2 restores the source, `--slot N file` targeted loading, CTest `video_tile_drop` synthetic drag/drop event.
 
 ## P1 — Correctness of multi-source playback
 

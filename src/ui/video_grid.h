@@ -18,7 +18,12 @@ class VideoGrid : public QWidget {
 
 public:
     explicit VideoGrid(D3D11Context* context, QWidget* parent = nullptr);
-    void setMediaItems(const QVector<MediaMetadata>& items);
+    // Shows the first count tiles with a layout that expands with the source
+    // count (1: 1x1, 2: 1x2, 3: 1x3, 4: 2x2, 5-6: 2x3, 7-8: 2x4).
+    void setActiveTileCount(int count);
+    int activeTileCount() const;
+    void setTileMedia(int slotIndex, const MediaMetadata& metadata);
+    void clearTile(int slotIndex);
     void setFrame(int slotIndex, const DecodedFramePtr& frame);
     void setPlaybackStatus(int slotIndex, const QString& status);
     void setComparisonImage(int slotIndex, const QImage& image);
@@ -33,11 +38,16 @@ public:
     ViewTransform viewTransform(int slotIndex) const;
     void clear();
 
+signals:
+    // Emitted when a local video file is dropped onto a tile.
+    void fileDropped(int slotIndex, const QString& path);
+
 private:
     void onTileViewTransformChanged(int slotIndex, const ViewTransform& transform);
     void refreshTileDisplay(int slotIndex);
 
     QVector<VideoTile*> tiles_;
+    int activeTileCount_ = 2;
     bool linkedViews_ = true;
     ViewTransform lastLinkedTransform_;
     std::array<DecodedFramePtr, 8> sourceFrames_{};

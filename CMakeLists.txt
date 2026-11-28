@@ -156,4 +156,13 @@ if(BUILD_TESTING)
     add_executable(test_view_transform tests/test_view_transform.cpp)
     target_include_directories(test_view_transform PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME view_transform COMMAND test_view_transform)
+
+    add_executable(test_video_tile_drop
+        tests/test_video_tile_drop.cpp
+        src/ui/video_tile.cpp
+        src/render/d3d11_video_widget.cpp
+    )
+    target_include_directories(test_video_tile_drop PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_video_tile_drop PRIVATE vcs_core Qt6::Widgets)
+    add_test(NAME video_tile_drop COMMAND test_video_tile_drop)
 endif()

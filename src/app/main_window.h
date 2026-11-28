@@ -38,6 +38,9 @@ public:
     // Used by the command line entry point and tests to load sources without
     // driving the Add-videos file dialog.
     void openMediaFiles(const QStringList& paths);
+    // Loads one file into a specific zero-based slot, growing the visible layout
+    // when needed. Shares the drop-handler code path.
+    void openFileInSlot(int slotIndex, const QString& path);
     // Starts master-clock playback once all sources finish their start-frame seek.
     void startPlayback();
 
@@ -49,6 +52,8 @@ private slots:
     void onCompareSettingsChanged(int mode, int referenceSlot, int targetSlot,
                                   double wipePosition, double overlayOpacity);
     void onHdrSettingsChanged(int outputMode, int targetPeakNits, int toneMapMode);
+    void setComparisonCount(int count);
+    void loadFileIntoTile(int slotIndex, const QString& path);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -64,6 +69,8 @@ private:
     void updateComparisonPreview();
     void updatePreviewRequirements();
     bool anyStartSeekPending() const;
+    bool slotHasMedia(int slot) const;
+    int loadedSourceCount() const;
 
     static constexpr int MaxSources = 8;
 
@@ -73,7 +80,14 @@ private:
     TimelineWidget* timeline_ = nullptr;
     InspectorPanel* inspector_ = nullptr;
 
-    QVector<MediaMetadata> mediaItems_;
+    // Per-slot source model. Slots can be filled out of order by dragging a file
+    // onto a specific tile; only the first activeSlotCount_ slots are visible.
+    std::array<MediaMetadata, MaxSources> slotMedia_{};
+    std::array<bool, MaxSources> slotLoaded_{};
+    int activeSlotCount_ = 2;
+    QVector<int> pendingProbeSlots_;
+    QVector<QPair<int, QString>> queuedSlotLoads_;
+
     MasterClock masterClock_;
     std::array<DecoderSession, MaxSources> decoders_;
     std::array<DecodedFramePtr, MaxSources> currentFrames_{};

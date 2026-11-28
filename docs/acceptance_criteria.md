@@ -6,7 +6,7 @@ This document defines what must be demonstrated before a feature can be called c
 
 - Windows 10/11 x64 Release build starts without development-only DLL paths.
 - User can load, remove and reload 1–8 video sources.
-- Default workspace is 2×4 and adapts to fewer loaded sources.
+- Workspace shows the selected 1–8 sources (default 2); the layout expands from 1×1 up to 2×4 as the count grows.
 - Invalid media produces a useful per-source error without crashing the session.
 - Probing and decoding do not block the UI thread.
 

@@ -32,7 +32,7 @@ planned, not yet implemented:
 Qt GUI thread
   MainWindow
    ├── MediaPanel
-   ├── VideoGrid (8 tiles)
+   ├── VideoGrid (1–8 visible tiles)
    ├── TimelineWidget
    └── InspectorPanel
 

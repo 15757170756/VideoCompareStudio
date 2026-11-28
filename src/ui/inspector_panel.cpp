@@ -226,23 +226,32 @@ void InspectorPanel::setSourceCount(int count)
     if (abFlickerCheck_) {
         abFlickerCheck_->setEnabled(count >= 2);
     }
-    for (int i = 0; i < startFrameSpins_.size(); ++i) {
-        startFrameSpins_[i]->setEnabled(i < count);
-    }
 }
 
-void InspectorPanel::setMediaItems(const QVector<MediaMetadata>& items)
+void InspectorPanel::setSlotMedia(
+    const std::array<MediaMetadata, 8>& media,
+    const std::array<bool, 8>& loaded)
 {
-    setSourceCount(items.size());
+    int loadedCount = 0;
+    for (bool isLoaded : loaded) {
+        if (isLoaded) ++loadedCount;
+    }
+    setSourceCount(loadedCount);
+
     for (int row = 0; row < 8; ++row) {
         for (int column = 0; column < 5; ++column) {
             delete colorSourceTable_->takeItem(row, column);
         }
-    }
-    for (int i = 0; i < items.size() && i < 8; ++i) {
-        const auto& item = items[i];
-        startFrameSpins_[i]->setToolTip(item.fileName);
-        const QString slot = QString(QChar(static_cast<ushort>('A' + i)));
+        if (!loaded[static_cast<std::size_t>(row)]) {
+            startFrameSpins_[row]->setEnabled(false);
+            startFrameSpins_[row]->setToolTip(QString());
+            continue;
+        }
+
+        startFrameSpins_[row]->setEnabled(true);
+        const MediaMetadata& item = media[static_cast<std::size_t>(row)];
+        startFrameSpins_[row]->setToolTip(item.fileName);
+        const QString slot = QString(QChar(static_cast<ushort>('A' + row)));
         const QString signal = item.isHdr ? QStringLiteral("HDR") : QStringLiteral("SDR/Unknown");
         QString trc = QStringLiteral("TRC #%1").arg(item.colorTransfer);
         switch (static_cast<AVColorTransferCharacteristic>(item.colorTransfer)) {
@@ -268,7 +277,7 @@ void InspectorPanel::setMediaItems(const QVector<MediaMetadata>& items)
             if (column == 1 && item.isHdr) {
                 cell->setForeground(QColor("#8fc7ff"));
             }
-            colorSourceTable_->setItem(i, column, cell);
+            colorSourceTable_->setItem(row, column, cell);
         }
     }
 }

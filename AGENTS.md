@@ -7,7 +7,7 @@
 - Media: FFmpeg libraries (libavformat, libavcodec, libavutil, libswscale, libswresample).
 - Graphics: Direct3D 11.
 - Build: CMake + MSVC 2022 x64.
-- Default view: 2 rows x 4 columns, up to 8 sources.
+- Default view: user-selectable 1–8 sources (default 2); layout expands with the selected count (1×1, 1×2, 1×3, 2×2, 2×3, 2×4), up to 8 sources.
 - Decode policy: adaptive hardware decode -> software fallback -> proxy workflow when available.
 - Distribution target: portable folder, no installer required.
 

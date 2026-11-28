@@ -19,20 +19,79 @@ VideoGrid::VideoGrid(D3D11Context* context, QWidget* parent)
         tile->setViewTransformCallback([this](int slotIndex, const ViewTransform& transform) {
             onTileViewTransformChanged(slotIndex, transform);
         });
+        tile->setFileDropCallback([this](int slotIndex, const QString& path) {
+            emit fileDropped(slotIndex, path);
+        });
         tiles_.append(tile);
-        grid->addWidget(tile, index / 4, index % 4);
-        grid->setRowStretch(index / 4, 1);
-        grid->setColumnStretch(index % 4, 1);
+    }
+    setActiveTileCount(2);
+}
+
+void VideoGrid::setActiveTileCount(int count)
+{
+    activeTileCount_ = qBound(1, count, 8);
+    auto* grid = qobject_cast<QGridLayout*>(layout());
+    if (!grid) {
+        return;
+    }
+
+    int rows = 1;
+    int columns = 1;
+    if (activeTileCount_ == 1) {
+        rows = 1; columns = 1;
+    } else if (activeTileCount_ == 2) {
+        rows = 1; columns = 2;
+    } else if (activeTileCount_ == 3) {
+        rows = 1; columns = 3;
+    } else if (activeTileCount_ == 4) {
+        rows = 2; columns = 2;
+    } else if (activeTileCount_ <= 6) {
+        rows = 2; columns = 3;
+    } else {
+        rows = 2; columns = 4;
+    }
+
+    for (int row = 0; row < 2; ++row) {
+        grid->setRowStretch(row, row < rows ? 1 : 0);
+    }
+    for (int column = 0; column < 4; ++column) {
+        grid->setColumnStretch(column, column < columns ? 1 : 0);
+    }
+
+    // Re-adding an existing widget moves it to the new cell; do not remove it
+    // first, otherwise accessibility trees can accumulate stale duplicates.
+    for (int index = 0; index < tiles_.size(); ++index) {
+        if (index < activeTileCount_) {
+            grid->addWidget(tiles_[index], index / columns, index % columns);
+            tiles_[index]->show();
+        } else {
+            tiles_[index]->hide();
+        }
     }
 }
 
-void VideoGrid::setMediaItems(const QVector<MediaMetadata>& items)
+int VideoGrid::activeTileCount() const
 {
-    clear();
-    const int count = qMin(items.size(), tiles_.size());
-    for (int index = 0; index < count; ++index) {
-        tiles_[index]->setMedia(items[index]);
+    return activeTileCount_;
+}
+
+void VideoGrid::setTileMedia(int slotIndex, const MediaMetadata& metadata)
+{
+    if (slotIndex < 0 || slotIndex >= tiles_.size()) {
+        return;
     }
+    tiles_[slotIndex]->setMedia(metadata);
+}
+
+void VideoGrid::clearTile(int slotIndex)
+{
+    if (slotIndex < 0 || slotIndex >= tiles_.size()) {
+        return;
+    }
+    sourceFrames_[static_cast<std::size_t>(slotIndex)].reset();
+    comparisonImages_[static_cast<std::size_t>(slotIndex)] = {};
+    tiles_[slotIndex]->clear();
+    tiles_[slotIndex]->clearComparisonImage();
 }
 
 void VideoGrid::setFrame(int slotIndex, const DecodedFramePtr& frame)

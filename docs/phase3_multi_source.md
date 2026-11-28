@@ -41,7 +41,7 @@ Zoom/pan is applied to the D3D11 video-processor source rectangle for native har
 
 ### 6. Comparison modes
 The Compare tab selects a reference and candidate source. The candidate tile becomes the comparison canvas:
-- Grid: ordinary 2x4 view.
+- Grid: ordinary view with the currently selected 1–8 sources (default 2).
 - Split: reference/candidate side by side.
 - Wipe: horizontal reveal with draggable slider.
 - Overlay: alpha blend.

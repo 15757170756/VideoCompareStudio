@@ -3,7 +3,13 @@
 #include "render/d3d11_context.h"
 #include "render/d3d11_video_widget.h"
 
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QFileInfo>
 #include <QLabel>
+#include <QMimeData>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <utility>
 
@@ -13,6 +19,7 @@ VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
     : QFrame(parent), slotIndex_(slotIndex)
 {
     setFrameShape(QFrame::StyledPanel);
+    setAcceptDrops(true);
     setStyleSheet(
         "QFrame { background: #171b22; border: 1px solid #343b46; border-radius: 5px; }"
         "QLabel { color: #d8dee9; border: none; }");
@@ -36,14 +43,57 @@ VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
         "Mouse wheel: zoom · Drag: pan when zoomed · Right click: reset view");
     layout->addWidget(previewWidget_, 1);
 
-    infoLabel_ = new QLabel("—", this);
+    infoLabel_ = new QLabel("Drop a video file here", this);
     infoLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
     layout->addWidget(infoLabel_);
 
-    decoderStatusLabel_ = new QLabel("Decoder: waiting", this);
+    decoderStatusLabel_ = new QLabel("Decoder: idle", this);
     decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
-    decoderStatusLabel_->setToolTip("The active decoder path is reported after the first decoded frame.");
+    decoderStatusLabel_->setToolTip("Drop a video file on this tile, or use Add videos.");
     layout->addWidget(decoderStatusLabel_);
+}
+
+void VideoTile::setFileDropCallback(std::function<void(int, const QString&)> callback)
+{
+    fileDropCallback_ = std::move(callback);
+}
+
+void VideoTile::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (event->mimeData() && event->mimeData()->hasUrls()) {
+        event->acceptProposedAction();
+        return;
+    }
+    event->ignore();
+}
+
+void VideoTile::dragMoveEvent(QDragMoveEvent* event)
+{
+    if (event->mimeData() && event->mimeData()->hasUrls()) {
+        event->acceptProposedAction();
+        return;
+    }
+    event->ignore();
+}
+
+void VideoTile::dropEvent(QDropEvent* event)
+{
+    if (!event->mimeData() || !event->mimeData()->hasUrls()) {
+        event->ignore();
+        return;
+    }
+    for (const QUrl& url : event->mimeData()->urls()) {
+        if (!url.isLocalFile()) {
+            continue;
+        }
+        const QString path = url.toLocalFile();
+        if (QFileInfo(path).isFile() && fileDropCallback_) {
+            fileDropCallback_(slotIndex_, path);
+            event->acceptProposedAction();
+            return;
+        }
+    }
+    event->ignore();
 }
 
 void VideoTile::clear()
@@ -51,7 +101,8 @@ void VideoTile::clear()
     const QChar slot = QChar(static_cast<ushort>('A' + slotIndex_));
     titleLabel_->setText(QStringLiteral("%1  Empty slot").arg(slot));
     previewWidget_->setFrame({});
-    infoLabel_->setText("—");
+    infoLabel_->setText("Drop a video file here");
+    infoLabel_->setToolTip(QString());
     decoderStatusLabel_->setText("Decoder: idle");
     decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
     decoderStatusLabel_->setToolTip(QString());

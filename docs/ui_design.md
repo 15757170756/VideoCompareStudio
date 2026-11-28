@@ -5,7 +5,7 @@
 The target workspace is a Windows desktop window with three primary regions:
 
 1. **Media panel (left)** — source list, add/remove/reorder and source state.
-2. **Video workspace (center)** — default 2×4 grid, up to eight tiles A–H.
+2. **Video workspace (center)** — adaptive grid for the selected 1–8 sources (default 2, up to eight tiles A–H). Video files can be dropped directly onto a tile.
 3. **Inspector (right)** — Sync, Compare and Color tabs.
 4. **Timeline / transport (bottom)** — master play/pause, seek, frame step, session time and playback status.
 

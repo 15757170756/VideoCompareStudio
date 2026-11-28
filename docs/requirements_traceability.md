@@ -13,7 +13,7 @@ This table helps an agent locate the existing implementation before changing it.
 | PTS mapping | `src/sync/pts_mapper.*`, `src/media/decoder_session.cpp` | Test VFR, B-frames, missing PTS and non-zero start times |
 | Start-frame selection | `DecoderSession::seekToFrameIndex`, `MainWindow::applyStartFrames` | Exact display-order scan exists; large seek is slow |
 | Frame stepping | `MainWindow::updateTimeline`, decoder commands | Validate forward/back and mixed FPS |
-| 2×4 grid | `src/ui/video_grid.*`, `src/ui/video_tile.*` | UI runtime validation |
+| Adaptive 1–8 source grid | `src/ui/video_grid.*`, `src/ui/video_tile.*`, `src/ui/media_panel.*` | UI runtime validation |
 | Linked/independent ROI | `src/render/view_transform.h`, `src/render/d3d11_video_widget.*`, `src/ui/video_grid.cpp` | Validate D3D11 crop and transform callbacks |
 | Shift A/B Flicker | `MainWindow::eventFilter`, `MainWindow::updateABSwapState`, `VideoGrid::setABSwapActive`, `VideoGrid::refreshTileDisplay` | Windows manual validation required |
 | Split/Wipe/Overlay/Blink/Difference | `src/compare/compare_engine.*`, `MainWindow::updateComparisonPreview` | Current CPU preview path only |

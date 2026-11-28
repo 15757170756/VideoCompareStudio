@@ -4,6 +4,7 @@
 
 #include <QWidget>
 #include <QVector>
+#include <array>
 
 class QComboBox;
 class QLabel;
@@ -20,7 +21,10 @@ class InspectorPanel : public QWidget {
 public:
     explicit InspectorPanel(QWidget* parent = nullptr);
     void setSourceCount(int count);
-    void setMediaItems(const QVector<MediaMetadata>& items);
+    // Per-slot metadata; empty slots keep their spin box disabled and their
+    // color-table row blank.
+    void setSlotMedia(const std::array<MediaMetadata, 8>& media,
+                      const std::array<bool, 8>& loaded);
     QVector<qint64> startFrameValues() const;
 
 signals:

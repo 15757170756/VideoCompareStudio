@@ -4,7 +4,7 @@ Windows desktop application for synchronized comparison of up to eight videos, i
 
 - **Current source baseline:** 0.3.1 — Phase 3 + Shift A/B Flicker
 - **Stack:** C++20, Qt 6 Widgets, FFmpeg, Direct3D 11, CMake, MSVC 2022 x64
-- **Default layout:** 2 × 4
+- **Default layout:** user-selectable 1–8 sources (default 2); up to 8 tiles in a 2 × 4 grid
 - **Distribution target:** portable Windows folder
 - **Primary development agent:** DeepSeek Harness
 
@@ -21,7 +21,9 @@ Windows desktop application for synchronized comparison of up to eight videos, i
 
 The source tree contains:
 
-- Qt6 desktop shell with media panel, 2×4 video grid, timeline and Inspector tabs.
+- Qt6 desktop shell with media panel, adaptive 1–8 source grid, timeline and Inspector tabs.
+- Source count selector (1–8) expands the layout: 1 → 1×1, 2 → 1×2, 3 → 1×3, 4 → 2×2, 5–6 → 2×3, 7–8 → 2×4.
+- Drag & drop a video file onto any tile to fill or replace that specific source; empty tiles show a drop hint.
 - Up to eight FFmpeg decoder sessions coordinated by one master clock.
 - Per-source start-frame selection by decoded display-order scan.
 - Per-source PTS start offsets and timestamp-based frame selection.
@@ -86,10 +88,13 @@ ctest --test-dir build -C Release --output-on-failure
 ## Command line
 
 ```powershell
-VideoCompareStudio.exe [video files...] [--play]
+VideoCompareStudio.exe [video files...] [--slot N <file>]... [--play]
 ```
 
-Files passed on the command line are loaded at startup; `--play` starts synchronized playback after probing and start-frame seeks finish. This path is also used for repeatable smoke tests.
+Files passed on the command line fill the visible slots in order; `--slot N <file>`
+loads a file into a specific one-based slot (2–8) and grows the layout when
+needed. `--play` starts synchronized playback after probing and start-frame
+seeks finish. This path is also used for repeatable smoke tests.
 
 ## Verified local build (Ninja)
 

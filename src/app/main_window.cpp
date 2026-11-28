@@ -8,11 +8,13 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QAbstractSpinBox>
 #include <QMessageBox>
+#include <QPair>
 #include <QScreen>
 #include <QScrollArea>
 #include <QSplitter>
@@ -23,6 +25,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+
 
 namespace vcs {
 
@@ -134,6 +137,10 @@ void MainWindow::buildUi()
 
     connect(mediaPanel_, &MediaPanel::filesSelected,
             this, &MainWindow::addMediaFiles);
+    connect(mediaPanel_, &MediaPanel::comparisonCountChanged,
+            this, &MainWindow::setComparisonCount);
+    connect(videoGrid_, &VideoGrid::fileDropped,
+            this, &MainWindow::loadFileIntoTile);
 
     connect(timeline_, &TimelineWidget::playToggled, this, [this](bool playing) {
         if (playing) {
@@ -147,8 +154,8 @@ void MainWindow::buildUi()
         } else {
             playWhenReady_ = false;
             masterClock_.pause();
-            for (int i = 0; i < mediaItems_.size(); ++i) {
-                decoders_[i].setPlaying(false);
+            for (int i = 0; i < activeSlotCount_; ++i) {
+                if (slotLoaded_[i]) decoders_[i].setPlaying(false);
             }
         }
     });
@@ -156,8 +163,8 @@ void MainWindow::buildUi()
     connect(timeline_, &TimelineWidget::seekRequested, this, [this](double seconds) {
         masterClock_.seek(seconds);
         const qint64 masterPtsUs = static_cast<qint64>(seconds * 1000000.0);
-        for (int i = 0; i < mediaItems_.size(); ++i) {
-            if (!decoderStarted_[i]) continue;
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (!slotLoaded_[i] || !decoderStarted_[i]) continue;
             decoders_[i].seek(sourceStartPtsUs_[i] + masterPtsUs);
             forceNextFrame_[i] = true;
             sourceStartPending_[i] = false;
@@ -169,7 +176,8 @@ void MainWindow::buildUi()
         masterClock_.pause();
         playWhenReady_ = false;
         timeline_->setPlaying(false);
-        for (int i = 0; i < mediaItems_.size(); ++i) {
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (!slotLoaded_[i]) continue;
             decoders_[i].setPlaying(false);
             if (!currentFrames_[i]) continue;
             decoders_[i].step(delta, currentFrames_[i]->timelinePtsUs);
@@ -229,8 +237,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 void MainWindow::updateABSwapState()
 {
     const bool active = abFlickerEnabled_ && shiftHeld_
-        && referenceSlot_ >= 0 && referenceSlot_ < mediaItems_.size()
-        && targetSlot_ >= 0 && targetSlot_ < mediaItems_.size()
+        && slotHasMedia(referenceSlot_) && slotHasMedia(targetSlot_)
         && referenceSlot_ != targetSlot_;
     const bool wasActive = videoGrid_->abSwapActive();
     videoGrid_->setABSwapActive(active);
@@ -251,16 +258,24 @@ void MainWindow::openMediaFiles(const QStringList& paths)
     }
 }
 
+void MainWindow::openFileInSlot(int slotIndex, const QString& path)
+{
+    loadFileIntoTile(slotIndex, path);
+}
+
 void MainWindow::startPlayback()
 {
     autoPlayRequested_ = true;
-    if (!mediaItems_.isEmpty()) {
+    if (loadedSourceCount() > 0) {
         beginPlaybackWhenReady();
     }
 }
 
 void MainWindow::addMediaFiles(const QStringList& paths)
 {
+    if (paths.isEmpty()) {
+        return;
+    }
     if (probeWatcher_->isRunning()) {
         statusBar()->showMessage("A media-probe task is already running. Wait for it to finish.", 3500);
         return;
@@ -268,16 +283,66 @@ void MainWindow::addMediaFiles(const QStringList& paths)
 
     if (masterClock_.isPlaying()) {
         masterClock_.pause();
-        for (int i = 0; i < mediaItems_.size(); ++i) decoders_[i].setPlaying(false);
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (slotLoaded_[i]) decoders_[i].setPlaying(false);
+        }
         timeline_->setPlaying(false);
     }
 
-    statusBar()->showMessage(QStringLiteral("Reading metadata for %1 file(s) in background…").arg(paths.size()));
-    probeWatcher_->setFuture(QtConcurrent::run([paths]() {
+    // Grow the visible layout when the added batch needs more empty slots.
+    int emptySlots = 0;
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i]) ++emptySlots;
+    }
+    if (emptySlots < paths.size() && activeSlotCount_ < MaxSources) {
+        const int newCount = qMin(MaxSources, activeSlotCount_ + (paths.size() - emptySlots));
+        setComparisonCount(newCount);
+        emptySlots = 0;
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (!slotLoaded_[i]) ++emptySlots;
+        }
+    }
+
+    QStringList accepted;
+    QVector<int> targetSlots;
+    for (const QString& path : paths) {
+        int slot = -1;
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (!slotLoaded_[i] && !targetSlots.contains(i)) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            break;
+        }
+        targetSlots.append(slot);
+        accepted.append(path);
+    }
+
+    if (accepted.isEmpty()) {
+        QMessageBox::information(
+            this,
+            "No free comparison slot",
+            "All visible slots are in use. Increase the number of sources in the "
+            "Compare selector, or drop a file onto a specific tile to replace it.");
+        return;
+    }
+    if (accepted.size() < paths.size()) {
+        statusBar()->showMessage(
+            QStringLiteral("Only %1 of %2 files fit into the visible slots.")
+                .arg(accepted.size())
+                .arg(paths.size()),
+            5000);
+    }
+
+    pendingProbeSlots_ = targetSlots;
+    statusBar()->showMessage(QStringLiteral("Reading metadata for %1 file(s) in background…").arg(accepted.size()));
+    probeWatcher_->setFuture(QtConcurrent::run([accepted]() {
         QVector<MediaProbeResult> results;
-        results.reserve(paths.size());
+        results.reserve(accepted.size());
         MediaProbe probe;
-        for (const QString& path : paths) {
+        for (const QString& path : accepted) {
             results.append(probe.probe(path));
         }
         return results;
@@ -289,22 +354,31 @@ void MainWindow::onMediaProbeFinished()
     QStringList errors;
     const QVector<MediaProbeResult> results = probeWatcher_->result();
 
-    for (const MediaProbeResult& result : results) {
-        if (mediaItems_.size() >= MaxSources) {
-            errors << "The session supports up to 8 video sources.";
-            break;
-        }
+    for (int i = 0; i < results.size() && i < pendingProbeSlots_.size(); ++i) {
+        const int slot = pendingProbeSlots_[i];
+        const MediaProbeResult& result = results[i];
         if (!result.ok) {
             errors << result.error;
             continue;
         }
-        mediaItems_.append(result.metadata);
+        if (decoderStarted_[slot]) {
+            decoders_[slot].stop();
+            decoderStarted_[slot] = false;
+        }
+        slotMedia_[slot] = result.metadata;
+        slotLoaded_[slot] = true;
+        currentFrames_[slot].reset();
+        sourceStartPtsUs_[slot] = 0;
+        sourceStartPending_[slot] = false;
+        forceNextFrame_[slot] = false;
+        requestedStartFrames_[slot] = 0;
     }
+    pendingProbeSlots_.clear();
 
     refreshMediaViews();
 
-    for (int i = 0; i < mediaItems_.size(); ++i) {
-        if (!decoderStarted_[i]) {
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (slotLoaded_[i] && !decoderStarted_[i]) {
             startDecoderForSlot(i);
         }
     }
@@ -312,24 +386,143 @@ void MainWindow::onMediaProbeFinished()
     updatePreviewRequirements();
     videoGrid_->setABComparePair(referenceSlot_, targetSlot_);
     updateABSwapState();
-    if (autoPlayRequested_ && errors.isEmpty() && !mediaItems_.isEmpty()) {
+    if (autoPlayRequested_ && errors.isEmpty() && loadedSourceCount() > 0) {
         beginPlaybackWhenReady();
     }
     if (!errors.isEmpty()) {
         QMessageBox::warning(this, "Some files could not be added", errors.join('\n'));
     }
+    if (!queuedSlotLoads_.isEmpty()) {
+        const QPair<int, QString> next = queuedSlotLoads_.takeFirst();
+        QTimer::singleShot(0, this, [this, next]() {
+            loadFileIntoTile(next.first, next.second);
+        });
+    }
+}
+
+void MainWindow::setComparisonCount(int count)
+{
+    count = qBound(1, count, MaxSources);
+    if (count == activeSlotCount_) {
+        mediaPanel_->setComparisonCount(count);
+        videoGrid_->setActiveTileCount(count);
+        return;
+    }
+
+    if (count < activeSlotCount_) {
+        for (int slot = count; slot < MaxSources; ++slot) {
+            if (!slotLoaded_[slot] && !decoderStarted_[slot]) {
+                continue;
+            }
+            // Keep the source loaded and its tile metadata intact so increasing
+            // the count again restores it; only stop the decoder to save GPU
+            // and memory while the tile is hidden.
+            decoders_[slot].stop();
+            decoderStarted_[slot] = false;
+            sourceStartPending_[slot] = false;
+            forceNextFrame_[slot] = false;
+            currentFrames_[slot].reset();
+            sourceStartPtsUs_[slot] = 0;
+        }
+    }
+
+    activeSlotCount_ = count;
+    if (referenceSlot_ >= activeSlotCount_) {
+        referenceSlot_ = 0;
+    }
+    if (targetSlot_ >= activeSlotCount_ || targetSlot_ == referenceSlot_) {
+        targetSlot_ = activeSlotCount_ > 1 ? (referenceSlot_ == 0 ? 1 : 0) : referenceSlot_;
+    }
+
+    mediaPanel_->setComparisonCount(count);
+    videoGrid_->setActiveTileCount(count);
+    refreshMediaViews();
+
+    // Restart decoders for sources that became visible again and align them to
+    // the current master-clock position instead of restarting from frame zero.
+    const qint64 masterPtsUs = static_cast<qint64>(masterClock_.currentTime() * 1000000.0);
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        if (!slotLoaded_[slot] || decoderStarted_[slot]) {
+            continue;
+        }
+        startDecoderForSlot(slot);
+        if (decoderStarted_[slot] && masterPtsUs > 0) {
+            decoders_[slot].seek(masterPtsUs);
+            sourceStartPending_[slot] = false;
+            forceNextFrame_[slot] = true;
+        }
+    }
+
+    updatePreviewRequirements();
+    videoGrid_->setABComparePair(referenceSlot_, targetSlot_);
+    updateABSwapState();
+    statusBar()->showMessage(
+        QStringLiteral("Comparison layout: %1 source%2")
+            .arg(count)
+            .arg(count == 1 ? QString() : QStringLiteral("s")),
+        2500);
+}
+
+void MainWindow::loadFileIntoTile(int slotIndex, const QString& path)
+{
+    if (slotIndex < 0 || slotIndex >= MaxSources || path.isEmpty()) {
+        return;
+    }
+    if (probeWatcher_->isRunning()) {
+        // Queue the request instead of dropping it: drops can arrive while a
+        // previous probe is still running.
+        queuedSlotLoads_.append(qMakePair(slotIndex, path));
+        statusBar()->showMessage("Queued the dropped file until the current probe finishes.", 3000);
+        return;
+    }
+    if (masterClock_.isPlaying()) {
+        masterClock_.pause();
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (slotLoaded_[i]) decoders_[i].setPlaying(false);
+        }
+        timeline_->setPlaying(false);
+    }
+    if (slotIndex >= activeSlotCount_) {
+        setComparisonCount(slotIndex + 1);
+    }
+
+    pendingProbeSlots_ = QVector<int>{slotIndex};
+    const QChar slotLabel = QChar(static_cast<ushort>('A' + slotIndex));
+    statusBar()->showMessage(
+        QStringLiteral("Loading %1 into slot %2…").arg(QFileInfo(path).fileName(), QString(slotLabel)),
+        4000);
+    probeWatcher_->setFuture(QtConcurrent::run([path]() {
+        QVector<MediaProbeResult> results;
+        MediaProbe probe;
+        results.append(probe.probe(path));
+        return results;
+    }));
+}
+
+bool MainWindow::slotHasMedia(int slot) const
+{
+    return slot >= 0 && slot < MaxSources && slotLoaded_[slot];
+}
+
+int MainWindow::loadedSourceCount() const
+{
+    int count = 0;
+    for (bool loaded : slotLoaded_) {
+        if (loaded) ++count;
+    }
+    return count;
 }
 
 void MainWindow::startDecoderForSlot(int slot)
 {
-    if (slot < 0 || slot >= mediaItems_.size() || slot >= MaxSources || decoderStarted_[slot]) {
+    if (slot < 0 || slot >= MaxSources || !slotLoaded_[slot] || decoderStarted_[slot]) {
         return;
     }
     const bool previewRequired = compareMode_ != static_cast<int>(CompareMode::Grid)
         && (slot == referenceSlot_ || slot == targetSlot_);
     decoders_[slot].setPreviewRequired(previewRequired);
     const bool started = decoders_[slot].start(
-        mediaItems_[slot], d3d11Context_, qMax(1, mediaItems_.size()));
+        slotMedia_[slot], d3d11Context_, qMax(1, loadedSourceCount()));
     decoderStarted_[slot] = started;
     sourceStartPending_[slot] = started;
     forceNextFrame_[slot] = started;
@@ -338,15 +531,29 @@ void MainWindow::startDecoderForSlot(int slot)
     currentFrames_[slot].reset();
     videoGrid_->setFrame(slot, {});
     videoGrid_->setPlaybackStatus(slot, QStringLiteral("Opening decoder…"));
+    if (started && masterClock_.isPlaying()) {
+        decoders_[slot].setPlaying(true);
+    }
 }
 
 void MainWindow::refreshMediaViews()
 {
-    videoGrid_->setMediaItems(mediaItems_);
+    videoGrid_->setActiveTileCount(activeSlotCount_);
+
+    QVector<QPair<int, MediaMetadata>> sources;
+    for (int slot = 0; slot < MaxSources; ++slot) {
+        if (slotLoaded_[slot]) {
+            videoGrid_->setTileMedia(slot, slotMedia_[slot]);
+            sources.append(qMakePair(slot, slotMedia_[slot]));
+        } else {
+            videoGrid_->clearTile(slot);
+        }
+    }
     for (int i = 0; i < currentFrames_.size(); ++i) {
         if (currentFrames_[i]) videoGrid_->setFrame(i, currentFrames_[i]);
     }
-    inspector_->setMediaItems(mediaItems_);
+    mediaPanel_->setSources(sources);
+    inspector_->setSlotMedia(slotMedia_, slotLoaded_);
     updatePlaybackDuration();
 }
 
@@ -354,9 +561,10 @@ void MainWindow::updatePlaybackDuration()
 {
     double duration = 0.0;
     bool first = true;
-    for (int i = 0; i < mediaItems_.size(); ++i) {
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i]) continue;
         const double remaining = qMax(
-            0.0, mediaItems_[i].durationSeconds
+            0.0, slotMedia_[i].durationSeconds
                 - static_cast<double>(sourceStartPtsUs_[i]) / 1000000.0);
         if (remaining <= 0.0) continue;
         duration = first ? remaining : qMin(duration, remaining);
@@ -372,8 +580,8 @@ void MainWindow::updatePlaybackDuration()
 
 bool MainWindow::anyStartSeekPending() const
 {
-    for (int i = 0; i < mediaItems_.size(); ++i) {
-        if (sourceStartPending_[i]) return true;
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (slotLoaded_[i] && sourceStartPending_[i]) return true;
     }
     return false;
 }
@@ -386,15 +594,15 @@ void MainWindow::beginPlaybackWhenReady()
     }
     playWhenReady_ = false;
     masterClock_.play();
-    for (int i = 0; i < mediaItems_.size(); ++i) {
-        decoders_[i].setPlaying(true);
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (slotLoaded_[i]) decoders_[i].setPlaying(true);
     }
     timeline_->setPlaying(true);
 }
 
 void MainWindow::applyStartFrames(const QVector<qint64>& frameNumbers)
 {
-    if (mediaItems_.isEmpty()) return;
+    if (loadedSourceCount() == 0) return;
 
     masterClock_.pause();
     masterClock_.seek(0.0);
@@ -402,7 +610,8 @@ void MainWindow::applyStartFrames(const QVector<qint64>& frameNumbers)
     stepAnchorPending_ = false;
     timeline_->setPlaying(false);
 
-    for (int i = 0; i < mediaItems_.size(); ++i) {
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i]) continue;
         decoders_[i].setPlaying(false);
         const qint64 requested = i < frameNumbers.size() ? qMax<qint64>(0, frameNumbers[i]) : 0;
         requestedStartFrames_[i] = requested;
@@ -451,7 +660,7 @@ void MainWindow::onCompareSettingsChanged(
         const qint64 masterPtsUs = static_cast<qint64>(masterClock_.currentTime() * 1000000.0);
         const int compareSlots[] = {referenceSlot_, targetSlot_};
         for (int slot : compareSlots) {
-            if (slot < mediaItems_.size() && decoderStarted_[slot]
+            if (slot < activeSlotCount_ && slotHasMedia(slot) && decoderStarted_[slot]
                 && !sourceStartPending_[slot]) {
                 decoders_[slot].seek(sourceStartPtsUs_[slot] + masterPtsUs);
                 forceNextFrame_[slot] = true;
@@ -465,7 +674,8 @@ void MainWindow::updatePreviewRequirements()
 {
     for (int i = 0; i < MaxSources; ++i) {
         const bool needed = compareMode_ != static_cast<int>(CompareMode::Grid)
-            && (i == referenceSlot_ || i == targetSlot_);
+            && (i == referenceSlot_ || i == targetSlot_)
+            && slotLoaded_[i];
         decoders_[i].setPreviewRequired(needed);
     }
 }
@@ -487,7 +697,7 @@ void MainWindow::onHdrSettingsChanged(int outputMode, int targetPeakNits, int to
 void MainWindow::updateComparisonPreview()
 {
     if (compareMode_ == static_cast<int>(CompareMode::Grid)
-        || referenceSlot_ >= mediaItems_.size() || targetSlot_ >= mediaItems_.size()
+        || !slotHasMedia(referenceSlot_) || !slotHasMedia(targetSlot_)
         || referenceSlot_ == targetSlot_) {
         return; // Overrides are cleared when the mode/pair changes, not every UI tick.
     }
@@ -545,8 +755,8 @@ void MainWindow::updateTimeline()
     const double masterSeconds = masterClock_.currentTime();
     const qint64 masterPtsUs = static_cast<qint64>(masterSeconds * 1000000.0);
 
-    for (int i = 0; i < mediaItems_.size(); ++i) {
-        if (!decoderStarted_[i]) continue;
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i] || !decoderStarted_[i]) continue;
 
         if (sourceStartPending_[i] || forceNextFrame_[i]) {
             DecodedFramePtr frame;
@@ -594,7 +804,8 @@ void MainWindow::updateTimeline()
     }
 
     if (stepAnchorPending_) {
-        bool referenceDone = referenceSlot_ >= mediaItems_.size()
+        bool referenceDone = referenceSlot_ >= activeSlotCount_
+            || !slotHasMedia(referenceSlot_)
             || !forceNextFrame_[referenceSlot_];
         if (referenceDone) stepAnchorPending_ = false;
     }
@@ -605,21 +816,26 @@ void MainWindow::updateTimeline()
 
     if (!masterClock_.isPlaying() && masterClock_.duration() > 0.0
         && masterClock_.currentTime() >= masterClock_.duration() - 0.001) {
-        for (int i = 0; i < mediaItems_.size(); ++i) decoders_[i].setPlaying(false);
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (slotLoaded_[i]) decoders_[i].setPlaying(false);
+        }
         timeline_->setPlaying(false);
     }
 
-    if (masterClock_.isPlaying()) {
+    if (masterClock_.isPlaying() && loadedSourceCount() > 0) {
         bool allEnded = true;
-        for (int i = 0; i < mediaItems_.size(); ++i) {
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (!slotLoaded_[i]) continue;
             if (!decoders_[i].isTerminal() || decoders_[i].hasQueuedFrames()) {
                 allEnded = false;
                 break;
             }
         }
-        if (allEnded && !mediaItems_.isEmpty()) {
+        if (allEnded) {
             masterClock_.pause();
-            for (int i = 0; i < mediaItems_.size(); ++i) decoders_[i].setPlaying(false);
+            for (int i = 0; i < activeSlotCount_; ++i) {
+                if (slotLoaded_[i]) decoders_[i].setPlaying(false);
+            }
             timeline_->setPlaying(false);
         }
     }
@@ -635,7 +851,8 @@ void MainWindow::updateTimeline()
 void MainWindow::updateDecoderStatus()
 {
     QStringList statuses;
-    for (int i = 0; i < mediaItems_.size(); ++i) {
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i]) continue;
         const QString message = decoders_[i].statusMessage();
         if (!message.isEmpty()) {
             statuses << QStringLiteral("%1: %2").arg(QString(QChar(static_cast<ushort>('A' + i))), message);
