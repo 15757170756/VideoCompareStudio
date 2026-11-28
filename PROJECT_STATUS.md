@@ -47,9 +47,10 @@ Status vocabulary:
 | Shift-held A/B Flicker | Source implemented / unverified | Compare-tab Reference/Candidate pair; reuses retained decoded frame references |
 | Split / Wipe / Overlay / Blink | Partial | Selected-pair CPU preview composition |
 | Difference Map | Partial | 8-bit BGRA preview-space difference only; not a source-domain metric |
-| D3D11VA presentation | Verified (2 concurrent 1080p/720p H.264) | Shared D3D11 device/context; status bar reported D3D11VA active |
+| D3D11VA presentation | Verified (4 concurrent sources) | H.264 8-bit ×2 and HEVC Main10 4:2:0 decoded on GPU; HEVC 4:2:2 10-bit fell back to software |
+| Per-tile decode-path indicator | Verified | Tiles report `GPU decode · D3D11VA` / `CPU decode · software` / `Proxy preview` |
 | Software decode fallback | Partial | Initial fallback exists; codec/profile/pixel-format matrix needs validation |
-| 4:2:2 10-bit PQ playback | Partial | Software/proxy path may be required; no performance guarantee |
+| 4:2:2 10-bit PQ playback | Partial | Synthetic HEVC Rext 4:2:2 10-bit verified on the software path; real Canon R6 PQ sample still pending |
 | Proxy generation | Partial | `scripts/generate_proxy.ps1` is a manual helper, not a complete adaptive proxy manager |
 | HDR inspector | Partial | UI and static signal summary exist; controls do not yet transform rendered pixels |
 | HDR10 / HLG color management | Not implemented end-to-end | See `docs/hdr_pipeline.md` and `docs/hdr_color_pipeline.md` |
@@ -96,6 +97,7 @@ This is source-level behavior only until the Windows manual validation cases in 
 | MSVC Release build | **Passed** 2026-11-28, 0 warnings of C4xxx/C5xxx level |
 | CTest on Windows | **Passed** 2026-11-28, 6/6 tests |
 | Two-source real-video playback | **Passed** 2026-11-28: clipA 1280×720@30 H.264, clipB 1920×1080@25 H.264; D3D11VA on both; timeline advanced 3.520 s → 5.689 s in 2 s |
+| Four-source mixed-codec hardware decode | **Passed** 2026-11-28: H.264 8-bit ×2 + HEVC Main10 4:2:0 → `GPU decode · D3D11VA`; HEVC Rext 4:2:2 10-bit → `CPU decode · software` |
 | Eight-source real-video playback | Not run |
 | Canon R6 HEVC 10-bit 4:2:2 PQ sample | Not run |
 | HDR display validation on HDR and SDR monitors | Not run |
@@ -107,6 +109,8 @@ This is source-level behavior only until the Windows manual validation cases in 
 - Build: `scripts\build_ninja.cmd build` → `VideoCompareStudio.exe` linked, 0 warnings (exit 0).
 - Test: `ctest --test-dir build -C Release --output-on-failure` → 100% tests passed, 6/6, 0.21 s (exit 0).
 - Runtime: launched `VideoCompareStudio.exe <clipA> <clipB> --play`; status bar reported `A: D3D11VA decode active · shared D3D11 device | B: D3D11VA decode active · shared D3D11 device`; screenshots `build/play_t1.png` / `build/play_t2.png` show decoded frames and advancing timeline.
+- Four-source run (2026-11-28): `build/shot_gpu4.png` shows A/B `GPU decode · D3D11VA`, C (HEVC Main10 4:2:0) `GPU decode · D3D11VA`, D (HEVC Rext 4:2:2 10-bit) `CPU decode · software`, timeline at 6.000/6.000 s.
+- Diagnostics: `scripts/gpu_diagnostics.ps1` and `scripts/test_d3d11va.ps1` copied from the 0.3.2 GPU handoff; see `docs/gpu_hardware_decode_4060ti.md`.
 
 Two build-blocking FFmpeg 9.1 API differences were fixed:
 - FFmpeg 9 headers no longer wrap declarations in `extern "C"`; `src/sync/pts_mapper.cpp` now includes them inside an `extern "C"` block.

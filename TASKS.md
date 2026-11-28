@@ -71,9 +71,10 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
 
 ## P3 — Decode and proxy policy
 
-- [ ] **P3.1 — Capability-based decoder negotiation**
+- [-] **P3.1 — Capability-based decoder negotiation**
   - Validate actual GPU/profile/bit-depth/chroma support during decoder initialization and `get_format` negotiation.
   - Do not infer support from codec name alone.
+  - Verified 2026-11-28 on RTX 4060 Ti: H.264 8-bit and HEVC Main10 4:2:0 negotiated D3D11VA; HEVC Rext 4:2:2 10-bit was rejected and decoded in software. AV1 and 8-source load still pending.
 - [ ] **P3.2 — Canon R6 HEVC 10-bit 4:2:2 PQ**
   - Test actual camera samples and report the chosen path (hardware/software/proxy).
   - Verify PTS, bit depth, chroma format and color tags survive decode.

@@ -4,7 +4,6 @@
 #include "render/d3d11_video_widget.h"
 
 #include <QLabel>
-#include <QSizePolicy>
 #include <QVBoxLayout>
 #include <utility>
 
@@ -25,11 +24,6 @@ VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
     const QChar slot = QChar(static_cast<ushort>('A' + slotIndex_));
     titleLabel_ = new QLabel(QStringLiteral("%1  Empty slot").arg(slot), this);
     titleLabel_->setStyleSheet("font-weight: 600; color: #8fb8ff;");
-    // Long file names and metadata must not force the tile (and therefore the
-    // whole 2x4 grid) wider than the available window on high-DPI desktops.
-    titleLabel_->setWordWrap(true);
-    titleLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    titleLabel_->setMinimumWidth(0);
     layout->addWidget(titleLabel_);
 
     previewWidget_ = new D3D11VideoWidget(context, this);
@@ -44,10 +38,12 @@ VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
 
     infoLabel_ = new QLabel("—", this);
     infoLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
-    infoLabel_->setWordWrap(true);
-    infoLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    infoLabel_->setMinimumWidth(0);
     layout->addWidget(infoLabel_);
+
+    decoderStatusLabel_ = new QLabel("Decoder: waiting", this);
+    decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
+    decoderStatusLabel_->setToolTip("The active decoder path is reported after the first decoded frame.");
+    layout->addWidget(decoderStatusLabel_);
 }
 
 void VideoTile::clear()
@@ -56,6 +52,10 @@ void VideoTile::clear()
     titleLabel_->setText(QStringLiteral("%1  Empty slot").arg(slot));
     previewWidget_->setFrame({});
     infoLabel_->setText("—");
+    decoderStatusLabel_->setText("Decoder: idle");
+    decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
+    decoderStatusLabel_->setToolTip(QString());
+    lastPlaybackStatus_.clear();
 }
 
 void VideoTile::setMedia(const MediaMetadata& metadata)
@@ -76,6 +76,10 @@ void VideoTile::setMedia(const MediaMetadata& metadata)
         details += QStringLiteral(" · HDR");
     }
     infoLabel_->setText(details);
+    decoderStatusLabel_->setText("Decoder: waiting");
+    decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
+    decoderStatusLabel_->setToolTip("Waiting for decoder initialization and first-frame validation.");
+    lastPlaybackStatus_.clear();
     previewWidget_->setFrame({});
 }
 
@@ -86,8 +90,28 @@ void VideoTile::setFrame(const DecodedFramePtr& frame)
 
 void VideoTile::setPlaybackStatus(const QString& status)
 {
-    if (!status.isEmpty()) {
-        infoLabel_->setToolTip(status);
+    if (status.isEmpty() || status == lastPlaybackStatus_) {
+        return;
+    }
+    lastPlaybackStatus_ = status;
+    infoLabel_->setToolTip(status);
+
+    const auto has = [&status](const char* text) {
+        return status.contains(QString::fromLatin1(text), Qt::CaseInsensitive);
+    };
+
+    if (has("D3D11VA decode active")) {
+        decoderStatusLabel_->setText(QStringLiteral("GPU decode · D3D11VA"));
+    } else if (has("Software decode active")) {
+        decoderStatusLabel_->setText(QStringLiteral("CPU decode · software"));
+    } else if (has("Proxy decode active")) {
+        decoderStatusLabel_->setText(QStringLiteral("Proxy preview"));
+    } else if (has("failed") || has("error")) {
+        decoderStatusLabel_->setText(QStringLiteral("Decoder error · see details"));
+    } else if (has("End of file") || has("Decoder stopped")) {
+        // Keep the last known decode path visible.
+    } else {
+        decoderStatusLabel_->setText(status.left(72));
     }
 }
 

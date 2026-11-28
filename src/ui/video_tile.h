@@ -32,6 +32,8 @@ private:
     QLabel* titleLabel_ = nullptr;
     D3D11VideoWidget* previewWidget_ = nullptr;
     QLabel* infoLabel_ = nullptr;
+    QLabel* decoderStatusLabel_ = nullptr;
+    QString lastPlaybackStatus_;
     std::function<void(int, const ViewTransform&)> viewTransformCallback_;
 };
 

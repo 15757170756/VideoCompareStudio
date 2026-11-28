@@ -30,6 +30,7 @@ The source tree contains:
 - Selected-pair Split, Wipe, Overlay, Blink and preview Difference modes.
 - Shift-held A/B Flicker: select Reference and Candidate, hold Shift to temporarily show Candidate in the Reference tile, release to restore Reference.
 - D3D11 video presentation and an initial software fallback/preview path.
+- Per-tile decoder-path indicator: `GPU decode · D3D11VA`, `CPU decode · software` or `Proxy preview`.
 - HDR inspector controls and static input signal summary.
 
 **This is a source implementation snapshot, not a Windows-verified release.** See `PROJECT_STATUS.md` and `BUGS.md` for the exact status.
@@ -108,6 +109,17 @@ $ff = "$env:FFMPEG_ROOT/bin/ffmpeg.exe"
 & $ff -y -f lavfi -i "testsrc2=size=1920x1080:rate=25" -t 8 -c:v libx264 -pix_fmt yuv420p build/testmedia/clipB_1080p25.mp4
 ```
 
+## GPU diagnostics
+
+```powershell
+./scripts/gpu_diagnostics.ps1
+./scripts/gpu_diagnostics.ps1 -InputFile "D:\Media\sample.mp4"
+./scripts/test_d3d11va.ps1 -InputFile "D:\Media\sample.mp4" -Mode D3D11VA
+./scripts/test_d3d11va.ps1 -InputFile "D:\Media\sample.mp4" -Mode Software
+```
+
+The application reports the negotiated path per tile after the first decoded frame. On the verified RTX 4060 Ti machine, H.264 8-bit and HEVC Main10 4:2:0 use D3D11VA, while HEVC 4:2:2 10-bit falls back to software by design.
+
 ## Portable packaging
 
 After a successful Release build:
@@ -126,6 +138,7 @@ Test the resulting `portable\VideoCompareStudio` folder on a clean Windows machi
 - [`docs/hdr_pipeline.md`](docs/hdr_pipeline.md)
 - [`docs/hdr_color_pipeline.md`](docs/hdr_color_pipeline.md) — detailed HDR requirements and acceptance matrix
 - [`docs/phase3_multi_source.md`](docs/phase3_multi_source.md)
+- [`docs/gpu_hardware_decode_4060ti.md`](docs/gpu_hardware_decode_4060ti.md) — D3D11VA path, expected decode policy and diagnostics
 - [`docs/phase3_validation_prompt.md`](docs/phase3_validation_prompt.md)
 - [`docs/harness_workflow.md`](docs/harness_workflow.md)
 

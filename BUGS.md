@@ -34,10 +34,13 @@
 | ID | Area | Symptom | Fix |
 |---|---|---|---|
 | FIX-001 | Rendering | Empty video tiles showed the default white native-window background | `D3D11VideoWidget::paintEvent` now always creates the swap chain and presents a dark clear |
-| FIX-002 | UI / high DPI | On a 4K display at 200%, the inspector pushed the timeline below the visible area; long labels forced tiles wider than the window | Inspector hosted in a `QScrollArea`; tile title/info labels wrap; shorter A/B and start-frame captions |
+| FIX-002 | UI / high DPI | On a 4K display at 200%, the inspector could push the timeline below the visible area; long labels forced the window wider than the screen | Inspector hosted in a `QScrollArea`; window sized from `QScreen::availableGeometry`; shorter A/B and start-frame captions. The tile labels keep the original single-line layout (see FIX-006). |
 | FIX-003 | Build | FFmpeg 9.1 headers are not wrapped in `extern "C"`, causing unresolved mangled symbols | `pts_mapper.cpp` includes FFmpeg headers inside `extern "C"` |
 | FIX-004 | Build | `av_guess_frame_rate()` takes `AVStream*` in FFmpeg 9 | `media_probe.cpp` uses a non-const stream pointer |
 | FIX-005 | Build | `slots` local variable collided with the Qt keyword; `qBound<LONG>` overload ambiguity; `std::mutex` locked from a const method | Renamed local, explicit `LONG` casts, `mutable` frame mutex |
+| FIX-006 | UI / Qt | Calling `QLabel::setStyleSheet` from `VideoTile::setPlaybackStatus` on the 8 ms status path crashed Qt 6.8.3 (0xC0000005 in Qt6Widgets) once a source was loaded | The decode-path label keeps the style set in its constructor and only changes its text; mode colors were dropped |
+
+FIX-006 reproduction: take the 0.3.2 `video_tile.cpp` (which re-applies a stylesheet per status branch) and load one H.264 clip. The process exits within a few seconds with APPCRASH in Qt6Widgets. Text-only updates, constant text, and removing the status call all run stably, which isolates the failure to the repeated stylesheet application. The full root cause inside Qt was not determined; the workaround is intentionally minimal.
 
 Environment issue (not a code defect): an interrupted Visual Studio Installer operation removed the MSVC toolset and Windows SDK payloads. The Visual Studio Installer was used to re-add `VC.Tools.x86.x64` and the Windows 11 SDK. `scripts/build_ninja.cmd` documents the working build entry point.
 
