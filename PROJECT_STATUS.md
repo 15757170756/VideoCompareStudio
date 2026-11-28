@@ -37,14 +37,14 @@ Status vocabulary:
 | Area | Current status | Evidence / limitation |
 |---|---|---|
 | Qt6 desktop shell | Verified (2-source smoke test) | Launches at 1680×960 logical; panels, timeline and status bar render |
-| 2×4, up to 8 video tiles | Partial | 2 of 8 tiles exercised with real media; 8-source layout not yet loaded |
+| 2×4, up to 8 video tiles | Verified (8 tiles short run) | Eight sources loaded and displayed; `build/eight_sources.png` |
 | FFmpeg media probing | Verified (H.264 MP4) | `src/media/media_probe.*`, metadata shown in tiles |
 | Independent decoder sessions | Verified (2 sessions) | Both sessions decoded concurrently through D3D11VA |
-| Master clock and source PTS offsets | Partial | Master clock advanced and drove both tiles; offsets/seek matrix not yet exercised |
+| Master clock and source PTS offsets | Partial | Playback, pause, step and seek verified with 30 fps + 25 fps and 30 fps + VFR sources; explicit start-PTS offsets and B-frame matrices still pending |
 | Per-source start frame selection | Source implemented / unverified | Decode-order scan from source origin; slow for large frame numbers |
 | Global seek / frame stepping | Source implemented / unverified | Must validate mixed FPS, VFR, B-frame behavior |
 | Linked / independent zoom and pan | Source implemented / unverified | `ViewTransform`, `VideoGrid`, `D3D11VideoWidget` |
-| Shift-held A/B Flicker | Verified (paused swap/restore) | `scripts/validate_ui_smoke.ps1` proves the Reference tile pixels change while Shift is held and return to the identical image on release; Alt+Tab/stepping cases pending |
+| Shift-held A/B Flicker | Verified (playing/paused/stepping/Alt+Tab/ROI) | `validate_ui_smoke.ps1`, `validate_ab_edge_cases.ps1` and `validate_view_transform.ps1` cover live candidate frames, deactivation reset and exact ROI restore |
 | Split / Wipe / Overlay / Blink | Partial | Selected-pair CPU preview composition |
 | Difference Map | Partial | 8-bit BGRA preview-space difference only; not a source-domain metric |
 | D3D11VA presentation | Verified (4 concurrent sources) | H.264 8-bit ×2 and HEVC Main10 4:2:0 decoded on GPU; HEVC 4:2:2 10-bit fell back to software |
@@ -99,7 +99,10 @@ This is source-level behavior only until the Windows manual validation cases in 
 | Two-source real-video playback | **Passed** 2026-11-28: clipA 1280×720@30 H.264, clipB 1920×1080@25 H.264; D3D11VA on both; timeline advanced 3.520 s → 5.689 s in 2 s |
 | Four-source mixed-codec hardware decode | **Passed** 2026-11-28: H.264 8-bit ×2 + HEVC Main10 4:2:0 → `GPU decode · D3D11VA`; HEVC Rext 4:2:2 10-bit → `CPU decode · software` |
 | Automated UI smoke test | **Passed** 2026-11-28: `scripts/validate_ui_smoke.ps1`, 11/11 checks (play, pause, frame step ±, timeline drag seek, Shift A/B, clean close) |
-| Eight-source real-video playback | Not run |
+| A/B edge cases | **Passed** 2026-11-28: `scripts/validate_ab_edge_cases.ps1`, 11/11 (Shift while playing, live candidate updates, Alt+Tab reset without key release, Shift while stepping) |
+| Independent view / ROI restore | **Passed** 2026-11-28: `scripts/validate_view_transform.ps1`, 7/7 (unlinked zoom, Candidate view on Shift, exact Reference ROI restore) |
+| VFR / mixed frame rate | **Passed** 2026-11-28: `scripts/validate_vfr_sync.ps1`, 7/7 (VFR flag, shorter-source duration, PTS seek, mixed playback, frame step) |
+| Eight-source short-run stability | **Passed** 2026-11-28: `scripts/validate_eight_sources.ps1`, 7/7 (8 sources, GPU=6/CPU=2, 649 MB working set, pause, clean close) |
 | Canon R6 HEVC 10-bit 4:2:2 PQ sample | Not run |
 | HDR display validation on HDR and SDR monitors | Not run |
 | Portable folder on clean Windows machine | Not run |
@@ -113,6 +116,7 @@ This is source-level behavior only until the Windows manual validation cases in 
 - Four-source run (2026-11-28): `build/shot_gpu4.png` shows A/B `GPU decode · D3D11VA`, C (HEVC Main10 4:2:0) `GPU decode · D3D11VA`, D (HEVC Rext 4:2:2 10-bit) `CPU decode · software`, timeline at 6.000/6.000 s.
 - Diagnostics: `scripts/gpu_diagnostics.ps1` and `scripts/test_d3d11va.ps1` copied from the 0.3.2 GPU handoff; see `docs/gpu_hardware_decode_4060ti.md`.
 - Automated UI smoke (2026-11-28): `powershell -ExecutionPolicy Bypass -File scripts/validate_ui_smoke.ps1` → 11/11 PASS. It found and fixed FIX-007: the 8 ms timer reset the timeline slider while the user was dragging, so paused seeks did nothing.
+- Full validation set (2026-11-28): `validate_ab_edge_cases.ps1` 11/11, `validate_view_transform.ps1` 7/7, `validate_vfr_sync.ps1` 7/7, `validate_eight_sources.ps1` 7/7. Total 43 automated UI checks pass against two-to-eight real decoded sources.
 
 Two build-blocking FFmpeg 9.1 API differences were fixed:
 - FFmpeg 9 headers no longer wrap declarations in `extern "C"`; `src/sync/pts_mapper.cpp` now includes them inside an `extern "C"` block.
@@ -122,12 +126,12 @@ Additional compile fixes: `slots` is a Qt keyword (renamed local in `main_window
 
 ## 6. Immediate next action
 
-P0.1–P0.4 are verified. Next:
-1. P0.5 — finish the A/B checklist: Shift while stepping/playing, Alt+Tab, pair changes and independent ROI restore.
-2. P1.1/P1.2 — mixed-FPS/VFR sync matrix and 8-source stability.
-3. P3.1/P3.2 — AV1 10-bit and real Canon R6 HEVC 10-bit 4:2:2 PQ samples.
+P0.1–P0.5 are verified. Next:
+1. P1.1/P1.2 remainder — explicit start-PTS offsets, B-frame-heavy sources, 8×1080p uniform load, repeated seek/step cycles and the 30-minute soak with GPU/VRAM counters.
+2. P3.1/P3.2 — AV1 10-bit and real Canon R6 HEVC 10-bit 4:2:2 PQ samples.
+3. P2 — full-resolution ROI and a defined comparison domain before any Difference/PSNR work.
 
-Use `build/testmedia/clipA_720p30.mp4` and `clipB_1080p25.mp4` (30 s FFmpeg `testsrc2` clips) for repeatable smoke tests; `scripts/validate_ui_smoke.ps1` drives them automatically.
+Use `build/testmedia/clipA…clipE` (30 s H.264, HEVC 10-bit and VFR clips) and the five `scripts/validate_*.ps1` harnesses for repeatable checks.
 
 ## 7. Update discipline
 

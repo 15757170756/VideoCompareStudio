@@ -24,21 +24,23 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
   - Launch the executable, inspect all panels, load one SDR clip, play/pause/seek/step, close cleanly.
   - Check for crashes, resource leaks, UI freezes and stale status labels.
   - Verified 2026-11-28 by `scripts/validate_ui_smoke.ps1` (11/11): two 30 s clips, play/pause, two forward + one backward frame steps, timeline drag seek, clean close.
-- [-] **P0.5 — Two-source A/B validation**
+- [x] **P0.5 — Two-source A/B validation**
   - Validate Reference/Candidate selection and Shift press/release.
   - Validate while playing, paused, stepping and after Alt+Tab.
   - Validate that the Candidate tile keeps playing and the swap does not issue a seek or decoder restart.
   - Validate independent ROI transforms are restored correctly.
-  - Verified 2026-11-28: paused Shift hold replaces the Reference tile image and release restores the exact pixels (`validate_ui_smoke.ps1`). Alt+Tab, stepping and ROI-restore cases still pending.
+  - Verified 2026-11-28: `validate_ui_smoke.ps1` (paused swap/restore), `validate_ab_edge_cases.ps1` (playing, Alt+Tab reset, stepping; 11/11), `validate_view_transform.ps1` (independent ROI restore; 7/7). Master clock kept advancing during Shift, so no seek/decoder restart was triggered.
 
 ## P1 — Correctness of multi-source playback
 
-- [ ] **P1.1 — Two-source synchronization matrix**
+- [-] **P1.1 — Two-source synchronization matrix**
   - Same FPS, different FPS, different start PTS, B-frames, VFR, missing timestamps and unequal duration.
   - Verify displayed frame PTS and mapped master time, not just visual impression.
-- [ ] **P1.2 — Eight-source stability**
+  - Verified 2026-11-28 (`validate_vfr_sync.ps1`, 7/7): 30 fps + VFR clip, VFR flag detected, duration = shorter source (19.933 s), timeline drag seek to 10 s, mixed playback advances, frame step works. Remaining: explicit start-PTS offsets, B-frame-heavy and missing-timestamp sources.
+- [-] **P1.2 — Eight-source stability**
   - Load 8 × 1080p clips, play/pause/seek/step repeatedly, close and reload sources.
   - Track CPU, GPU, RAM, VRAM, queue depth, dropped/late frames and decoder errors.
+  - Verified 2026-11-28 (`validate_eight_sources.ps1`, 7/7): 8 concurrent sources (6 D3D11VA, 2 software), 4 s playback, pause stability, 649 MB working set, clean close; screenshot `build/eight_sources.png`. Remaining: 8×1080p uniform set, repeated seek/step cycles, 30-minute soak, GPU/VRAM counters.
 - [ ] **P1.3 — Seek cancellation and queue flushing**
   - Rapidly change start frames and seek positions.
   - Ensure stale queued frames cannot appear after a newer seek request.

@@ -107,17 +107,24 @@ Test clips can be generated with the bundled FFmpeg:
 $ff = "$env:FFMPEG_ROOT/bin/ffmpeg.exe"
 & $ff -y -f lavfi -i "testsrc2=size=1280x720:rate=30" -t 30 -c:v libx264 -pix_fmt yuv420p build/testmedia/clipA_720p30.mp4
 & $ff -y -f lavfi -i "testsrc2=size=1920x1080:rate=25" -t 30 -c:v libx264 -pix_fmt yuv420p build/testmedia/clipB_1080p25.mp4
+& $ff -y -f lavfi -i "testsrc2=size=1920x1080:rate=30" -t 6 -c:v libx265 -pix_fmt yuv420p10le -x265-params log-level=error build/testmedia/clipC_hevc10_420.mp4
+& $ff -y -f lavfi -i "testsrc2=size=1280x720:rate=30" -t 6 -c:v libx265 -pix_fmt yuv422p10le -x265-params log-level=error build/testmedia/clipD_hevc10_422.mp4
+& $ff -y -f lavfi -i "testsrc2=size=1280x720:rate=30" -t 20 -vf "select='not(mod(n,3))'" -fps_mode vfr -c:v libx264 -pix_fmt yuv420p build/testmedia/clipE_vfr.mp4
 ```
 
-## UI smoke test
+## Validation scripts
 
-`scripts/validate_ui_smoke.ps1` drives the real Qt widgets through UI Automation and checks play/pause, frame stepping, timeline seek, Shift A/B flicker and clean shutdown:
+All harnesses drive the real Qt widgets through UI Automation and expect the generated clips under `build/testmedia`:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_ui_smoke.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_ui_smoke.ps1        # 11 checks: play/pause/step/seek/A-B/close
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_ab_edge_cases.ps1    # 11 checks: Shift while playing, Alt+Tab, stepping
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_view_transform.ps1   #  7 checks: independent zoom/pan and ROI restore
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_vfr_sync.ps1         #  7 checks: VFR detection, duration, seek, step
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_eight_sources.ps1    #  7 checks: 8 sources, pause, memory, close
 ```
 
-It expects the two 30 s test clips under `build/testmedia` (see above) and reports 11 PASS/FAIL checks. It brings the application window to the foreground while running.
+They bring the application window to the foreground while running and report PASS/FAIL plus an exit code.
 
 ## GPU diagnostics
 

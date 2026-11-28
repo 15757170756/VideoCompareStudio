@@ -36,6 +36,9 @@ public class VcsUi {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint attachTo, bool attachFlag);
 }
 '@ -ErrorAction SilentlyContinue
 [VcsUi]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
@@ -149,10 +152,18 @@ function Drag-FromTo([int]$fromX, [int]$fromY, [int]$toX, [int]$toY) {
 }
 
 function Ensure-Foreground([IntPtr]$handle) {
-    [VcsUi]::SetWindowPos($handle, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
-    [VcsUi]::SetForegroundWindow($handle) | Out-Null
-    Start-Sleep -Milliseconds 200
-    return ([VcsUi]::GetForegroundWindow() -eq $handle)
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        $foreground = [VcsUi]::GetForegroundWindow()
+        $foregroundThread = [VcsUi]::GetWindowThreadProcessId($foreground, [IntPtr]::Zero)
+        $currentThread = [VcsUi]::GetCurrentThreadId()
+        [VcsUi]::AttachThreadInput($currentThread, $foregroundThread, $true) | Out-Null
+        [VcsUi]::SetWindowPos($handle, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
+        [VcsUi]::SetForegroundWindow($handle) | Out-Null
+        [VcsUi]::AttachThreadInput($currentThread, $foregroundThread, $false) | Out-Null
+        Start-Sleep -Milliseconds 300
+        if ([VcsUi]::GetForegroundWindow() -eq $handle) { return $true }
+    }
+    return $false
 }
 
 if (-not (Test-Path -LiteralPath $Exe)) { throw "Executable not found: $Exe" }
