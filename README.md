@@ -105,9 +105,19 @@ Test clips can be generated with the bundled FFmpeg:
 
 ```powershell
 $ff = "$env:FFMPEG_ROOT/bin/ffmpeg.exe"
-& $ff -y -f lavfi -i "testsrc2=size=1280x720:rate=30" -t 8 -c:v libx264 -pix_fmt yuv420p build/testmedia/clipA_720p30.mp4
-& $ff -y -f lavfi -i "testsrc2=size=1920x1080:rate=25" -t 8 -c:v libx264 -pix_fmt yuv420p build/testmedia/clipB_1080p25.mp4
+& $ff -y -f lavfi -i "testsrc2=size=1280x720:rate=30" -t 30 -c:v libx264 -pix_fmt yuv420p build/testmedia/clipA_720p30.mp4
+& $ff -y -f lavfi -i "testsrc2=size=1920x1080:rate=25" -t 30 -c:v libx264 -pix_fmt yuv420p build/testmedia/clipB_1080p25.mp4
 ```
+
+## UI smoke test
+
+`scripts/validate_ui_smoke.ps1` drives the real Qt widgets through UI Automation and checks play/pause, frame stepping, timeline seek, Shift A/B flicker and clean shutdown:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_ui_smoke.ps1
+```
+
+It expects the two 30 s test clips under `build/testmedia` (see above) and reports 11 PASS/FAIL checks. It brings the application window to the foreground while running.
 
 ## GPU diagnostics
 

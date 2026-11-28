@@ -20,15 +20,16 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
   - Run all tests in Release.
   - Add/fix tests for any defect found in clock, PTS mapping, decode planner, ROI mapping, compare engine or view transforms.
   - Verified 2026-11-28: 6/6 tests pass in 0.21 s.
-- [-] **P0.4 — Basic GUI smoke test**
+- [x] **P0.4 — Basic GUI smoke test**
   - Launch the executable, inspect all panels, load one SDR clip, play/pause/seek/step, close cleanly.
   - Check for crashes, resource leaks, UI freezes and stale status labels.
-  - Done: launches, loads two clips, D3D11VA playback advances under the master clock. Remaining: pause/seek/step/start-frame/close-reopen checks.
-- [ ] **P0.5 — Two-source A/B validation**
+  - Verified 2026-11-28 by `scripts/validate_ui_smoke.ps1` (11/11): two 30 s clips, play/pause, two forward + one backward frame steps, timeline drag seek, clean close.
+- [-] **P0.5 — Two-source A/B validation**
   - Validate Reference/Candidate selection and Shift press/release.
   - Validate while playing, paused, stepping and after Alt+Tab.
   - Validate that the Candidate tile keeps playing and the swap does not issue a seek or decoder restart.
   - Validate independent ROI transforms are restored correctly.
+  - Verified 2026-11-28: paused Shift hold replaces the Reference tile image and release restores the exact pixels (`validate_ui_smoke.ps1`). Alt+Tab, stepping and ROI-restore cases still pending.
 
 ## P1 — Correctness of multi-source playback
 

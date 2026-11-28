@@ -39,6 +39,7 @@
 | FIX-004 | Build | `av_guess_frame_rate()` takes `AVStream*` in FFmpeg 9 | `media_probe.cpp` uses a non-const stream pointer |
 | FIX-005 | Build | `slots` local variable collided with the Qt keyword; `qBound<LONG>` overload ambiguity; `std::mutex` locked from a const method | Renamed local, explicit `LONG` casts, `mutable` frame mutex |
 | FIX-006 | UI / Qt | Calling `QLabel::setStyleSheet` from `VideoTile::setPlaybackStatus` on the 8 ms status path crashed Qt 6.8.3 (0xC0000005 in Qt6Widgets) once a source was loaded | The decode-path label keeps the style set in its constructor and only changes its text; mode colors were dropped |
+| FIX-007 | UI / Timeline | Seeking by clicking/dragging the timeline while paused did nothing: the 8 ms UI timer reset the slider value before `sliderReleased`, so the seek used the old position | `TimelineWidget` ignores `setCurrentTime` slider updates while the user holds the handle (`sliderHeld_`); groove page step increased to 5% |
 
 FIX-006 reproduction: take the 0.3.2 `video_tile.cpp` (which re-applies a stylesheet per status branch) and load one H.264 clip. The process exits within a few seconds with APPCRASH in Qt6Widgets. Text-only updates, constant text, and removing the status call all run stably, which isolates the failure to the repeated stylesheet application. The full root cause inside Qt was not determined; the workaround is intentionally minimal.
 

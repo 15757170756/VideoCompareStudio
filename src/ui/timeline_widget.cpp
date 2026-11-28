@@ -32,6 +32,8 @@ TimelineWidget::TimelineWidget(QWidget* parent)
 
     slider_ = new QSlider(Qt::Horizontal, this);
     slider_->setRange(0, 10000);
+    // A groove click should be a useful seek step, not 0.1% of the clip.
+    slider_->setPageStep(500);
     root->addWidget(slider_);
 
     auto* controls = new QHBoxLayout();
@@ -58,7 +60,11 @@ TimelineWidget::TimelineWidget(QWidget* parent)
     connect(stepForward, &QPushButton::clicked, this, [this]() {
         emit stepFramesRequested(1);
     });
+    connect(slider_, &QSlider::sliderPressed, this, [this]() {
+        sliderHeld_ = true;
+    });
     connect(slider_, &QSlider::sliderReleased, this, [this]() {
+        sliderHeld_ = false;
         const double fraction = static_cast<double>(slider_->value()) / slider_->maximum();
         emit seekRequested(fraction * durationSeconds_);
     });
@@ -77,7 +83,9 @@ void TimelineWidget::setCurrentTime(double seconds)
     const int value = durationSeconds_ > 0.0
         ? static_cast<int>((clamped / durationSeconds_) * slider_->maximum())
         : 0;
-    slider_->setValue(value);
+    if (!sliderHeld_) {
+        slider_->setValue(value);
+    }
     timeLabel_->setText(QStringLiteral("%1 / %2")
         .arg(formatTime(clamped), formatTime(durationSeconds_)));
 }
