@@ -27,6 +27,17 @@ extern "C" {
 namespace vcs {
 namespace {
 
+QString toneMapAlgorithmName(int algorithm)
+{
+    switch (algorithm) {
+    case 0: return QStringLiteral("auto");
+    case 2: return QStringLiteral("bt.2446a");
+    case 3: return QStringLiteral("hable");
+    case 4: return QStringLiteral("mobius");
+    default: return QStringLiteral("bt.2390");
+    }
+}
+
 QString ffmpegErrorString(int errorCode)
 {
     char buffer[AV_ERROR_MAX_STRING_SIZE]{};
@@ -191,6 +202,11 @@ bool DecoderSession::setFullResolutionPreview(bool enabled)
 void DecoderSession::setAnalysisPreviewRequired(bool required)
 {
     analysisPreviewRequired_.store(required);
+}
+
+void DecoderSession::setHdrToneMapAlgorithm(int algorithm)
+{
+    toneMapAlgorithm_.store(qBound(0, algorithm, 4));
 }
 
 void DecoderSession::step(int frameDelta, qint64 currentDisplayedPtsUs)
@@ -803,8 +819,14 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     }
 
     const HdrSourceFormat format = resolveHdrFormat(toneInput.get());
+    const int requestedAlgorithm = toneMapAlgorithm_.load();
     if (!toneMapper_) {
         toneMapper_ = std::make_unique<HdrToneMapper>();
+        appliedToneMapAlgorithm_ = requestedAlgorithm;
+        toneMapper_->setTonemapping(toneMapAlgorithmName(requestedAlgorithm));
+    } else if (requestedAlgorithm != appliedToneMapAlgorithm_) {
+        appliedToneMapAlgorithm_ = requestedAlgorithm;
+        toneMapper_->setTonemapping(toneMapAlgorithmName(requestedAlgorithm));
     }
     if (!toneMapper_->isConfigured() || !toneMapper_->matches(format)) {
         QString configureError;

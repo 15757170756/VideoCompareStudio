@@ -39,7 +39,7 @@ The source tree contains:
 - D3D11 video presentation and an initial software fallback/preview path.
 - Per-tile decoder-path indicator: `GPU decode · D3D11VA`, `CPU decode · software` or `Proxy preview`.
 - HDR (PQ/HLG, including a Dolby Vision Profile 8 HLG base layer) is tone-mapped to SDR BT.709 for the preview through an FFmpeg `libplacebo` filter graph (BT.2390), with `AVFilter` added to the runtime dependencies. HDR sources use software decode and report `CPU decode · software · HDR→SDR`.
-- HDR inspector controls and static input signal summary (preferences only; they do not drive the fixed SDR tone map yet).
+- HDR inspector controls and static input signal summary. The tone-map selector (auto / BT.2390 / BT.2446 A / Hable / Mobius) drives the libplacebo graph; output mode and target peak remain preferences.
 
 **This is a source implementation snapshot, not a Windows-verified release.** See `PROJECT_STATUS.md` and `BUGS.md` for the exact status.
 

@@ -59,6 +59,11 @@ public:
     bool isConfigured() const;
     bool matches(const HdrSourceFormat& format) const;
 
+    // Selects the libplacebo tone-mapping function (bt.2390, bt.2446a, hable,
+    // mobius, auto). Changing it releases the graph; the next process() rebuilds
+    // it from the retained format.
+    void setTonemapping(const QString& tonemapping);
+
     // Sends one decoded frame through the graph and collects everything the
     // filter emits. `outputs` receives caller-owned frames (av_frame_free).
     // An empty output list is not an error: libplacebo is frame-synchronous in
@@ -87,6 +92,7 @@ private:
     void destroyGraph();
 
     HdrSourceFormat format_;
+    QString tonemapping_ = QStringLiteral("bt.2390");
     bool hasFormat_ = false;
     AVFilterGraph* graph_ = nullptr;
     AVFilterContext* source_ = nullptr;

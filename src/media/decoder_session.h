@@ -54,6 +54,9 @@ public:
     // High-precision Difference input. Only generated for sources that already
     // need a software preview; adds a 16-bit conversion of the same pixels.
     void setAnalysisPreviewRequired(bool required);
+    // 0=auto, 1=bt.2390, 2=bt.2446a, 3=hable, 4=mobius. Applies to the next
+    // HDR tone-map graph (existing graph is rebuilt).
+    void setHdrToneMapAlgorithm(int algorithm);
 
     bool tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame);
     bool tryTakeNextFrame(DecodedFramePtr& frame);
@@ -115,6 +118,7 @@ private:
     std::atomic<bool> previewRequired_{false};
     std::atomic<bool> fullResolutionPreview_{false};
     std::atomic<bool> analysisPreviewRequired_{false};
+    std::atomic<int> toneMapAlgorithm_{1};
 
     mutable std::mutex statusMutex_;
     QString statusMessage_;
@@ -163,6 +167,7 @@ private:
     qint64 hdr10PlusFrameCount_ = 0;
     qint64 vividFrameCount_ = 0;
     QString toneMapFailure_;
+    int appliedToneMapAlgorithm_ = 1;
 };
 
 } // namespace vcs

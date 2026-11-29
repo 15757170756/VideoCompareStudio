@@ -1053,13 +1053,25 @@ void MainWindow::onHdrSettingsChanged(int outputMode, int targetPeakNits, int to
     hdrOutputMode_ = outputMode;
     hdrTargetPeakNits_ = targetPeakNits;
     hdrToneMapMode_ = toneMapMode;
+    for (int i = 0; i < MaxSources; ++i) {
+        decoders_[i].setHdrToneMapAlgorithm(hdrToneMapMode_);
+    }
+    // Rebuild the graph on the next frame and refresh paused HDR tiles so the
+    // algorithm change is visible immediately.
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i] || !decoderStarted_[i] || !slotMedia_[i].isHdr) continue;
+        const qint64 pts = currentFrames_[i] ? currentFrames_[i]->timelinePtsUs : 0;
+        decoders_[i].seek(pts);
+        forceNextFrame_[i] = true;
+    }
     statusBar()->showMessage(
-        QStringLiteral("Color preferences stored · output %1 · target %2 nits · tone map %3. "
-                       "Preview uses a fixed libplacebo BT.2390 SDR BT.709 tone map; these "
-                       "controls do not change pixels yet, and Dolby Vision RPUs are applied through the libplacebo tone map when the decoder provides them.")
-            .arg(hdrOutputMode_)
-            .arg(hdrTargetPeakNits_)
-            .arg(hdrToneMapMode_),
+        QStringLiteral("Tone map set to %1 · SDR BT.709 preview updates now; "
+                       "output mode and target peak remain preferences.")
+            .arg(hdrToneMapMode_ == 0 ? QStringLiteral("auto")
+                 : hdrToneMapMode_ == 1 ? QStringLiteral("BT.2390")
+                 : hdrToneMapMode_ == 2 ? QStringLiteral("BT.2446 A")
+                 : hdrToneMapMode_ == 3 ? QStringLiteral("Hable")
+                                        : QStringLiteral("Mobius")),
         6500);
 }
 

@@ -64,6 +64,25 @@ void checkSoftware(const vcs::MediaMetadata& media)
         if (media.fileName.contains(QStringLiteral("dji_export"), Qt::CaseInsensitive)) {
             require(decoder.statusMessage().contains(QStringLiteral("DV P8")),
                     "Dolby Vision Profile 8 was not reported");
+            const QImage bt2390 = frame->softwarePreview;
+            decoder.setHdrToneMapAlgorithm(3); // hable
+            decoder.seek(frame->timelinePtsUs);
+            vcs::DecodedFramePtr hable;
+            for (int i = 0; i < 20; ++i) {
+                hable = takeFrame(decoder);
+                if (hable && hable->sourcePts == frame->sourcePts) break;
+            }
+            require(hable && hable->softwarePreview != bt2390,
+                    "Hable tone mapping did not change the preview");
+            decoder.setHdrToneMapAlgorithm(1); // bt.2390
+            decoder.seek(frame->timelinePtsUs);
+            vcs::DecodedFramePtr restoredToneMap;
+            for (int i = 0; i < 20; ++i) {
+                restoredToneMap = takeFrame(decoder);
+                if (restoredToneMap && restoredToneMap->sourcePts == frame->sourcePts) break;
+            }
+            require(restoredToneMap && restoredToneMap->softwarePreview != hable->softwarePreview,
+                    "restoring BT.2390 did not change the preview");
         }
     } else {
         // The queue may still hold frames decoded before the analysis flag was set.
