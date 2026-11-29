@@ -73,6 +73,16 @@ Practical options remaining:
    the unified surface default once the automation model is updated. This is a
    test-model change, not a product change, and should be reviewed explicitly.
 
+## Hybrid slice: tile presents a region of a shared composition
+
+Route 2 is now bootstrapped: `D3D11VideoWidget::setCompositionView(view,
+normalizedRect)` presents a sub-rectangle of an externally composed texture
+using a dedicated shader and constant-buffer rect. A test builds an 8×4
+red/green texture, shows the left half through a tile (red) and then the right
+half (green), verifying 3/3 (`composition_view`). This keeps per-tile windows
+(and therefore the existing accessibility model) while allowing one compositor
+to produce the pixels.
+
 ### Attempt: transparent QFrame proxies
 
 A first attempt created eight transparent, mouse-transparent `QFrame` children

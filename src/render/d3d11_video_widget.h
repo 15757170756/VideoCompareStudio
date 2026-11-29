@@ -5,6 +5,7 @@
 
 #include <QWidget>
 #include <QImage>
+#include <QRectF>
 #include "render/d3d11_compositor.h"
 #include <QPoint>
 #include <functional>
@@ -37,6 +38,10 @@ public:
                            int mode, double wipePosition, double overlayOpacity,
                            bool blinkShowCandidate);
     void clearComparisonPair();
+    // Presents a sub-rectangle of an externally composed texture (hybrid path:
+    // one compositor produces a shared texture, each tile shows its region).
+    void setCompositionView(ID3D11ShaderResourceView* view, const QRectF& normalizedSource);
+    bool readBackBuffer(QImage& image);
     void setViewTransform(const ViewTransform& transform, bool notify = false);
     ViewTransform viewTransform() const;
     qint64 frameCount() const { return frameCount_; }
@@ -68,6 +73,8 @@ private:
     bool createSoftwarePipeline();
     bool ensurePqScRgbShader();
     bool renderComparisonPair();
+    bool ensureComposedPipeline();
+    bool renderCompositionView();
     bool renderSoftwareImage(const QImage& image, bool applyViewTransform = true);
     bool renderPqFrame(const AVFrame* frame);
     bool renderHardwareFrame(const AVFrame* frame);
@@ -134,6 +141,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> comparisonCandidateView_;
     int comparisonTextureWidth_ = 0;
     int comparisonTextureHeight_ = 0;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> compositionView_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> composedShader_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> composedParams_;
+    QRectF compositionRect_;
+    bool compositionActive_ = false;
+    bool composedPipelineTried_ = false;
     ViewTransform viewTransform_;
     bool fillMode_ = false;
     std::function<void(const ViewTransform&)> viewTransformCallback_;

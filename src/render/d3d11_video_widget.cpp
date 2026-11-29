@@ -59,6 +59,25 @@ float4 PSMain(VSOutput input) : SV_TARGET {
 }
 )";
 
+constexpr char kComposedShader[] = R"(
+struct VSOutput {
+    float4 position : SV_POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+Texture2D videoTexture : register(t0);
+SamplerState linearSampler : register(s0);
+
+cbuffer RectParams : register(b0) {
+    float4 sourceRect;
+};
+
+float4 PSComposed(VSOutput input) : SV_TARGET {
+    const float2 uv = sourceRect.xy + input.uv * sourceRect.zw;
+    return videoTexture.Sample(linearSampler, uv);
+}
+)";
+
 constexpr char kPqScRgbShader[] = R"(
 struct VSOutput {
     float4 position : SV_POSITION;
@@ -284,6 +303,12 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
     if (comparisonPairActive_ && !comparisonReference_.isNull()
         && !comparisonCandidate_.isNull()) {
         if (renderComparisonPair()) {
+            return;
+        }
+    }
+
+    if (compositionActive_ && compositionView_) {
+        if (renderCompositionView()) {
             return;
         }
     }
@@ -978,6 +1003,132 @@ bool D3D11VideoWidget::renderComparisonPair()
     }
     renderStatus_ = QStringLiteral("Comparison composed on GPU (mode %1)")
                         .arg(comparisonMode_);
+    return true;
+}
+
+void D3D11VideoWidget::setCompositionView(
+    ID3D11ShaderResourceView* view, const QRectF& normalizedSource)
+{
+    compositionView_ = view;
+    compositionRect_ = normalizedSource;
+    compositionActive_ = view != nullptr;
+    update();
+}
+
+bool D3D11VideoWidget::ensureComposedPipeline()
+{
+    if (composedShader_ && composedParams_) {
+        return true;
+    }
+    if (composedPipelineTried_ || !context_ || !context_->device()) {
+        return composedShader_ != nullptr;
+    }
+    composedPipelineTried_ = true;
+    if (!createSoftwarePipeline()) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3DBlob> byteCode;
+    Microsoft::WRL::ComPtr<ID3DBlob> errors;
+    if (FAILED(D3DCompile(
+            kComposedShader, sizeof(kComposedShader) - 1, "Composed.hlsl", nullptr, nullptr,
+            "PSComposed", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+            byteCode.GetAddressOf(), errors.GetAddressOf()))) {
+        return false;
+    }
+    if (FAILED(context_->device()->CreatePixelShader(
+            byteCode->GetBufferPointer(), byteCode->GetBufferSize(), nullptr,
+            composedShader_.GetAddressOf()))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC description{};
+    description.ByteWidth = 16;
+    description.Usage = D3D11_USAGE_DYNAMIC;
+    description.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    description.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    return SUCCEEDED(context_->device()->CreateBuffer(
+        &description, nullptr, composedParams_.GetAddressOf()));
+}
+
+bool D3D11VideoWidget::renderCompositionView()
+{
+    if (!compositionActive_ || !compositionView_ || !context_
+        || !context_->immediateContext()) {
+        return false;
+    }
+    if (!ensureComposedPipeline() || !ensureSwapChain() || !createRenderTarget()) {
+        return false;
+    }
+    ID3D11DeviceContext* immediate = context_->immediateContext();
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(immediate->Map(composedParams_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        return false;
+    }
+    const float rect[4] = {
+        static_cast<float>(compositionRect_.x()),
+        static_cast<float>(compositionRect_.y()),
+        static_cast<float>(compositionRect_.width()),
+        static_cast<float>(compositionRect_.height())};
+    std::memcpy(mapped.pData, rect, sizeof(rect));
+    immediate->Unmap(composedParams_.Get(), 0);
+
+    D3D11_VIEWPORT viewport{};
+    viewport.Width = static_cast<float>(qMax(1, width()));
+    viewport.Height = static_cast<float>(qMax(1, height()));
+    viewport.MaxDepth = 1.0f;
+    immediate->RSSetViewports(1, &viewport);
+    immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    immediate->OMSetRenderTargets(1, renderTargetView_.GetAddressOf(), nullptr);
+    immediate->VSSetShader(vertexShader_.Get(), nullptr, 0);
+    immediate->PSSetShader(composedShader_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* view = compositionView_.Get();
+    immediate->PSSetShaderResources(0, 1, &view);
+    ID3D11SamplerState* sampler = sampler_.Get();
+    immediate->PSSetSamplers(0, 1, &sampler);
+    ID3D11Buffer* buffer = composedParams_.Get();
+    immediate->PSSetConstantBuffers(0, 1, &buffer);
+    immediate->Draw(3, 0);
+    if (FAILED(swapChain_->Present(1, 0))) {
+        return false;
+    }
+    renderStatus_ = QStringLiteral("Composition region presented");
+    return true;
+}
+
+bool D3D11VideoWidget::readBackBuffer(QImage& image)
+{
+    image = {};
+    if (!swapChain_ || !context_ || !context_->device()) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuffer;
+    if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf())))) {
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC description{};
+    backBuffer->GetDesc(&description);
+    description.Usage = D3D11_USAGE_STAGING;
+    description.BindFlags = 0;
+    description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(context_->device()->CreateTexture2D(
+            &description, nullptr, staging.GetAddressOf()))) {
+        return false;
+    }
+    context_->immediateContext()->CopyResource(staging.Get(), backBuffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->immediateContext()->Map(
+            staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        return false;
+    }
+    QImage result(static_cast<int>(description.Width), static_cast<int>(description.Height),
+                  QImage::Format_ARGB32);
+    for (UINT y = 0; y < description.Height; ++y) {
+        std::memcpy(result.scanLine(static_cast<int>(y)),
+                    static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch,
+                    static_cast<size_t>(description.Width) * 4);
+    }
+    context_->immediateContext()->Unmap(staging.Get(), 0);
+    image = result;
     return true;
 }
 

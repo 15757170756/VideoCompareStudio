@@ -198,6 +198,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_hardware_converter PRIVATE vcs_core)
     add_test(NAME hardware_converter COMMAND test_hardware_converter)
 
+    add_executable(test_composition_view
+        tests/test_composition_view.cpp
+        src/render/d3d11_video_widget.cpp)
+    target_include_directories(test_composition_view PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_composition_view PRIVATE vcs_core Qt6::Widgets)
+    add_test(NAME composition_view COMMAND test_composition_view)
+
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)
     add_test(NAME compare_engine COMMAND test_compare_engine)
