@@ -368,6 +368,7 @@ void MainWindow::buildUi()
     }
 
     // Experimental unified surface: one swap chain for the whole grid.
+    // Opt-in because the UIA test/accessibility model addresses per-tile widgets.
     if (qEnvironmentVariable("VCS_UNIFIED_GRID") == QStringLiteral("1")) {
         unifiedGridMode_ = true;
         unifiedGrid_->setTileCount(activeSlotCount_);
