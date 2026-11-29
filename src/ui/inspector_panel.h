@@ -26,6 +26,7 @@ public:
     void setSlotMedia(const std::array<MediaMetadata, 8>& media,
                       const std::array<bool, 8>& loaded);
     void setLinkViews(bool linked);
+    void setDisplayHdrInfo(const QString& text, bool hdrAvailable);
     QVector<qint64> startFrameValues() const;
 
 signals:
@@ -51,6 +52,7 @@ private:
     QSlider* opacitySlider_ = nullptr;
     QVector<QSpinBox*> startFrameSpins_;
     QCheckBox* linkViewsCheck_ = nullptr;
+    QLabel* displayHdrLabel_ = nullptr;
     QComboBox* hdrOutput_ = nullptr;
     QComboBox* toneMap_ = nullptr;
     QSpinBox* targetPeak_ = nullptr;

@@ -340,6 +340,12 @@ void MainWindow::buildUi()
     root->addWidget(sourceOffsetBar_);
     setCentralWidget(central);
 
+    if (d3d11Context_) {
+        bool hdrAvailable = false;
+        const QString displayInfo = d3d11Context_->displayHdrInfo(&hdrAvailable);
+        inspector_->setDisplayHdrInfo(displayInfo, hdrAvailable);
+    }
+
     connect(mediaPanel_, &MediaPanel::filesSelected,
             this, &MainWindow::addMediaFiles);
     connect(mediaPanel_, &MediaPanel::comparisonCountChanged,

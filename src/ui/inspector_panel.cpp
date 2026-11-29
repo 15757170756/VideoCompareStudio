@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -165,6 +166,10 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     // implemented yet.
     auto* colorTab = new QWidget(tabs);
     auto* colorLayout = new QVBoxLayout(colorTab);
+    displayHdrLabel_ = new QLabel("Display: probing…", colorTab);
+    displayHdrLabel_->setWordWrap(true);
+    displayHdrLabel_->setStyleSheet("color: #9aa5b5; font-size: 10px;");
+    colorLayout->addWidget(displayHdrLabel_);
     auto* colorForm = new QFormLayout();
     hdrOutput_ = new QComboBox(colorTab);
     hdrOutput_->addItems({"Auto (monitor)", "SDR BT.709", "HDR scRGB FP16", "HDR10 PQ"});
@@ -248,6 +253,26 @@ void InspectorPanel::setLinkViews(bool linked)
     }
     const QSignalBlocker blocker(linkViewsCheck_);
     linkViewsCheck_->setChecked(linked);
+}
+
+void InspectorPanel::setDisplayHdrInfo(const QString& text, bool hdrAvailable)
+{
+    if (displayHdrLabel_) {
+        displayHdrLabel_->setText(text);
+    }
+    if (!hdrOutput_) {
+        return;
+    }
+    if (auto* model = qobject_cast<QStandardItemModel*>(hdrOutput_->model())) {
+        for (int row = 2; row < model->rowCount(); ++row) {
+            if (QStandardItem* item = model->item(row)) {
+                item->setEnabled(hdrAvailable);
+            }
+        }
+    }
+    if (!hdrAvailable && hdrOutput_->currentIndex() >= 2) {
+        hdrOutput_->setCurrentIndex(0);
+    }
 }
 
 void InspectorPanel::setSlotMedia(

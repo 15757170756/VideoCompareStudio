@@ -23,6 +23,11 @@ public:
     unsigned int adapterVendorId() const;
     unsigned int adapterDeviceId() const;
     D3D_FEATURE_LEVEL featureLevel() const;
+    // Human-readable HDR capability of the primary DXGI output. Sets
+    // *hdrAvailable when the output currently reports an HDR colour space or
+    // advertises HDR10/scRGB support. This is a capability probe, not an HDR
+    // rendering path.
+    QString displayHdrInfo(bool* hdrAvailable) const;
     std::recursive_mutex& immediateContextMutex();
 
 private:

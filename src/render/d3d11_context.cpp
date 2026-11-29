@@ -3,6 +3,7 @@
 #include <array>
 
 #include <dxgi1_2.h>
+#include <dxgi1_6.h>
 
 extern "C" {
 #include <libavutil/buffer.h>
@@ -208,6 +209,47 @@ unsigned int D3D11Context::adapterDeviceId() const
 D3D_FEATURE_LEVEL D3D11Context::featureLevel() const
 {
     return featureLevel_;
+}
+
+QString D3D11Context::displayHdrInfo(bool* hdrAvailable) const
+{
+    if (hdrAvailable) *hdrAvailable = false;
+    if (!device_) {
+        return QStringLiteral("Display: unknown (no D3D device)");
+    }
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+    if (FAILED(device_.As(&dxgiDevice))) {
+        return QStringLiteral("Display: unknown (DXGI device unavailable)");
+    }
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf()))) {
+        return QStringLiteral("Display: unknown (no DXGI adapter)");
+    }
+    Microsoft::WRL::ComPtr<IDXGIOutput> output;
+    if (FAILED(adapter->EnumOutputs(0, output.GetAddressOf()))) {
+        return QStringLiteral("Display: no attached output");
+    }
+    Microsoft::WRL::ComPtr<IDXGIOutput6> output6;
+    if (FAILED(output.As(&output6))) {
+        return QStringLiteral("Display: HDR query unavailable");
+    }
+    DXGI_OUTPUT_DESC1 description{};
+    if (FAILED(output6->GetDesc1(&description))) {
+        return QStringLiteral("Display: HDR query failed");
+    }
+    const bool hdr = description.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+        || description.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+    if (hdrAvailable) *hdrAvailable = hdr;
+    const QString colourSpace =
+        description.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+            ? QStringLiteral("HDR10")
+            : description.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+                ? QStringLiteral("scRGB")
+                : QStringLiteral("SDR");
+    return QStringLiteral("Display: %1 · %2 · max %3 nits")
+        .arg(hdr ? QStringLiteral("HDR capable") : QStringLiteral("SDR only"))
+        .arg(colourSpace)
+        .arg(static_cast<int>(description.MaxLuminance));
 }
 
 std::recursive_mutex& D3D11Context::immediateContextMutex()
