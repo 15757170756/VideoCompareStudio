@@ -59,6 +59,11 @@ public:
     bool isConfigured() const;
     bool matches(const HdrSourceFormat& format) const;
 
+    // Output target: SDR BT.709 8-bit BGRA (preview) or HDR10 PQ BT.2020
+    // 10-bit (X2RGB10LE). Changing it releases the graph.
+    enum class OutputTarget { SdrBt709 = 0, Hdr10Pq = 1 };
+    void setOutputTarget(OutputTarget target);
+
     // Selects the libplacebo tone-mapping function (bt.2390, bt.2446a, hable,
     // mobius, auto). Changing it releases the graph; the next process() rebuilds
     // it from the retained format.
@@ -93,6 +98,7 @@ private:
 
     HdrSourceFormat format_;
     QString tonemapping_ = QStringLiteral("bt.2390");
+    OutputTarget outputTarget_ = OutputTarget::SdrBt709;
     bool hasFormat_ = false;
     AVFilterGraph* graph_ = nullptr;
     AVFilterContext* source_ = nullptr;

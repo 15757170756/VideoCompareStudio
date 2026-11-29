@@ -57,6 +57,9 @@ public:
     // 0=auto, 1=bt.2390, 2=bt.2446a, 3=hable, 4=mobius. Applies to the next
     // HDR tone-map graph (existing graph is rebuilt).
     void setHdrToneMapAlgorithm(int algorithm);
+    // 0=SDR BT.709 preview, 1=HDR10 PQ (10-bit X2RGB10LE). The HDR10 target is
+    // decoded-side only; no HDR swap chain is created yet.
+    void setHdrOutputTarget(int target);
 
     bool tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame);
     bool tryTakeNextFrame(DecodedFramePtr& frame);
@@ -119,6 +122,7 @@ private:
     std::atomic<bool> fullResolutionPreview_{false};
     std::atomic<bool> analysisPreviewRequired_{false};
     std::atomic<int> toneMapAlgorithm_{1};
+    std::atomic<int> hdrOutputTarget_{0};
 
     mutable std::mutex statusMutex_;
     QString statusMessage_;
@@ -168,6 +172,7 @@ private:
     qint64 vividFrameCount_ = 0;
     QString toneMapFailure_;
     int appliedToneMapAlgorithm_ = 1;
+    int appliedHdrOutputTarget_ = 0;
 };
 
 } // namespace vcs

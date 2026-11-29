@@ -5,6 +5,11 @@
 #include <QCoreApplication>
 #include <QStringList>
 
+extern "C" {
+#include <libavutil/frame.h>
+#include <libavutil/pixfmt.h>
+}
+
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -83,6 +88,24 @@ void checkSoftware(const vcs::MediaMetadata& media)
             }
             require(restoredToneMap && restoredToneMap->softwarePreview != hable->softwarePreview,
                     "restoring BT.2390 did not change the preview");
+
+            decoder.setHdrOutputTarget(1); // HDR10 PQ / X2RGB10LE
+            decoder.seek(frame->timelinePtsUs);
+            vcs::DecodedFramePtr hdr10;
+            for (int i = 0; i < 20; ++i) {
+                hdr10 = takeFrame(decoder);
+                if (hdr10 && hdr10->nativeFrame
+                    && hdr10->nativeFrame->format == AV_PIX_FMT_X2RGB10LE) {
+                    break;
+                }
+            }
+            require(hdr10 && hdr10->nativeFrame
+                        && hdr10->nativeFrame->format == AV_PIX_FMT_X2RGB10LE,
+                    "HDR10 target did not produce a 10-bit PQ frame");
+            require(hdr10->nativeFrame->width == media.width
+                        && hdr10->nativeFrame->height == media.height,
+                    "HDR10 frame size does not match the source");
+            decoder.setHdrOutputTarget(0);
         }
     } else {
         // The queue may still hold frames decoded before the analysis flag was set.

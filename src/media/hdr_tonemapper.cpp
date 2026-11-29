@@ -98,6 +98,15 @@ bool HdrToneMapper::matches(const HdrSourceFormat& format) const
         && format_.timeBaseDen == format.timeBaseDen;
 }
 
+void HdrToneMapper::setOutputTarget(OutputTarget target)
+{
+    if (outputTarget_ == target) {
+        return;
+    }
+    outputTarget_ = target;
+    destroyGraph();
+}
+
 void HdrToneMapper::setTonemapping(const QString& tonemapping)
 {
     if (tonemapping_ == tonemapping) {
@@ -179,14 +188,17 @@ bool HdrToneMapper::buildGraph(QString& error)
     // filter consumes AV_FRAME_DATA_DOVI_METADATA when present and is a no-op
     // for plain HLG/PQ sources. The frame clone in process() preserves that
     // side data from the decoder.
-    const QByteArray toneMapArgs = QStringLiteral(
-        "tonemapping=%1"
-        ":colorspace=bt709"
-        ":color_primaries=bt709"
-        ":color_trc=bt709"
-        ":range=tv"
-        ":format=bgra"
-        ":apply_dolbyvision=1").arg(tonemapping_).toUtf8();
+    QString toneMapArguments = QStringLiteral("tonemapping=%1:range=tv:apply_dolbyvision=1")
+                                   .arg(tonemapping_);
+    if (outputTarget_ == OutputTarget::Hdr10Pq) {
+        // HDR10 presentation: PQ BT.2020 in a 10-bit buffer.
+        toneMapArguments += QStringLiteral(
+            ":colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084:format=x2rgb10le");
+    } else {
+        toneMapArguments += QStringLiteral(
+            ":colorspace=bt709:color_primaries=bt709:color_trc=bt709:format=bgra");
+    }
+    const QByteArray toneMapArgs = toneMapArguments.toUtf8();
     AVFilterContext* tonemap = nullptr;
     result = avfilter_graph_create_filter(
         &tonemap, libplacebo, "hdr_tonemap", toneMapArgs.constData(), nullptr, graph_);

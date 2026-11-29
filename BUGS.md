@@ -6,7 +6,7 @@
 
 | ID | Severity | Area | Current limitation | Required action |
 |---|---|---|---|---|
-| LIM-001 | High | HDR | The Color tab's tone-map selector now drives the libplacebo graph (auto / BT.2390 / BT.2446 A / Hable / Mobius) and paused HDR tiles refresh immediately. Output mode (SDR / HDR scRGB / HDR10), target peak and gamut controls remain preferences and do not change pixels; HDR/scRGB output is not implemented. | Add HDR/scRGB swap-chain output and a target-peak control wired to the filter graph. |
+| LIM-001 | High | HDR | The Color tab's tone-map selector drives the libplacebo graph; the decoder can also emit a 10-bit HDR10 PQ BT.2020 frame (verified at frame level). Output mode/target peak remain preferences, no HDR/scRGB swap chain is created, and HDR presentation is unverified on this SDR display. | Add HDR10/scRGB swap-chain presentation and validate on an HDR display. |
 | LIM-002 | Medium | Difference | Difference uses 16-bit RGBA64 analysis previews in linear light for SDR sources. HDR sources are tone-mapped to 8-bit first and fall back to the 8-bit path; analysis is still computed at preview resolution, not full source raster. | Add a bit-depth-preserving HDR analysis path (or full-resolution 16-bit analysis) and quantify error versus a decode-domain reference. |
 | LIM-003 | Performance | ROI | Opt-in native ROI previews are available at source resolution when zoomed. They keep full frames in the bounded decode queue, increasing memory and CPU cost; the normal path stays capped at 1280×720. | Profile several zoomed 4K sources before making the option a default. |
 | LIM-004 | Medium | Rendering | Eight separate tile swap chains are used | Profile, then consider a centralized compositor |

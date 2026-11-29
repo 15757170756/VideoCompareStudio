@@ -209,6 +209,11 @@ void DecoderSession::setHdrToneMapAlgorithm(int algorithm)
     toneMapAlgorithm_.store(qBound(0, algorithm, 4));
 }
 
+void DecoderSession::setHdrOutputTarget(int target)
+{
+    hdrOutputTarget_.store(qBound(0, target, 1));
+}
+
 void DecoderSession::step(int frameDelta, qint64 currentDisplayedPtsUs)
 {
     if (frameDelta == 0) {
@@ -676,7 +681,8 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
 
     // A tone-mapped frame is presented from its SDR preview. Keeping the 4K BGRA
     // filter output in the bounded frame queue would only waste memory.
-    if (toneMapped && !result->softwarePreview.isNull()) {
+    if (toneMapped && !result->softwarePreview.isNull()
+        && hdrOutputTarget_.load() == 0) {
         result->nativeFrame.reset();
     }
 
@@ -820,13 +826,26 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
 
     const HdrSourceFormat format = resolveHdrFormat(toneInput.get());
     const int requestedAlgorithm = toneMapAlgorithm_.load();
+    const int requestedTarget = hdrOutputTarget_.load();
     if (!toneMapper_) {
         toneMapper_ = std::make_unique<HdrToneMapper>();
         appliedToneMapAlgorithm_ = requestedAlgorithm;
+        appliedHdrOutputTarget_ = requestedTarget;
         toneMapper_->setTonemapping(toneMapAlgorithmName(requestedAlgorithm));
-    } else if (requestedAlgorithm != appliedToneMapAlgorithm_) {
-        appliedToneMapAlgorithm_ = requestedAlgorithm;
-        toneMapper_->setTonemapping(toneMapAlgorithmName(requestedAlgorithm));
+        toneMapper_->setOutputTarget(requestedTarget == 1
+            ? HdrToneMapper::OutputTarget::Hdr10Pq
+            : HdrToneMapper::OutputTarget::SdrBt709);
+    } else {
+        if (requestedAlgorithm != appliedToneMapAlgorithm_) {
+            appliedToneMapAlgorithm_ = requestedAlgorithm;
+            toneMapper_->setTonemapping(toneMapAlgorithmName(requestedAlgorithm));
+        }
+        if (requestedTarget != appliedHdrOutputTarget_) {
+            appliedHdrOutputTarget_ = requestedTarget;
+            toneMapper_->setOutputTarget(requestedTarget == 1
+                ? HdrToneMapper::OutputTarget::Hdr10Pq
+                : HdrToneMapper::OutputTarget::SdrBt709);
+        }
     }
     if (!toneMapper_->isConfigured() || !toneMapper_->matches(format)) {
         QString configureError;
