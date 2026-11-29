@@ -1265,7 +1265,7 @@ void DecoderSession::workerMain()
         }
         if (vividFrameCount_ > 0) {
             activeText += vividPeakNits_ > 0.0
-                ? QStringLiteral(" | CUVA peak %1 nits (not applied)")
+                ? QStringLiteral(" | CUVA peak %1 normalized (not applied)")
                       .arg(vividPeakNits_, 0, 'f', 0)
                 : QStringLiteral(" | CUVA/HDR Vivid metadata not applied");
         }

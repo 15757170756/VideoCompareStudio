@@ -230,6 +230,15 @@ void VideoTile::setPlaybackStatus(const QString& status)
         decoderStatusLabel_->setText(
             decoderStatusLabel_->text() + QStringLiteral(" · HDR unmapped"));
     }
+    if (status.contains(QStringLiteral("CUVA"))
+        && !decoderStatusLabel_->text().contains(QStringLiteral("CUVA"))) {
+        decoderStatusLabel_->setText(
+            decoderStatusLabel_->text() + QStringLiteral(" · CUVA"));
+    } else if (status.contains(QStringLiteral("HDR10+"))
+               && !decoderStatusLabel_->text().contains(QStringLiteral("HDR10+"))) {
+        decoderStatusLabel_->setText(
+            decoderStatusLabel_->text() + QStringLiteral(" · HDR10+"));
+    }
     updateHudPrefix();
 }
 
