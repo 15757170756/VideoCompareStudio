@@ -3,6 +3,10 @@
 
 #include <QApplication>
 #include <QMouseEvent>
+#include <QMimeData>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QUrl>
 #include <QWheelEvent>
 #include <QElapsedTimer>
 #include <QImage>
@@ -30,6 +34,7 @@ int main(int argc, char** argv)
         image.fill(colors[i]);
         grid.setTileImage(i, image);
     }
+    grid.setLinkedViews(false);
     grid.setTileLabel(0, QStringLiteral("A 1280x720"));
     grid.show();
 
@@ -102,7 +107,36 @@ int main(int argc, char** argv)
     check(hudFound, "HUD label is drawn on the first tile");
     check(grid.viewTransform(0).scale == 1.0 && grid.viewTransform(0).panX == 0.0,
           "right-click resets the tile view");
-    std::printf("\nUnified grid checks: %d/9 passed · %s\n", 9 - failures,
+
+    grid.setLinkedViews(true);
+    grid.resetView(0);
+    grid.resetView(1);
+    QWheelEvent linkedWheel(topLeft, grid.mapToGlobal(topLeft), QPoint(), QPoint(0, 120),
+                            Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(&grid, &linkedWheel);
+    check(grid.viewTransform(0).scale > 1.0 && grid.viewTransform(1).scale > 1.0,
+          "linked mode broadcasts zoom to all tiles");
+
+    grid.setLinkedViews(false);
+    grid.resetView(0);
+    grid.resetView(1);
+    QApplication::sendEvent(&grid, &wheel);
+    check(grid.viewTransform(0).scale > 1.0 && grid.viewTransform(1).scale == 1.0,
+          "unlinked mode keeps zoom local");
+
+    QStringList dropped;
+    grid.setDropHandler([&dropped](const QStringList& files) { dropped = files; });
+    auto* mime = new QMimeData();
+    mime->setUrls({QUrl::fromLocalFile(QStringLiteral("C:/tmp/drop_a.mp4"))});
+    QDragEnterEvent dragEnter(QPoint(10, 10), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&grid, &dragEnter);
+    QDropEvent dropEvent(QPointF(10, 10), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&grid, &dropEvent);
+    check(dropped.size() == 1 && dropped.first().endsWith(QStringLiteral("drop_a.mp4")),
+          "drop forwards local files to the handler");
+    delete mime;
+
+    std::printf("\nUnified grid checks: %d/12 passed · %s\n", 12 - failures,
                 grid.status().toUtf8().constData());
     grid.close();
     return failures == 0 ? 0 : 1;

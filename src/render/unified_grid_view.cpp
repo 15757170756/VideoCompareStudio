@@ -3,12 +3,16 @@
 #include "render/d3d11_context.h"
 
 #include <QColor>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFont>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QString>
+#include <QUrl>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -87,6 +91,44 @@ void UnifiedGridView::setTileLabel(int slot, const QString& text)
     update();
 }
 
+void UnifiedGridView::setLinkedViews(bool linked)
+{
+    linkedViews_ = linked;
+}
+
+void UnifiedGridView::setDropHandler(std::function<void(const QStringList&)> handler)
+{
+    dropHandler_ = std::move(handler);
+    setAcceptDrops(static_cast<bool>(dropHandler_));
+}
+
+void UnifiedGridView::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (dropHandler_ && event->mimeData()->hasUrls()) {
+        event->acceptProposedAction();
+        return;
+    }
+    QWidget::dragEnterEvent(event);
+}
+
+void UnifiedGridView::dropEvent(QDropEvent* event)
+{
+    if (!dropHandler_ || !event->mimeData()->hasUrls()) {
+        QWidget::dropEvent(event);
+        return;
+    }
+    QStringList files;
+    for (const QUrl& url : event->mimeData()->urls()) {
+        if (url.isLocalFile()) {
+            files.append(url.toLocalFile());
+        }
+    }
+    if (!files.isEmpty()) {
+        dropHandler_(files);
+        event->acceptProposedAction();
+    }
+}
+
 void UnifiedGridView::releaseSwapChain()
 {
     renderTargetView_.Reset();
@@ -107,6 +149,11 @@ void UnifiedGridView::resetView(int slot)
         return;
     }
     viewTransforms_[slot] = {};
+    if (linkedViews_) {
+        for (int i = 0; i < tileCount_; ++i) {
+            viewTransforms_[i] = {};
+        }
+    }
     update();
 }
 
@@ -147,6 +194,13 @@ void UnifiedGridView::wheelEvent(QWheelEvent* event)
     ViewTransform& view = viewTransforms_[slot];
     view.scale = qBound(1.0, view.scale * std::pow(1.2, steps), 20.0);
     clampPan(view);
+    if (linkedViews_) {
+        for (int i = 0; i < tileCount_; ++i) {
+            if (i != slot) {
+                viewTransforms_[i] = view;
+            }
+        }
+    }
     update();
     event->accept();
 }
@@ -185,6 +239,13 @@ void UnifiedGridView::mouseMoveEvent(QMouseEvent* event)
         view.panX -= static_cast<double>(delta.x()) / qMax(1, width());
         view.panY -= static_cast<double>(delta.y()) / qMax(1, height());
         clampPan(view);
+        if (linkedViews_) {
+            for (int i = 0; i < tileCount_; ++i) {
+                if (i != slot) {
+                    viewTransforms_[i] = view;
+                }
+            }
+        }
         update();
     }
     lastDragPosition_ = event->position().toPoint();

@@ -7,6 +7,7 @@
 #include <QWidget>
 
 #include <array>
+#include <functional>
 #include <wrl/client.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -29,6 +30,8 @@ public:
     void setTileImage(int slot, const QImage& image);
     void clearTile(int slot);
     void setTileLabel(int slot, const QString& text);
+    void setLinkedViews(bool linked);
+    void setDropHandler(std::function<void(const QStringList&)> handler);
 
     // Reads the last presented frame back into `image` (test/verification only).
     bool readBackBuffer(QImage& image);
@@ -44,6 +47,8 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     int tileAt(const QPoint& position) const;
@@ -73,6 +78,8 @@ private:
     std::array<int, 8> labelHeights_{};
     int tileCount_ = 2;
     std::array<ViewTransform, 8> viewTransforms_;
+    bool linkedViews_ = true;
+    std::function<void(const QStringList&)> dropHandler_;
     bool dragging_ = false;
     QPoint lastDragPosition_;
     QString status_;

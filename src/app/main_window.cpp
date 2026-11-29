@@ -225,6 +225,9 @@ void MainWindow::buildUi()
     centerSplitter->addWidget(videoGrid_);
     unifiedGrid_ = new UnifiedGridView(d3d11Context_, centerSplitter);
     unifiedGrid_->setVisible(false);
+    unifiedGrid_->setDropHandler([this](const QStringList& files) {
+        openMediaFiles(files);
+    });
     centerSplitter->addWidget(unifiedGrid_);
     centerSplitter->addWidget(inspectorScroll);
     centerSplitter->setStretchFactor(0, 1);
@@ -426,6 +429,9 @@ void MainWindow::buildUi()
             this, &MainWindow::onCompareSettingsChanged);
     connect(inspector_, &InspectorPanel::linkViewsChanged, this, [this](bool linked) {
         videoGrid_->setLinkedViews(linked);
+        if (unifiedGrid_) {
+            unifiedGrid_->setLinkedViews(linked);
+        }
         mediaPanel_->setLinkViews(linked);
     });
     connect(inspector_, &InspectorPanel::resetViewsRequested,
