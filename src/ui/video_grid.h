@@ -36,6 +36,8 @@ public:
     void resetAllViews();
     void setViewTransform(int slotIndex, const ViewTransform& transform);
     void setFillMode(bool fill);
+    void setHdrOutputPreference(int mode);
+    int hdrActiveCount() const;
     ViewTransform viewTransform(int slotIndex) const;
     void clear();
 

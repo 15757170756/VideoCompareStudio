@@ -141,9 +141,12 @@ void VideoTile::setMedia(const MediaMetadata& metadata)
 void VideoTile::setFrame(const DecodedFramePtr& frame)
 {
     if (previewWidget_) {
-        previewWidget_->setOutputMode(frame && frame->toneMappedHdr10
-            ? D3D11VideoWidget::DisplayOutput::Hdr10
-            : D3D11VideoWidget::DisplayOutput::Sdr);
+        auto mode = D3D11VideoWidget::DisplayOutput::Sdr;
+        if (frame && frame->toneMappedHdr10 && hdrPreference_ >= 2) {
+            mode = hdrPreference_ == 2 ? D3D11VideoWidget::DisplayOutput::ScRgb
+                                       : D3D11VideoWidget::DisplayOutput::Hdr10;
+        }
+        previewWidget_->setOutputMode(mode);
     }
     previewWidget_->setFrame(frame);
 }
@@ -205,6 +208,16 @@ void VideoTile::setFillMode(bool fill)
     if (previewWidget_) {
         previewWidget_->setFillMode(fill);
     }
+}
+
+void VideoTile::setHdrOutputPreference(int mode)
+{
+    hdrPreference_ = mode;
+}
+
+bool VideoTile::hdrOutputActive() const
+{
+    return previewWidget_ && (previewWidget_->hdr10Active() || previewWidget_->scrgbActive());
 }
 
 QString VideoTile::scaleReadout() const

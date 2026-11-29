@@ -56,6 +56,7 @@ int main(int argc, char* argv[])
     // [--export-start <sec>] [--export-end <sec>] [--export-mode <n>]
     // [--export-fps <fps>] runs an unattended comparison export and exits.
     bool autoPlay = false;
+    int hdrOutputMode = 0;
     QStringList startupFiles;
     QVector<QPair<int, QString>> slotLoads;
 
@@ -73,6 +74,20 @@ int main(int argc, char* argv[])
     const QStringList arguments = QCoreApplication::arguments();
     for (int index = 1; index < arguments.size(); ++index) {
         const QString argument = arguments[index];
+        if (argument == QStringLiteral("--hdr-output") && index + 1 < arguments.size()) {
+            const QString value = arguments[++index].toLower();
+            if (value == QStringLiteral("hdr10")) {
+                hdrOutputMode = 3;
+            } else if (value == QStringLiteral("scrgb")) {
+                hdrOutputMode = 2;
+            } else if (value == QStringLiteral("sdr")) {
+                hdrOutputMode = 1;
+            } else {
+                QTextStream(stderr) << "Unknown --hdr-output value: " << value << '\n';
+                return 1;
+            }
+            continue;
+        }
         if (argument == QStringLiteral("--play")) {
             autoPlay = true;
             continue;
@@ -192,6 +207,9 @@ int main(int argc, char* argv[])
         }
     } else {
         window.show();
+        if (hdrOutputMode > 0) {
+            window.setHdrOutputMode(hdrOutputMode);
+        }
         window.openMediaFiles(startupFiles);
         for (const auto& load : slotLoads) {
             window.openFileInSlot(load.first, load.second);

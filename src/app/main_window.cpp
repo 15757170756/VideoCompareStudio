@@ -6,6 +6,8 @@
 #include "ui/timeline_widget.h"
 #include "ui/video_grid.h"
 
+#include "render/d3d11_video_widget.h"
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -196,6 +198,10 @@ void MainWindow::buildUi()
         "Live readout of the tile being zoomed/panned: source resolution, displayed "
         "video area, area width as % of source width, and active zoom."));
     statusBar()->addPermanentWidget(readoutLabel_);
+    hdrStatusLabel_ = new QLabel(this);
+    hdrStatusLabel_->setStyleSheet("color: #8fc7ff; padding-right: 8px;");
+    hdrStatusLabel_->setVisible(false);
+    statusBar()->addPermanentWidget(hdrStatusLabel_);
     connect(videoGrid_, &VideoGrid::viewTransformReadout, this, [this](const QString& text) {
         if (readoutLabel_) {
             readoutLabel_->setText(text);
@@ -551,6 +557,47 @@ void MainWindow::toggleFullscreen()
     statusBar()->showMessage(
         fullscreenMode_ ? "Fullscreen playback · F11 or Esc to exit" : "Windowed mode",
         2000);
+}
+
+void MainWindow::setHdrOutputMode(int mode)
+{
+    hdrOutputMode_ = qBound(0, mode, 3);
+    if (inspector_) {
+        inspector_->setHdrOutputAllowed(hdrOutputMode_ >= 2);
+    }
+    applyHdrOutputMode();
+}
+
+void MainWindow::applyHdrOutputMode()
+{
+    auto output = D3D11VideoWidget::DisplayOutput::Sdr;
+    if (hdrOutputMode_ == 2) {
+        output = D3D11VideoWidget::DisplayOutput::ScRgb;
+    } else if (hdrOutputMode_ == 3) {
+        output = D3D11VideoWidget::DisplayOutput::Hdr10;
+    }
+    if (videoGrid_) {
+        videoGrid_->setHdrOutputPreference(hdrOutputMode_);
+    }
+    const int target = output == D3D11VideoWidget::DisplayOutput::Sdr ? 0 : 1;
+    for (int i = 0; i < MaxSources; ++i) {
+        decoders_[i].setHdrOutputTarget(target);
+    }
+    // Refresh paused HDR tiles so the new output target is visible immediately.
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i] || !decoderStarted_[i] || !slotMedia_[i].isHdr) continue;
+        const qint64 pts = currentFrames_[i] ? currentFrames_[i]->timelinePtsUs : 0;
+        decoders_[i].seek(pts);
+        forceNextFrame_[i] = true;
+    }
+    if (output != D3D11VideoWidget::DisplayOutput::Sdr) {
+        statusBar()->showMessage(
+            QStringLiteral("%1 output requested · refreshing tiles…")
+                .arg(output == D3D11VideoWidget::DisplayOutput::Hdr10
+                         ? QStringLiteral("HDR10")
+                         : QStringLiteral("scRGB")),
+            4000);
+    }
 }
 
 void MainWindow::updateABSwapState()
@@ -1056,9 +1103,13 @@ void MainWindow::updateFullResolutionRoi()
 
 void MainWindow::onHdrSettingsChanged(int outputMode, int targetPeakNits, int toneMapMode)
 {
+    const int previousOutputMode = hdrOutputMode_;
     hdrOutputMode_ = outputMode;
     hdrTargetPeakNits_ = targetPeakNits;
     hdrToneMapMode_ = toneMapMode;
+    if (hdrOutputMode_ != previousOutputMode) {
+        applyHdrOutputMode();
+    }
     for (int i = 0; i < MaxSources; ++i) {
         decoders_[i].setHdrToneMapAlgorithm(hdrToneMapMode_);
     }
@@ -1165,6 +1216,23 @@ void MainWindow::updateComparisonPreview()
 void MainWindow::updateTimeline()
 {
     updateSourceOffsetBar();
+    if (hdrOutputMode_ >= 2 && videoGrid_) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - lastHdrStatusMs_ >= 500) {
+            lastHdrStatusMs_ = now;
+            const int active = videoGrid_->hdrActiveCount();
+            if (hdrStatusLabel_) {
+                hdrStatusLabel_->setVisible(true);
+                hdrStatusLabel_->setText(
+                    QStringLiteral("%1 output · %2 tile(s) HDR active")
+                        .arg(hdrOutputMode_ == 3 ? QStringLiteral("HDR10")
+                                                 : QStringLiteral("scRGB"))
+                        .arg(active));
+            }
+        }
+    } else if (hdrStatusLabel_ && hdrStatusLabel_->isVisible()) {
+        hdrStatusLabel_->setVisible(false);
+    }
     const double masterSeconds = masterClock_.currentTime();
     const qint64 masterPtsUs = static_cast<qint64>(masterSeconds * 1000000.0);
 

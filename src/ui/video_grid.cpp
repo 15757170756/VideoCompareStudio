@@ -269,6 +269,26 @@ ViewTransform VideoGrid::viewTransform(int slotIndex) const
     return tiles_[slotIndex]->viewTransform();
 }
 
+void VideoGrid::setHdrOutputPreference(int mode)
+{
+    for (VideoTile* tile : tiles_) {
+        if (tile) {
+            tile->setHdrOutputPreference(mode);
+        }
+    }
+}
+
+int VideoGrid::hdrActiveCount() const
+{
+    int count = 0;
+    for (VideoTile* tile : tiles_) {
+        if (tile && tile->hdrOutputActive()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 void VideoGrid::setFillMode(bool fill)
 {
     fillMode_ = fill;

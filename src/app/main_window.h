@@ -53,6 +53,8 @@ public:
     // waits for the first decoded frame of each, exports, then exits the
     // application with status 0 (success) or 1 (failure).
     bool startCommandLineExport(const VideoExportRequest& request);
+    // 0=auto/SDR, 2=scRGB, 3=HDR10. Used by --hdr-output and the Color tab.
+    void setHdrOutputMode(int mode);
 
 private slots:
     void addMediaFiles(const QStringList& paths);
@@ -82,6 +84,7 @@ private:
     void updateComparisonPreview();
     void updatePreviewRequirements();
     void updateFullResolutionRoi();
+    void applyHdrOutputMode();
     bool anyStartSeekPending() const;
     bool slotHasMedia(int slot) const;
     int loadedSourceCount() const;
@@ -93,6 +96,7 @@ private:
     double exportDurationSeconds() const;
 
     static constexpr int MaxSources = 8;
+        qint64 lastHdrStatusMs_ = 0;
     bool fullResolutionRoi_ = false;
     std::array<bool, MaxSources> roiRefreshPending_{};
 
@@ -109,6 +113,7 @@ private:
     QToolButton* fullscreenToggle_ = nullptr;
     QToolButton* fillToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
+    QLabel* hdrStatusLabel_ = nullptr;
     void seekLocalSource(int slot, double seconds);
     void enterLocalSource(int slot);
     QWidget* sourceOffsetBar_ = nullptr;

@@ -29,6 +29,8 @@ public:
     void setViewTransform(const ViewTransform& transform);
     ViewTransform viewTransform() const;
     void setFillMode(bool fill);
+    void setHdrOutputPreference(int mode);
+    bool hdrOutputActive() const;
     QString scaleReadout() const;
     void setViewTransformCallback(std::function<void(int, const ViewTransform&)> callback);
     // Called with the slot index and a local file path when a video is dropped
@@ -46,6 +48,7 @@ private:
     D3D11VideoWidget* previewWidget_ = nullptr;
     QLabel* infoLabel_ = nullptr;
     QLabel* decoderStatusLabel_ = nullptr;
+    int hdrPreference_ = 0; // 0=SDR, 2=scRGB, 3=HDR10
     int sourceWidth_ = 0;
     int sourceHeight_ = 0;
     QString lastPlaybackStatus_;

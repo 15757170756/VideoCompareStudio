@@ -123,7 +123,10 @@ VideoCompareStudio.exe --export-out build\compare.mp4 `
 The application loads both files through the normal probe/decoder path, waits
 for the first decoded frame of each source, runs the export, prints the absolute
 output path to stdout and exits with code 0 on success or 1 on failure. Optional
-`--export-fps <fps>` overrides the output frame rate. `--export-max-dimension <px>`
+`--hdr-output hdr10|scrgb|sdr` selects the HDR presentation path. It forces the
+choice even when the display probe reports SDR (useful for validation); the
+status bar then reports how many tiles actually hold an HDR swap chain, and
+unsupported colour spaces fall back to SDR. `--export-fps <fps>` overrides the output frame rate. `--export-max-dimension <px>`
 sets the longest edge of the decoded previews (64–4096, default 1280), which also
 determines the output resolution. `--export-mode` uses the
 CompareMode values: 1 Split, 2 Wipe, 3 Overlay, 4 Blink, 5 Difference; Grid (0)

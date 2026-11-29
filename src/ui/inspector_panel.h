@@ -27,6 +27,7 @@ public:
                       const std::array<bool, 8>& loaded);
     void setLinkViews(bool linked);
     void setDisplayHdrInfo(const QString& text, bool hdrAvailable);
+    void setHdrOutputAllowed(bool allowed);
     QVector<qint64> startFrameValues() const;
 
 signals:
