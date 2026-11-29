@@ -73,7 +73,7 @@ function Check([bool]$condition, [string]$message) {
     }
 }
 
-function Invoke-Export([string]$name, [int]$mode, [string]$outputPath) {
+function Invoke-Export([string]$name, [int]$mode, [string]$outputPath, [int]$maxDimension = 0) {
     $stdoutPath = Join-Path $OutputDir "$name.stdout.txt"
     $stderrPath = Join-Path $OutputDir "$name.stderr.txt"
     Remove-Item -LiteralPath $stdoutPath, $stderrPath, $outputPath -ErrorAction SilentlyContinue
@@ -86,6 +86,9 @@ function Invoke-Export([string]$name, [int]$mode, [string]$outputPath) {
         '--export-ref', $clipA,
         '--export-cand', $clipB
     )
+    if ($maxDimension -gt 0) {
+        $arguments += @('--export-max-dimension', "$maxDimension")
+    }
     Write-Host ''
     Write-Host "Running: $Exe $($arguments -join ' ')" -ForegroundColor Cyan
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -202,6 +205,14 @@ Validate-Export 'Wipe' $wipeRun $expectedWidth $expectedHeight
 $differencePath = Join-Path $OutputDir 'export_difference.mp4'
 $differenceRun = Invoke-Export 'difference' 5 $differencePath
 Validate-Export 'Difference' $differenceRun $expectedWidth $expectedHeight
+
+# 3. Custom export dimension (640-pixel longest edge).
+$smallPath = Join-Path $OutputDir 'export_640.mp4'
+$smallRun = Invoke-Export 'small' 2 $smallPath 640
+$smallScale = [math]::Min(1.0, 640.0 / [math]::Max([int]$referenceVideo.width, [int]$referenceVideo.height))
+$smallWidth = [int][math]::Floor([math]::Round([int]$referenceVideo.width * $smallScale) / 2) * 2
+$smallHeight = [int][math]::Floor([math]::Round([int]$referenceVideo.height * $smallScale) / 2) * 2
+Validate-Export '640px' $smallRun $smallWidth $smallHeight
 
 Write-Host ''
 Write-Host "Export validation checks: $($script:checks - $script:failures)/$($script:checks) passed" -ForegroundColor Cyan

@@ -67,6 +67,7 @@ int main(int argc, char* argv[])
     double exportEnd = 2.0;
     double exportFps = 0.0;
     int exportMode = static_cast<int>(vcs::CompareMode::Wipe);
+    int exportMaxDimension = 1280;
     QString argumentError;
 
     const QStringList arguments = QCoreApplication::arguments();
@@ -82,7 +83,8 @@ int main(int argc, char* argv[])
             || argument == QStringLiteral("--export-start")
             || argument == QStringLiteral("--export-end")
             || argument == QStringLiteral("--export-mode")
-            || argument == QStringLiteral("--export-fps")) {
+            || argument == QStringLiteral("--export-fps")
+            || argument == QStringLiteral("--export-max-dimension")) {
             exportRequested = true;
             QString value;
             if (!readArgumentValue(arguments, index, value)) {
@@ -120,7 +122,16 @@ int main(int argc, char* argv[])
                                         .arg(argument, value);
                     break;
                 }
-                exportMode = parsed;
+                if (argument == QStringLiteral("--export-max-dimension")) {
+                    if (parsed < 64 || parsed > 4096) {
+                        argumentError = QStringLiteral("Export dimension out of range: %1")
+                                            .arg(parsed);
+                        break;
+                    }
+                    exportMaxDimension = parsed;
+                } else {
+                    exportMode = parsed;
+                }
             }
             continue;
         }
@@ -172,6 +183,7 @@ int main(int argc, char* argv[])
         request.startSeconds = exportStart;
         request.endSeconds = exportEnd;
         request.outputFps = exportFps;
+        request.maxDimension = exportMaxDimension;
 
         window.show();
         if (!window.startCommandLineExport(request)) {

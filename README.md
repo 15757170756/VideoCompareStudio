@@ -122,7 +122,9 @@ VideoCompareStudio.exe --export-out build\compare.mp4 `
 The application loads both files through the normal probe/decoder path, waits
 for the first decoded frame of each source, runs the export, prints the absolute
 output path to stdout and exits with code 0 on success or 1 on failure. Optional
-`--export-fps <fps>` overrides the output frame rate. `--export-mode` uses the
+`--export-fps <fps>` overrides the output frame rate. `--export-max-dimension <px>`
+sets the longest edge of the decoded previews (64–4096, default 1280), which also
+determines the output resolution. `--export-mode` uses the
 CompareMode values: 1 Split, 2 Wipe, 3 Overlay, 4 Blink, 5 Difference; Grid (0)
 is rejected because it has no single comparison image.
 
