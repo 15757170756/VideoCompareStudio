@@ -28,6 +28,7 @@ public:
     void clearComparisonImage();
     void setViewTransform(const ViewTransform& transform);
     ViewTransform viewTransform() const;
+    QString scaleReadout() const;
     void setViewTransformCallback(std::function<void(int, const ViewTransform&)> callback);
     // Called with the slot index and a local file path when a video is dropped
     // onto this tile. Empty tiles show a drop hint and accept drag & drop.
@@ -44,6 +45,8 @@ private:
     D3D11VideoWidget* previewWidget_ = nullptr;
     QLabel* infoLabel_ = nullptr;
     QLabel* decoderStatusLabel_ = nullptr;
+    int sourceWidth_ = 0;
+    int sourceHeight_ = 0;
     QString lastPlaybackStatus_;
     std::function<void(int, const ViewTransform&)> viewTransformCallback_;
     std::function<void(int, const QString&)> fileDropCallback_;

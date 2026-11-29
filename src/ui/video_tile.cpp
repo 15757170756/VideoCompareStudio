@@ -100,6 +100,8 @@ void VideoTile::clear()
 {
     const QChar slot = QChar(static_cast<ushort>('A' + slotIndex_));
     titleLabel_->setText(QStringLiteral("%1  Empty slot").arg(slot));
+    sourceWidth_ = 0;
+    sourceHeight_ = 0;
     previewWidget_->setFrame({});
     infoLabel_->setText("Drop a video file here");
     infoLabel_->setToolTip(QString());
@@ -112,6 +114,8 @@ void VideoTile::clear()
 void VideoTile::setMedia(const MediaMetadata& metadata)
 {
     const QChar slot = QChar(static_cast<ushort>('A' + slotIndex_));
+    sourceWidth_ = metadata.width;
+    sourceHeight_ = metadata.height;
     titleLabel_->setText(QStringLiteral("%1  %2").arg(slot, metadata.fileName));
     QString details = QStringLiteral("%1×%2 · %3 fps · %4 · %5 · %6-bit")
         .arg(metadata.width)
@@ -179,6 +183,43 @@ void VideoTile::clearComparisonImage()
 void VideoTile::setViewTransform(const ViewTransform& transform)
 {
     previewWidget_->setViewTransform(transform, false);
+}
+
+QString VideoTile::scaleReadout() const
+{
+    if (sourceWidth_ <= 0 || sourceHeight_ <= 0 || !previewWidget_) {
+        return QStringLiteral("%1  no source").arg(QChar(static_cast<ushort>('A' + slotIndex_)));
+    }
+    const int boxWidth = previewWidget_->width();
+    const int boxHeight = previewWidget_->height();
+    if (boxWidth <= 0 || boxHeight <= 0) {
+        return QString();
+    }
+    const double sourceAspect = static_cast<double>(sourceWidth_) / sourceHeight_;
+    const double boxAspect = static_cast<double>(boxWidth) / boxHeight;
+    int contentWidth = boxWidth;
+    int contentHeight = boxHeight;
+    if (boxAspect > sourceAspect) {
+        contentWidth = qRound(boxHeight * sourceAspect);
+    } else {
+        contentHeight = qRound(boxWidth / sourceAspect);
+    }
+    const double percent = 100.0 * contentWidth / sourceWidth_;
+    const double zoom = previewWidget_->viewTransform().scale;
+    QString text = QStringLiteral("%1  %2×%3 → %4×%5 · %6% · %7×")
+        .arg(QChar(static_cast<ushort>('A' + slotIndex_)))
+        .arg(sourceWidth_)
+        .arg(sourceHeight_)
+        .arg(contentWidth)
+        .arg(contentHeight)
+        .arg(percent, 0, 'f', 1)
+        .arg(zoom, 0, 'f', 2);
+    if (zoom > 1.0001) {
+        text += QStringLiteral(" · visible %1×%2")
+            .arg(qMax(1, qRound(sourceWidth_ / zoom)))
+            .arg(qMax(1, qRound(sourceHeight_ / zoom)));
+    }
+    return text;
 }
 
 ViewTransform VideoTile::viewTransform() const

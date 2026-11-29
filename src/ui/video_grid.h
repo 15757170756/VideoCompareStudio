@@ -41,6 +41,7 @@ public:
 signals:
     // Emitted when a local video file is dropped onto a tile.
     void fileDropped(int slotIndex, const QString& path);
+    void viewTransformReadout(const QString& text);
 
 private:
     void onTileViewTransformChanged(int slotIndex, const ViewTransform& transform);

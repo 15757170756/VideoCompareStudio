@@ -271,6 +271,11 @@ ViewTransform VideoGrid::viewTransform(int slotIndex) const
 
 void VideoGrid::onTileViewTransformChanged(int slotIndex, const ViewTransform& transform)
 {
+    const QString readout = slotIndex >= 0 && slotIndex < tiles_.size()
+        ? tiles_[slotIndex]->scaleReadout() : QString();
+    if (!readout.isEmpty()) {
+        emit viewTransformReadout(readout);
+    }
     lastLinkedTransform_ = transform;
     if (abSwapActive_ && !linkedViews_) {
         if (slotIndex == abReferenceSlot_) {

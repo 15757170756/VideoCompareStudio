@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QAbstractSpinBox>
 #include <QMessageBox>
@@ -159,6 +160,17 @@ void MainWindow::buildUi()
 
     auto* centerSplitter = new QSplitter(Qt::Horizontal, mainSplitter);
     videoGrid_ = new VideoGrid(d3d11Context_, centerSplitter);
+    readoutLabel_ = new QLabel(this);
+    readoutLabel_->setStyleSheet("color: #9aa5b5; padding-right: 8px;");
+    statusBar()->addPermanentWidget(readoutLabel_);
+    connect(videoGrid_, &VideoGrid::viewTransformReadout, this, [this](const QString& text) {
+        if (readoutLabel_) {
+            readoutLabel_->setText(text);
+        }
+    });
+    connect(videoGrid_, &VideoGrid::viewTransformReadout, this, [this](const QString& text) {
+        statusBar()->showMessage(text, 4000);
+    });
     inspector_ = new InspectorPanel(centerSplitter);
     // The inspector has a tall tab stack. On small logical desktops (for
     // example 1920x1080 at 200%) its minimum height would push the timeline

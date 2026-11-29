@@ -17,6 +17,7 @@
 class QTimer;
 class QScrollArea;
 class QToolButton;
+class QLabel;
 
 namespace vcs {
 
@@ -89,6 +90,7 @@ private:
     QToolButton* inspectorToggle_ = nullptr;
     QToolButton* timelineToggle_ = nullptr;
     QToolButton* fullscreenToggle_ = nullptr;
+    QLabel* readoutLabel_ = nullptr;
     bool mediaPanelEnabled_ = true;
     bool inspectorEnabled_ = true;
     bool timelineEnabled_ = true;
