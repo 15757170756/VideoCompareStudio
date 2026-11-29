@@ -629,9 +629,24 @@ void MainWindow::updateABSwapState()
     const bool active = abFlickerEnabled_ && shiftHeld_
         && slotHasMedia(referenceSlot_) && slotHasMedia(targetSlot_)
         && referenceSlot_ != targetSlot_;
-    const bool wasActive = videoGrid_->abSwapActive();
+    const bool wasActive = unifiedGridMode_ ? abSwapUnified_ : videoGrid_->abSwapActive();
     videoGrid_->setABSwapActive(active);
-    const bool isActive = videoGrid_->abSwapActive();
+    const bool isActive = active;
+    if (unifiedGridMode_) {
+        abSwapUnified_ = active;
+        const auto& source = active ? currentFrames_[targetSlot_] : currentFrames_[referenceSlot_];
+        if (source && !source->softwarePreview.isNull()) {
+            unifiedGrid_->setTileImage(referenceSlot_, source->softwarePreview);
+        }
+        if (wasActive != isActive) {
+            statusBar()->showMessage(
+                isActive
+                    ? QStringLiteral("A/B Flicker: showing Candidate in Reference tile · release Shift to restore")
+                    : QStringLiteral("A/B Flicker: Reference restored"),
+                1200);
+        }
+        return;
+    }
     if (wasActive != isActive) {
         statusBar()->showMessage(
             isActive
@@ -1213,6 +1228,13 @@ void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame)
 {
     if (!unifiedGridMode_ || !unifiedGrid_ || !frame) {
         return;
+    }
+    if (abSwapUnified_ && slot == referenceSlot_) {
+        const auto& candidate = currentFrames_[targetSlot_];
+        if (candidate && !candidate->softwarePreview.isNull()) {
+            unifiedGrid_->setTileImage(slot, candidate->softwarePreview);
+            return;
+        }
     }
     if (!frame->softwarePreview.isNull()) {
         unifiedGrid_->setTileImage(slot, frame->softwarePreview);

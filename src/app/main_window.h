@@ -121,6 +121,7 @@ private:
     QLabel* hdrStatusLabel_ = nullptr;
     UnifiedGridView* unifiedGrid_ = nullptr;
     bool unifiedGridMode_ = false;
+    bool abSwapUnified_ = false;
     std::array<QString, MaxSources> unifiedLabels_;
     void seekLocalSource(int slot, double seconds);
     void enterLocalSource(int slot);
