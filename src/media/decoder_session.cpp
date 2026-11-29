@@ -591,18 +591,20 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
 
         if (previewSource) {
             const auto sourceFormat = static_cast<AVPixelFormat>(previewSource->format);
-            constexpr int kPreviewMaxWidth = 1280;
-            constexpr int kPreviewMaxHeight = 720;
+            // Tone-mapped HDR frames keep more detail: the libplacebo graph works
+            // at source resolution and a 720p preview visibly softens 4K HDR.
+            const int previewMaxWidth = toneMapped ? 1920 : 1280;
+            const int previewMaxHeight = toneMapped ? 1080 : 720;
             const double previewScale = fullResolutionPreview_.load() ? 1.0 : qMin(
                 1.0,
-                qMin(static_cast<double>(kPreviewMaxWidth) / previewSource->width,
-                     static_cast<double>(kPreviewMaxHeight) / previewSource->height));
+                qMin(static_cast<double>(previewMaxWidth) / previewSource->width,
+                     static_cast<double>(previewMaxHeight) / previewSource->height));
             const int previewWidth = qMax(1, static_cast<int>(previewSource->width * previewScale));
             const int previewHeight = qMax(1, static_cast<int>(previewSource->height * previewScale));
             swsContext_ = sws_getCachedContext(
                 swsContext_, previewSource->width, previewSource->height, sourceFormat,
                 previewWidth, previewHeight, AV_PIX_FMT_BGRA,
-                SWS_BILINEAR | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
+                SWS_BICUBIC | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
             if (!swsContext_) {
                 if (transferredFrame) av_frame_free(&transferredFrame);
                 error = QStringLiteral("sws_getCachedContext failed for %1x%2 format %3")

@@ -97,6 +97,7 @@ void TimelineWidget::setDuration(double seconds)
 void TimelineWidget::setCurrentTime(double seconds)
 {
     const double clamped = qBound(0.0, seconds, durationSeconds_);
+    currentSeconds_ = clamped;
     const QSignalBlocker blocker(slider_);
     const int value = durationSeconds_ > 0.0
         ? static_cast<int>((clamped / durationSeconds_) * slider_->maximum())
@@ -104,8 +105,23 @@ void TimelineWidget::setCurrentTime(double seconds)
     if (!sliderHeld_) {
         slider_->setValue(value);
     }
-    timeLabel_->setText(QStringLiteral("%1 / %2")
-        .arg(formatTime(clamped), formatTime(durationSeconds_)));
+    updateTimeLabel();
+}
+
+void TimelineWidget::setFrameNumber(qint64 frameNumber)
+{
+    frameNumber_ = frameNumber;
+    updateTimeLabel();
+}
+
+void TimelineWidget::updateTimeLabel()
+{
+    QString text = QStringLiteral("%1 / %2")
+        .arg(formatTime(currentSeconds_), formatTime(durationSeconds_));
+    if (frameNumber_ >= 0) {
+        text += QStringLiteral(" · frame %1").arg(frameNumber_);
+    }
+    timeLabel_->setText(text);
 }
 
 void TimelineWidget::setPlaying(bool playing)

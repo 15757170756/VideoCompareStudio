@@ -697,7 +697,7 @@ void D3D11VideoWidget::drawOverlay()
     }
     const double percent = 100.0 * contentWidth / sourceWidth;
     const double zoom = viewTransform_.scale;
-    QString text = QStringLiteral("%1×%2 → %3×%4 · %5% · %6×")
+    QString text = QStringLiteral("%1×%2 → %3×%4 · display %5% · zoom %6×")
         .arg(sourceWidth)
         .arg(sourceHeight)
         .arg(contentWidth)
@@ -705,9 +705,10 @@ void D3D11VideoWidget::drawOverlay()
         .arg(percent, 0, 'f', 1)
         .arg(zoom, 0, 'f', 2);
     if (zoom > 1.0001) {
-        text += QStringLiteral(" · region %1×%2")
+        text += QStringLiteral(" · visible %1×%2 · effective %3%")
             .arg(qMax(1, qRound(sourceWidth / zoom)))
-            .arg(qMax(1, qRound(sourceHeight / zoom)));
+            .arg(qMax(1, qRound(sourceHeight / zoom)))
+            .arg(percent * zoom, 0, 'f', 1);
     }
     const std::wstring wideText = text.toStdWString();
 

@@ -11,8 +11,8 @@ VideoGrid::VideoGrid(D3D11Context* context, QWidget* parent)
     : QWidget(parent)
 {
     auto* grid = new QGridLayout(this);
-    grid->setContentsMargins(4, 4, 4, 4);
-    grid->setSpacing(6);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setSpacing(0);
 
     for (int index = 0; index < 8; ++index) {
         auto* tile = new VideoTile(index, context, this);

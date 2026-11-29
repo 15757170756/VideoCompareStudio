@@ -89,6 +89,7 @@ private:
     void updateFullResolutionRoi();
     void applyHdrOutputMode();
     void updateUnifiedTile(int slot, const DecodedFramePtr& frame);
+    void restartPlaybackLoop();
     bool anyStartSeekPending() const;
     bool slotHasMedia(int slot) const;
     int loadedSourceCount() const;
@@ -126,6 +127,7 @@ private:
     bool unifiedGridMode_ = false;
     bool abSwapUnified_ = false;
     bool abPreviewPersistent_ = false;
+    bool loopPlayback_ = true;
     std::array<QString, MaxSources> unifiedLabels_;
     std::array<bool, MaxSources> unifiedHardwareSeen_{};
     void seekLocalSource(int slot, double seconds);

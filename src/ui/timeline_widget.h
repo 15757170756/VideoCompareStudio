@@ -15,6 +15,7 @@ public:
     explicit TimelineWidget(QWidget* parent = nullptr);
     void setDuration(double seconds);
     void setCurrentTime(double seconds);
+    void setFrameNumber(qint64 frameNumber);
     void setPlaying(bool playing);
 
 signals:
@@ -27,11 +28,16 @@ private:
     QLabel* timeLabel_ = nullptr;
     QToolButton* playButton_ = nullptr;
     double durationSeconds_ = 0.0;
+    double currentSeconds_ = 0.0;
+    qint64 frameNumber_ = -1;
     bool playing_ = false;
     // True while the user holds the slider handle. The 8 ms UI timer must not
     // overwrite the handle position during a drag, otherwise the release value
     // is lost and seeking appears to do nothing.
     bool sliderHeld_ = false;
+
+private:
+    void updateTimeLabel();
 };
 
 } // namespace vcs

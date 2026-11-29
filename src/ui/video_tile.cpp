@@ -39,8 +39,7 @@ VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
             viewTransformCallback_(slotIndex_, transform);
         }
     });
-    previewWidget_->setToolTip(
-        "Mouse wheel: zoom · Drag: pan when zoomed · Right click: reset view");
+    previewWidget_->setToolTip(QString());
     layout->addWidget(previewWidget_, 1);
 
     infoLabel_ = new QLabel("Drop a video file here", this);

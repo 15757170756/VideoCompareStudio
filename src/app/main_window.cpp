@@ -1285,6 +1285,23 @@ void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame)
     }
 }
 
+void MainWindow::restartPlaybackLoop()
+{
+    masterClock_.seek(0.0);
+    masterClock_.play();
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i] || !decoderStarted_[i] || sourceLocal_[i]) continue;
+        decoders_[i].seek(sourceStartPtsUs_[i] + sourceOffsetUs_[i]);
+        decoders_[i].setPlaying(true);
+        forceNextFrame_[i] = true;
+        sourceStartPending_[i] = false;
+    }
+    timeline_->setPlaying(true);
+    hasLastCompareViews_ = false;
+    lastCompareReferencePts_ = -1;
+    lastCompareTargetPts_ = -1;
+}
+
 void MainWindow::updateTimeline()
 {
     updateSourceOffsetBar();
@@ -1435,10 +1452,14 @@ void MainWindow::updateTimeline()
 
     if (!masterClock_.isPlaying() && masterClock_.duration() > 0.0
         && masterClock_.currentTime() >= masterClock_.duration() - 0.001) {
-        for (int i = 0; i < activeSlotCount_; ++i) {
-            if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
+        if (loopPlayback_ && loadedSourceCount() > 0) {
+            restartPlaybackLoop();
+        } else {
+            for (int i = 0; i < activeSlotCount_; ++i) {
+                if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
+            }
+            timeline_->setPlaying(false);
         }
-        timeline_->setPlaying(false);
     }
 
     if (masterClock_.isPlaying() && loadedSourceCount() > 0) {
@@ -1451,17 +1472,24 @@ void MainWindow::updateTimeline()
             }
         }
         if (allEnded) {
-            masterClock_.pause();
-            for (int i = 0; i < activeSlotCount_; ++i) {
-                if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
+            if (loopPlayback_ && loadedSourceCount() > 0) {
+                restartPlaybackLoop();
+            } else {
+                masterClock_.pause();
+                for (int i = 0; i < activeSlotCount_; ++i) {
+                    if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
+                }
+                timeline_->setPlaying(false);
             }
-            timeline_->setPlaying(false);
         }
     }
 
     updateFullResolutionRoi();
     updateComparisonPreview();
     timeline_->setCurrentTime(masterClock_.currentTime());
+    const auto& referenceFrame = currentFrames_[referenceSlot_];
+    timeline_->setFrameNumber(referenceFrame
+        ? static_cast<qint64>(referenceFrame->decodeOrdinal) + 1 : -1);
     if (!masterClock_.isPlaying()) {
         timeline_->setPlaying(false);
     }
