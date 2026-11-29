@@ -39,6 +39,9 @@ Status vocabulary:
 | Qt6 desktop shell | Verified (2-source smoke test) | Launches at 1680×960 logical; panels, timeline and status bar render |
 | Adaptive 1–8 source layout | Verified | Compare selector expands the grid (1×1, 1×2, 1×3, 2×2, 2×3, 2×4); 2- and 8-source runs verified |
 | Drag & drop into a specific tile | Verified | Synthetic `QDropEvent` test (`video_tile_drop`) plus slot-targeted loading; empty tiles show a drop hint |
+| Independent zoom/pan control | Verified | `Link zoom/pan` in the media panel (synced with the Inspector View tab); tile A zoomed to 1.15× while tile B stayed 1.00× |
+| Application icon | Added | `resources/app_icon.ico` embedded in the exe; PNG window icon via a Qt resource |
+| Per-tile resolution/zoom readout | Not implemented | Updating QLabel text/tooltips inside a tile with a native D3D child intermittently crashed Qt 6.8; requires a D3D/DirectWrite overlay (LIM-012) |
 | FFmpeg media probing | Verified (H.264 MP4) | `src/media/media_probe.*`, metadata shown in tiles |
 | Independent decoder sessions | Verified (2 sessions) | Both sessions decoded concurrently through D3D11VA |
 | Master clock and source PTS offsets | Partial | Playback, pause, step and seek verified with 30 fps + 25 fps and 30 fps + VFR sources; explicit start-PTS offsets and B-frame matrices still pending |
@@ -56,7 +59,7 @@ Status vocabulary:
 | HDR inspector | Partial | UI and static signal summary exist; controls do not yet transform rendered pixels |
 | HDR10 / HLG color management | Not implemented end-to-end | See `docs/hdr_pipeline.md` and `docs/hdr_color_pipeline.md` |
 | HDR10+ dynamic metadata | Not implemented end-to-end | Per-frame metadata retention and rendering must be implemented and tested |
-| Dolby Vision profile-aware rendering | Not implemented end-to-end | P5/P8/P7 handling and truthful fallbacks required |
+| Dolby Vision profile-aware rendering | Partial | DOVI Profile 8 (HLG base) file decodes via D3D11VA, but DV RPU and HLG tone mapping are **not** applied; colours are not reference-correct. See `docs/dolby_vision_playback.md` |
 | HDR Vivid / CUVA 005.1 | Not implemented end-to-end | Requires actual metadata parsing and validated processing path |
 | Full-resolution software ROI | Not implemented | CPU preview is capped at 1280×720 |
 | Central D3D11 compositor | Not implemented | Current renderer uses per-tile swap chains |
@@ -106,6 +109,8 @@ This is source-level behavior only until the Windows manual validation cases in 
 | Eight-source short-run stability | **Passed** 2026-11-28: `scripts/validate_eight_sources.ps1`, 7/7 (8 sources, GPU=6/CPU=2, 649 MB working set, pause, clean close) |
 | Eight × 4K60 (H.264 and HEVC Main10) | **Passed** 2026-11-28: `scripts/stress_eight_4k60.ps1`, 7/7 each; 8/8 D3D11VA, 10 s clock delta ≤ 205 ms, decoder 79–94 %, VRAM peak 4.9 GB / 7.6 GB of 8 GB. See `docs/performance_4k60.md` |
 | Adaptive source layout and drag & drop | **Passed** 2026-11-28: count 2→4→8 re-layout, 2→1→2 restores the hidden source, `--slot` targeted loading, CTest `video_tile_drop` (synthetic drop event) |
+| Independent zoom/pan and link toggle | **Passed** 2026-11-29: unchecking `Link zoom/pan` zooms tile A only (1.15×) while B stays 1.00×; media-panel and Inspector checkboxes stay in sync |
+| Dolby Vision Profile 8 playback | **Decode verified, tone mapping failed** 2026-11-29: DJI 4K60 Profile 8 file decodes on D3D11VA; output differs from a libplacebo BT.2390 reference. See `docs/dolby_vision_playback.md` |
 | Canon R6 HEVC 10-bit 4:2:2 PQ sample | Not run |
 | HDR display validation on HDR and SDR monitors | Not run |
 | Portable folder on clean Windows machine | Not run |

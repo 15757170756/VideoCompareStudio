@@ -141,6 +141,10 @@ void MainWindow::buildUi()
             this, &MainWindow::setComparisonCount);
     connect(videoGrid_, &VideoGrid::fileDropped,
             this, &MainWindow::loadFileIntoTile);
+    connect(mediaPanel_, &MediaPanel::linkViewsToggled, this, [this](bool linked) {
+        videoGrid_->setLinkedViews(linked);
+        inspector_->setLinkViews(linked);
+    });
 
     connect(timeline_, &TimelineWidget::playToggled, this, [this](bool playing) {
         if (playing) {
@@ -191,8 +195,10 @@ void MainWindow::buildUi()
             this, &MainWindow::applyStartFrames);
     connect(inspector_, &InspectorPanel::compareSettingsChanged,
             this, &MainWindow::onCompareSettingsChanged);
-    connect(inspector_, &InspectorPanel::linkViewsChanged,
-            videoGrid_, &VideoGrid::setLinkedViews);
+    connect(inspector_, &InspectorPanel::linkViewsChanged, this, [this](bool linked) {
+        videoGrid_->setLinkedViews(linked);
+        mediaPanel_->setLinkViews(linked);
+    });
     connect(inspector_, &InspectorPanel::resetViewsRequested,
             videoGrid_, &VideoGrid::resetAllViews);
     connect(inspector_, &InspectorPanel::hdrSettingsChanged,

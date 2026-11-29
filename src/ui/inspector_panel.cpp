@@ -228,6 +228,15 @@ void InspectorPanel::setSourceCount(int count)
     }
 }
 
+void InspectorPanel::setLinkViews(bool linked)
+{
+    if (!linkViewsCheck_) {
+        return;
+    }
+    const QSignalBlocker blocker(linkViewsCheck_);
+    linkViewsCheck_->setChecked(linked);
+}
+
 void InspectorPanel::setSlotMedia(
     const std::array<MediaMetadata, 8>& media,
     const std::array<bool, 8>& loaded)

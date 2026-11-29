@@ -78,6 +78,9 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
   - Preserve independent source decode and ROI transforms.
 - [ ] **P2.5 — Wipe / Overlay / Blink validation**
   - Verify correct transform alignment, aspect ratio, alpha behavior, resize and playback continuity.
+- [ ] **P2.6 — Per-tile resolution/zoom overlay**
+  - Show source resolution, displayed video area, box/source percentage and active zoom at the top of every tile.
+  - Blocked: updating QLabel text/tooltips inside a tile hosting a native D3D child intermittently crashes Qt 6.8 (LIM-012). Implement the readout inside the D3D11 renderer (DirectWrite/D2D text pass) instead of a QLabel.
 
 ## P3 — Decode and proxy policy
 
@@ -106,9 +109,10 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
   - Validate HDR output and SDR tone mapping against reference clips and known display targets.
 - [ ] **P4.4 — HDR10+**
   - Preserve ST 2094-40 metadata per decoded frame and verify metadata changes after seek and B-frame reordering.
-- [ ] **P4.5 — Dolby Vision**
+- [-] **P4.5 — Dolby Vision**
   - Identify profiles and base-layer compatibility. Explicitly document P5, P8.1, P8.4, P7 MEL/FEL support and fallback states.
   - Never label a generic PQ/HLG fallback as full Dolby Vision rendering.
+  - 2026-11-29: a real DJI **Profile 8** (HLG base, 4K60) file was probed and decoded through D3D11VA. The application does **not** apply the DV RPU or an HLG tone map, so colours are wrong versus a libplacebo BT.2390 reference (`docs/dolby_vision_playback.md`). Remaining: libplacebo D3D11 integration, RPU handling and display validation.
 - [ ] **P4.6 — HDR Vivid / CUVA 005.1**
   - Verify the selected FFmpeg build exposes the required side data or add a justified parser.
   - Implement and validate the actual CUVA processing path; metadata detection alone is not support.

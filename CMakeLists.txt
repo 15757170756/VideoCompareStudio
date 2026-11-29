@@ -6,6 +6,8 @@ project(VideoCompareStudio
     LANGUAGES CXX
 )
 
+enable_language(RC)
+
 if(NOT WIN32)
     message(FATAL_ERROR "VideoCompare Studio currently targets Windows only.")
 endif()
@@ -96,6 +98,12 @@ qt_add_executable(VideoCompareStudio
     src/ui/inspector_panel.cpp
     src/render/d3d11_video_widget.cpp
     src/render/d3d11_video_widget.h
+    resources/app_icon.rc
+)
+
+qt_add_resources(VideoCompareStudio "app_icon_resource"
+    PREFIX "/"
+    FILES resources/app_icon.png
 )
 
 target_include_directories(VideoCompareStudio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

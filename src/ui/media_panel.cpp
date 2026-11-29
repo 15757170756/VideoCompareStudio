@@ -1,6 +1,7 @@
 #include "ui/media_panel.h"
 
 #include <QComboBox>
+#include <QCheckBox>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -37,6 +38,13 @@ MediaPanel::MediaPanel(QWidget* parent)
     countRow->addWidget(countCombo_, 1);
     layout->addLayout(countRow);
 
+    linkViewsCheck_ = new QCheckBox("Link zoom/pan", this);
+    linkViewsCheck_->setChecked(true);
+    linkViewsCheck_->setToolTip(
+        "Checked: zoom and pan all tiles together. Uncheck to zoom/pan each "
+        "video independently (right-click a tile to reset its view).");
+    layout->addWidget(linkViewsCheck_);
+
     auto* addButton = new QPushButton("＋  Add videos", this);
     layout->addWidget(addButton);
 
@@ -62,6 +70,10 @@ MediaPanel::MediaPanel(QWidget* parent)
             this, [this](int index) {
         emit comparisonCountChanged(index + 1);
     });
+
+    connect(linkViewsCheck_, &QCheckBox::toggled, this, [this](bool linked) {
+        emit linkViewsToggled(linked);
+    });
 }
 
 int MediaPanel::comparisonCount() const
@@ -73,6 +85,20 @@ void MediaPanel::setComparisonCount(int count)
 {
     const QSignalBlocker blocker(countCombo_);
     countCombo_->setCurrentIndex(qBound(0, count - 1, 7));
+}
+
+bool MediaPanel::linkViews() const
+{
+    return linkViewsCheck_ && linkViewsCheck_->isChecked();
+}
+
+void MediaPanel::setLinkViews(bool linked)
+{
+    if (!linkViewsCheck_) {
+        return;
+    }
+    const QSignalBlocker blocker(linkViewsCheck_);
+    linkViewsCheck_->setChecked(linked);
 }
 
 void MediaPanel::setSources(const QVector<QPair<int, MediaMetadata>>& sources)

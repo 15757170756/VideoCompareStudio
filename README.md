@@ -24,6 +24,8 @@ The source tree contains:
 - Qt6 desktop shell with media panel, adaptive 1–8 source grid, timeline and Inspector tabs.
 - Source count selector (1–8) expands the layout: 1 → 1×1, 2 → 1×2, 3 → 1×3, 4 → 2×2, 5–6 → 2×3, 7–8 → 2×4.
 - Drag & drop a video file onto any tile to fill or replace that specific source; empty tiles show a drop hint.
+- `Link zoom/pan` in the media panel (synced with the Inspector View tab): uncheck it to zoom and pan each video independently.
+- Embedded application icon (`resources/app_icon.ico` for the exe, `resources/app_icon.png` for the window/taskbar).
 - Up to eight FFmpeg decoder sessions coordinated by one master clock.
 - Per-source start-frame selection by decoded display-order scan.
 - Per-source PTS start offsets and timestamp-based frame selection.
@@ -41,6 +43,8 @@ The source tree contains:
 
 - The Windows/MSVC/Qt/FFmpeg build and real 8-source playback must be verified on the target PC.
 - HDR inspector values do not yet drive a validated HDR pixel-processing pipeline.
+- Dolby Vision Profile 8 decodes but is not tone-mapped; see [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md).
+- A live per-tile resolution/zoom readout is not implemented: updating QLabel text or tooltips inside a tile that hosts a native D3D child intermittently crashed Qt 6.8 in this environment. It needs a D3D/DirectWrite overlay (see `BUGS.md` LIM-012).
 - Difference is currently an 8-bit BGRA preview-space operation, not a technical source-domain metric.
 - Software CPU preview is capped at 1280×720; full-resolution software ROI inspection is still required.
 - The renderer currently uses per-tile D3D11 swap chains; a shared compositor remains future work.
@@ -162,6 +166,7 @@ Test the resulting `portable\VideoCompareStudio` folder on a clean Windows machi
 - [`docs/hdr_color_pipeline.md`](docs/hdr_color_pipeline.md) — detailed HDR requirements and acceptance matrix
 - [`docs/phase3_multi_source.md`](docs/phase3_multi_source.md)
 - [`docs/performance_4k60.md`](docs/performance_4k60.md) — 8 × 4K60 H.264 / HEVC Main10 stress results
+- [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md) — DOVI Profile 8 test and why tone mapping is not ready
 - [`docs/gpu_hardware_decode_4060ti.md`](docs/gpu_hardware_decode_4060ti.md) — D3D11VA path, expected decode policy and diagnostics
 - [`docs/phase3_validation_prompt.md`](docs/phase3_validation_prompt.md)
 - [`docs/harness_workflow.md`](docs/harness_workflow.md)

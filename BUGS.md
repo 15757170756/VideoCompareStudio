@@ -16,6 +16,8 @@
 | LIM-008 | Medium | Audio | Audio playback, synchronization and mixing are not implemented | Define whether audio is required; implement if needed |
 | LIM-009 | High | Decode | 8-way 4K60 HEVC 4:2:2 software real-time playback is not guaranteed | Profile and provide preview proxy workflow |
 | LIM-010 | Medium | Proxy | Proxy generation exists as a script, not a complete automatic source manager | Add explicit proxy mapping and preview-only guardrails |
+| LIM-011 | Release blocker | HDR / Dolby Vision | A DOVI Profile 8 (HLG base) file decodes but receives no RPU processing or HLG/PQ tone mapping; colours are not reference-correct | Integrate libplacebo and validate against `docs/dolby_vision_playback.md` |
+| LIM-012 | High | UI / tile overlay | A live per-tile resolution/zoom readout cannot use a QLabel or tooltip: changing text or tooltips inside a tile that hosts a native D3D child intermittently crashed Qt 6.8 (`0xC0000005`, QtCore/Gui/Widgets). Even a static extra label reproduced it. | Render the readout inside the D3D11 renderer (DirectWrite/D2D) or fix the Qt/D3D child interaction first |
 
 ## B. Not yet verified on target Windows environment
 

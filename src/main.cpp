@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QFileInfo>
+#include <QIcon>
 #include <QPair>
 #include <QStringList>
 #include <QVector>
@@ -13,6 +14,7 @@
 int main(int argc, char* argv[])
 {
     QApplication app(argc, argv);
+    app.setWindowIcon(QIcon(QStringLiteral(":/resources/app_icon.png")));
     QCoreApplication::setApplicationName("VideoCompare Studio");
     QCoreApplication::setOrganizationName("VideoCompareStudio");
 

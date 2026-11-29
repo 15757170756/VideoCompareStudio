@@ -25,6 +25,7 @@ public:
     // color-table row blank.
     void setSlotMedia(const std::array<MediaMetadata, 8>& media,
                       const std::array<bool, 8>& loaded);
+    void setLinkViews(bool linked);
     QVector<qint64> startFrameValues() const;
 
 signals:
