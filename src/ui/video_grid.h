@@ -28,7 +28,8 @@ public:
     void setPlaybackStatus(int slotIndex, const QString& status);
     void setComparisonImage(int slotIndex, const QImage& image);
     void setComparisonPair(int slotIndex, const QImage& reference,
-                           const QImage& candidate, double wipePosition);
+                           const QImage& candidate, int mode, double wipePosition,
+                           double overlayOpacity, bool blinkShowCandidate);
     void clearComparisonImages();
     void setABComparePair(int referenceSlot, int candidateSlot);
     void setABSwapActive(bool active);
@@ -61,6 +62,9 @@ private:
     QImage gpuComparisonReference_;
     QImage gpuComparisonCandidate_;
     double gpuComparisonWipe_ = 0.5;
+    int gpuComparisonMode_ = 2;
+    double gpuComparisonOpacity_ = 0.5;
+    bool gpuComparisonBlink_ = false;
     ViewTransform lastLinkedTransform_;
     std::array<DecodedFramePtr, 8> sourceFrames_{};
     std::array<QImage, 8> comparisonImages_{};

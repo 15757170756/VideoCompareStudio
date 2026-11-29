@@ -24,7 +24,7 @@ int main(int argc, char** argv)
 
     vcs::D3D11VideoWidget widget(&context);
     widget.resize(320, 180);
-    widget.setComparisonPair(reference, candidate, 0.5);
+    widget.setComparisonPair(reference, candidate, 2, 0.5, 0.5, false);
     widget.show();
 
     QElapsedTimer timer;
@@ -35,7 +35,7 @@ int main(int argc, char** argv)
     }
 
     const QString status = widget.renderStatus();
-    if (!status.contains(QStringLiteral("GPU (wipe)"))) {
+    if (!status.contains(QStringLiteral("GPU (mode 2)"))) {
         std::printf("FAIL: GPU wipe not used, status='%s'\n", status.toUtf8().constData());
         return 1;
     }

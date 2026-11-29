@@ -33,7 +33,9 @@ public:
     void setComparisonImage(const QImage& image);
     // GPU wipe: both images are uploaded to textures and combined in one
     // D3D11 pass instead of CompareEngine::compose().
-    void setComparisonPair(const QImage& reference, const QImage& candidate, double wipePosition);
+    void setComparisonPair(const QImage& reference, const QImage& candidate,
+                           int mode, double wipePosition, double overlayOpacity,
+                           bool blinkShowCandidate);
     void clearComparisonPair();
     void setViewTransform(const ViewTransform& transform, bool notify = false);
     ViewTransform viewTransform() const;
@@ -118,6 +120,9 @@ private:
     QImage comparisonReference_;
     QImage comparisonCandidate_;
     double comparisonWipePosition_ = 0.5;
+    int comparisonMode_ = 2;
+    double comparisonOverlayOpacity_ = 0.5;
+    bool comparisonBlinkCandidate_ = false;
     bool comparisonPairActive_ = false;
     D3D11Compositor compositor_;
     bool compositorTried_ = false;

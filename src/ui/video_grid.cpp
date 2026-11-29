@@ -127,7 +127,8 @@ void VideoGrid::setComparisonImage(int slotIndex, const QImage& image)
 }
 
 void VideoGrid::setComparisonPair(
-    int slotIndex, const QImage& reference, const QImage& candidate, double wipePosition)
+    int slotIndex, const QImage& reference, const QImage& candidate,
+    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate)
 {
     if (slotIndex < 0 || slotIndex >= tiles_.size()) {
         return;
@@ -137,8 +138,12 @@ void VideoGrid::setComparisonPair(
     gpuComparisonReference_ = reference;
     gpuComparisonCandidate_ = candidate;
     gpuComparisonWipe_ = wipePosition;
+    gpuComparisonMode_ = mode;
+    gpuComparisonOpacity_ = overlayOpacity;
+    gpuComparisonBlink_ = blinkShowCandidate;
     comparisonImages_[static_cast<std::size_t>(slotIndex)] = {};
-    tiles_[slotIndex]->setComparisonPair(reference, candidate, wipePosition);
+    tiles_[slotIndex]->setComparisonPair(
+        reference, candidate, mode, wipePosition, overlayOpacity, blinkShowCandidate);
 }
 
 void VideoGrid::clearComparisonImages()
@@ -234,7 +239,8 @@ void VideoGrid::refreshTileDisplay(int slotIndex)
     tiles_[slotIndex]->setFrame(sourceFrames_[static_cast<std::size_t>(slotIndex)]);
     if (gpuComparisonActive_ && slotIndex == gpuComparisonSlot_) {
         tiles_[slotIndex]->setComparisonPair(
-            gpuComparisonReference_, gpuComparisonCandidate_, gpuComparisonWipe_);
+            gpuComparisonReference_, gpuComparisonCandidate_, gpuComparisonMode_,
+            gpuComparisonWipe_, gpuComparisonOpacity_, gpuComparisonBlink_);
         return;
     }
     const QImage& comparison = comparisonImages_[static_cast<std::size_t>(slotIndex)];

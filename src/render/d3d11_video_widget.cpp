@@ -124,7 +124,8 @@ void D3D11VideoWidget::setComparisonImage(const QImage& image)
 }
 
 void D3D11VideoWidget::setComparisonPair(
-    const QImage& reference, const QImage& candidate, double wipePosition)
+    const QImage& reference, const QImage& candidate,
+    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate)
 {
     if (reference.isNull() || candidate.isNull()) {
         clearComparisonPair();
@@ -140,7 +141,10 @@ void D3D11VideoWidget::setComparisonPair(
     }
     comparisonReference_ = referenceImage;
     comparisonCandidate_ = candidateImage;
+    comparisonMode_ = qBound(0, mode, 5);
     comparisonWipePosition_ = qBound(0.0, wipePosition, 1.0);
+    comparisonOverlayOpacity_ = qBound(0.0, overlayOpacity, 1.0);
+    comparisonBlinkCandidate_ = blinkShowCandidate;
     comparisonPairActive_ = true;
     comparisonImage_ = {};
     update();
@@ -955,11 +959,15 @@ bool D3D11VideoWidget::renderComparisonPair()
         viewportY = (this->height() - viewportHeight) / 2;
     }
 
+    D3D11Compositor::Params params;
+    params.mode = static_cast<D3D11Compositor::Mode>(comparisonMode_);
+    params.wipePosition = static_cast<float>(comparisonWipePosition_);
+    params.overlayOpacity = static_cast<float>(comparisonOverlayOpacity_);
+    params.blinkShowCandidate = comparisonBlinkCandidate_;
     compositor_.compose(
         context_->immediateContext(), comparisonReferenceView_.Get(),
         comparisonCandidateView_.Get(), renderTargetView_.Get(),
-        D3D11Compositor::Mode::Wipe,
-        static_cast<float>(comparisonWipePosition_),
+        params,
         viewportX, viewportY, viewportWidth, viewportHeight);
     const HRESULT presentResult = swapChain_->Present(1, 0);
     if (FAILED(presentResult)) {
@@ -967,7 +975,8 @@ bool D3D11VideoWidget::renderComparisonPair()
                            .arg(hresultText(presentResult)));
         return false;
     }
-    renderStatus_ = QStringLiteral("Comparison composed on GPU (wipe)");
+    renderStatus_ = QStringLiteral("Comparison composed on GPU (mode %1)")
+                        .arg(comparisonMode_);
     return true;
 }
 

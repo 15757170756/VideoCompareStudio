@@ -19,8 +19,41 @@ SamplerState linearSampler : register(s0);
 
 cbuffer CompositeParams : register(b0) {
     float splitPosition;
+    float overlayOpacity;
+    float differenceGain;
+    int mode;
+    int blinkCandidate;
     float3 padding;
 };
+
+float3 SrgbToLinear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+    return lerp(lo, hi, step(0.04045, c));
+}
+
+float3 LinearToSrgb(float3 c) {
+    c = max(c, 0.0);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+    return lerp(lo, hi, step(0.0031308, c));
+}
+
+float4 PSComposite(VSOutput input) : SV_TARGET {
+    float4 a = referenceTexture.Sample(linearSampler, input.uv);
+    float4 b = candidateTexture.Sample(linearSampler, input.uv);
+    if (mode == 0 || mode == 1) {
+        return input.uv.x < splitPosition ? a : b;
+    }
+    if (mode == 2) {
+        return lerp(a, b, saturate(overlayOpacity));
+    }
+    if (mode == 3) {
+        return blinkCandidate != 0 ? b : a;
+    }
+    float3 diff = abs(SrgbToLinear(a.rgb) - SrgbToLinear(b.rgb)) * differenceGain;
+    return float4(LinearToSrgb(diff), 1.0);
+}
 
 VSOutput VSMain(uint vertexId : SV_VertexID) {
     const float2 positions[3] = {
@@ -44,8 +77,7 @@ float4 PSWipe(VSOutput input) : SV_TARGET {
         return referenceTexture.Sample(linearSampler, input.uv);
     }
     return candidateTexture.Sample(linearSampler, input.uv);
-}
-)";
+})";
 
 QString hresultText(HRESULT result)
 {
@@ -99,7 +131,7 @@ bool D3D11Compositor::createShaders(QString* error)
     errors.Reset();
     result = D3DCompile(
         kCompositorShader, sizeof(kCompositorShader) - 1, "Composite.hlsl", nullptr, nullptr,
-        "PSWipe", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        "PSComposite", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
         pixelByteCode.GetAddressOf(), errors.GetAddressOf());
     if (FAILED(result)) {
         if (error) {
@@ -135,7 +167,7 @@ bool D3D11Compositor::createShaders(QString* error)
     }
 
     D3D11_BUFFER_DESC constantDescription{};
-    constantDescription.ByteWidth = 16;
+    constantDescription.ByteWidth = 32;
     constantDescription.Usage = D3D11_USAGE_DYNAMIC;
     constantDescription.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     constantDescription.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -148,14 +180,12 @@ bool D3D11Compositor::compose(
     ID3D11ShaderResourceView* reference,
     ID3D11ShaderResourceView* candidate,
     ID3D11RenderTargetView* target,
-    Mode mode,
-    float wipePosition,
+    const Params& params,
     int viewportX,
     int viewportY,
     int viewportWidth,
     int viewportHeight)
 {
-    Q_UNUSED(mode);
     if (!context || !reference || !candidate || !target || !vertexShader_ || !wipeShader_) {
         return false;
     }
@@ -165,8 +195,18 @@ bool D3D11Compositor::compose(
     }
     struct Constants {
         float split;
+        float opacity;
+        float gain;
+        int mode;
+        int blink;
         float padding[3];
-    } constants{qBound(0.0f, wipePosition, 1.0f), {0.0f, 0.0f, 0.0f}};
+    } constants{
+        qBound(0.0f, params.wipePosition, 1.0f),
+        qBound(0.0f, params.overlayOpacity, 1.0f),
+        params.differenceGain,
+        static_cast<int>(params.mode),
+        params.blinkShowCandidate ? 1 : 0,
+        {0.0f, 0.0f, 0.0f}};
     std::memcpy(mapped.pData, &constants, sizeof(constants));
     context->Unmap(constants_.Get(), 0);
 

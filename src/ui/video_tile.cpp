@@ -200,10 +200,12 @@ void VideoTile::clearComparisonImage()
 }
 
 void VideoTile::setComparisonPair(
-    const QImage& reference, const QImage& candidate, double wipePosition)
+    const QImage& reference, const QImage& candidate,
+    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate)
 {
     if (previewWidget_) {
-        previewWidget_->setComparisonPair(reference, candidate, wipePosition);
+        previewWidget_->setComparisonPair(
+            reference, candidate, mode, wipePosition, overlayOpacity, blinkShowCandidate);
     }
 }
 

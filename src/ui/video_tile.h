@@ -25,7 +25,9 @@ public:
     void setFrame(const DecodedFramePtr& frame);
     void setPlaybackStatus(const QString& status);
     void setComparisonImage(const QImage& image);
-    void setComparisonPair(const QImage& reference, const QImage& candidate, double wipePosition);
+    void setComparisonPair(const QImage& reference, const QImage& candidate,
+                           int mode, double wipePosition, double overlayOpacity,
+                           bool blinkShowCandidate);
     void clearComparisonPair();
     void clearComparisonImage();
     void setViewTransform(const ViewTransform& transform);

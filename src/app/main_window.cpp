@@ -1172,10 +1172,12 @@ void MainWindow::updateComparisonPreview()
         return;
     }
 
-    if (compareMode_ == static_cast<int>(CompareMode::Wipe)) {
-        // Wipe is composed by the D3D11 compositor instead of CompareEngine.
+    if (compareMode_ != static_cast<int>(CompareMode::Difference)
+        && compareMode_ != static_cast<int>(CompareMode::Grid)) {
+        // Wipe / Split / Overlay / Blink are composed by the D3D11 compositor.
         videoGrid_->setComparisonPair(targetSlot_, reference->softwarePreview,
-                                      candidate->softwarePreview, wipePosition_);
+                                      candidate->softwarePreview, compareMode_,
+                                      wipePosition_, overlayOpacity_, blink);
         lastCompareReferencePts_ = reference->timelinePtsUs;
         lastCompareTargetPts_ = candidate->timelinePtsUs;
         lastCompareMode_ = compareMode_;

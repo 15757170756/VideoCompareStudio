@@ -1,4 +1,8 @@
-﻿#include "render/d3d11_compositor.h"
+#include "render/d3d11_compositor.h"
+#include "compare/compare_engine.h"
+
+#include <QColor>
+#include <QImage>
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -118,7 +122,7 @@ int main()
     };
 
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Mode::Wipe, 0.5f, 0, 0, width, height);
+                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Wipe, 0.5f, 0.5f, 4.0f, false }, 0, 0, width, height);
     unsigned char r = 0, g = 0, b = 0;
     check(pixelAt(1, 1, r, g, b) && r > 200 && g < 60 && b < 60,
           "wipe 0.5 left half is the reference (red)");
@@ -126,13 +130,46 @@ int main()
           "wipe 0.5 right half is the candidate (green)");
 
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Mode::Wipe, 0.0f, 0, 0, width, height);
+                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Wipe, 0.0f, 0.5f, 4.0f, false }, 0, 0, width, height);
     check(pixelAt(2, 2, r, g, b) && g > 200 && r < 60, "wipe 0 shows only the candidate");
 
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Mode::Wipe, 1.0f, 0, 0, width, height);
+                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Wipe, 1.0f, 0.5f, 4.0f, false }, 0, 0, width, height);
     check(pixelAt(6, 2, r, g, b) && r > 200 && g < 60, "wipe 1 shows only the reference");
 
-    std::printf("\nD3D11 compositor checks: %d/4 passed\n", 4 - failures);
+    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
+                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Overlay, 0.5f, 0.5f, 4.0f, false },
+                       0, 0, width, height);
+    check(pixelAt(3, 2, r, g, b) && r > 110 && r < 150 && g > 110 && g < 150,
+          "overlay 0.5 blends both inputs");
+
+    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
+                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Split, 0.5f, 0.5f, 4.0f, false },
+                       0, 0, width, height);
+    check(pixelAt(1, 2, r, g, b) && r > 200 && g < 60, "split left half is the reference");
+    check(pixelAt(6, 2, r, g, b) && g > 200 && r < 60, "split right half is the candidate");
+
+    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
+                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Blink, 0.5f, 0.5f, 4.0f, true },
+                       0, 0, width, height);
+    check(pixelAt(4, 2, r, g, b) && g > 200 && r < 60, "blink(candidate) shows the candidate");
+
+    // CPU/GPU consistency: the shader overlay must match CompareEngine.
+    QImage redImage(width, height, QImage::Format_ARGB32);
+    QImage greenImage(width, height, QImage::Format_ARGB32);
+    redImage.fill(QColor(255, 0, 0));
+    greenImage.fill(QColor(0, 255, 0));
+    const QImage cpuOverlay = vcs::CompareEngine::compose(
+        redImage, greenImage, vcs::CompareMode::Overlay, 0.5, 0.5);
+    const QColor cpuPixel = cpuOverlay.pixelColor(3, 2);
+    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
+                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Overlay, 0.5f, 0.5f, 4.0f, false },
+                       0, 0, width, height);
+    check(pixelAt(3, 2, r, g, b)
+              && std::abs(static_cast<int>(r) - cpuPixel.red()) <= 2
+              && std::abs(static_cast<int>(g) - cpuPixel.green()) <= 2,
+          "GPU overlay matches the CPU CompareEngine within 2 code values");
+
+    std::printf("\nD3D11 compositor checks: %d/9 passed\n", 9 - failures);
     return failures == 0 ? 0 : 1;
 }

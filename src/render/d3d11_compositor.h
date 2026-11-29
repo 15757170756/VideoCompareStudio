@@ -13,7 +13,19 @@ namespace vcs {
 class D3D11Compositor {
 public:
     enum class Mode {
-        Wipe = 0
+        Wipe = 0,
+        Split = 1,
+        Overlay = 2,
+        Blink = 3,
+        Difference = 4
+    };
+
+    struct Params {
+        Mode mode = Mode::Wipe;
+        float wipePosition = 0.5f;
+        float overlayOpacity = 0.5f;
+        float differenceGain = 4.0f;
+        bool blinkShowCandidate = false;
     };
 
     D3D11Compositor() = default;
@@ -30,8 +42,7 @@ public:
         ID3D11ShaderResourceView* reference,
         ID3D11ShaderResourceView* candidate,
         ID3D11RenderTargetView* target,
-        Mode mode,
-        float wipePosition,
+        const Params& params,
         int viewportX,
         int viewportY,
         int viewportWidth,
