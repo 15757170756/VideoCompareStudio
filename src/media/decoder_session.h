@@ -156,6 +156,12 @@ private:
     bool toneMapDisabled_ = false;
     bool toneMapDrained_ = false;
     qint64 doviMetadataFrameCount_ = 0;
+    int doviProfile_ = -1;
+    int doviLevel_ = 0;
+    int doviCompatibilityId_ = -1;
+    bool doviElPresent_ = false;
+    qint64 hdr10PlusFrameCount_ = 0;
+    qint64 vividFrameCount_ = 0;
     QString toneMapFailure_;
 };
 

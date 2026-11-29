@@ -61,6 +61,10 @@ void checkSoftware(const vcs::MediaMetadata& media)
         const auto frame = takeFrame(decoder);
         require(frame->analysisPreview.isNull() && !frame->analysisTrueDepth,
                 "tone-mapped HDR must not report true-depth analysis");
+        if (media.fileName.contains(QStringLiteral("dji_export"), Qt::CaseInsensitive)) {
+            require(decoder.statusMessage().contains(QStringLiteral("DV P8")),
+                    "Dolby Vision Profile 8 was not reported");
+        }
     } else {
         // The queue may still hold frames decoded before the analysis flag was set.
         vcs::DecodedFramePtr analysis;

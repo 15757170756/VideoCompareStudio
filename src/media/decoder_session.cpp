@@ -14,6 +14,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/dovi_meta.h>
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
@@ -82,6 +83,12 @@ bool DecoderSession::start(
     toneMapDisabled_ = false;
     toneMapDrained_ = false;
     doviMetadataFrameCount_ = 0;
+    doviProfile_ = -1;
+    doviLevel_ = 0;
+    doviCompatibilityId_ = -1;
+    doviElPresent_ = false;
+    hdr10PlusFrameCount_ = 0;
+    vividFrameCount_ = 0;
     toneMapFailure_.clear();
     decodedPending_.clear();
     clearFrames();
@@ -320,6 +327,26 @@ bool DecoderSession::openInput()
     }
 
     videoStream_ = formatContext_->streams[videoStreamIndex_];
+    doviProfile_ = -1;
+    doviLevel_ = 0;
+    doviCompatibilityId_ = -1;
+    doviElPresent_ = false;
+    if (videoStream_->codecpar) {
+        const AVCodecParameters* parameters = videoStream_->codecpar;
+        for (int i = 0; i < parameters->nb_coded_side_data; ++i) {
+            const AVPacketSideData& side = parameters->coded_side_data[i];
+            if (side.type == AV_PKT_DATA_DOVI_CONF
+                && side.size >= sizeof(AVDOVIDecoderConfigurationRecord)) {
+                const auto* record =
+                    reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(side.data);
+                doviProfile_ = record->dv_profile;
+                doviLevel_ = record->dv_level;
+                doviCompatibilityId_ = record->dv_bl_signal_compatibility_id;
+                doviElPresent_ = record->el_present_flag != 0;
+                break;
+            }
+        }
+    }
     packet_ = av_packet_alloc();
     if (!packet_) {
         setStatus(QStringLiteral("Cannot allocate FFmpeg packet"), QStringLiteral("av_packet_alloc failed"));
@@ -734,6 +761,12 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     }
     if (av_frame_get_side_data(rawFrame, AV_FRAME_DATA_DOVI_METADATA)) {
         ++doviMetadataFrameCount_;
+    }
+    if (av_frame_get_side_data(rawFrame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS)) {
+        ++hdr10PlusFrameCount_;
+    }
+    if (av_frame_get_side_data(rawFrame, AV_FRAME_DATA_DYNAMIC_HDR_VIVID)) {
+        ++vividFrameCount_;
     }
 
     if (toneMapDisabled_ || !frameNeedsToneMapping(rawFrame)) {
@@ -1157,7 +1190,20 @@ void DecoderSession::workerMain()
     if (toneMapper_ && toneMapper_->isConfigured()) {
         activeText += QStringLiteral(" · HDR→SDR BT.709 tone map (libplacebo)");
         if (doviMetadataFrameCount_ > 0) {
-            activeText += QStringLiteral(" · DV RPU applied");
+            if (doviProfile_ == 8) {
+                activeText += QStringLiteral(" · DV P8 RPU applied");
+            } else if (doviProfile_ > 0) {
+                activeText += QStringLiteral(" · DV P%1 base layer only (RPU not validated)")
+                                  .arg(doviProfile_);
+            } else {
+                activeText += QStringLiteral(" · DV RPU applied (profile unknown)");
+            }
+        }
+        if (hdr10PlusFrameCount_ > 0) {
+            activeText += QStringLiteral(" · HDR10+ metadata not applied");
+        }
+        if (vividFrameCount_ > 0) {
+            activeText += QStringLiteral(" · CUVA/HDR Vivid metadata not applied");
         }
     } else if (metadata_.isHdr) {
         activeText += QStringLiteral(" · HDR tone map unavailable");

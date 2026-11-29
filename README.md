@@ -45,7 +45,7 @@ The source tree contains:
 ## Important limitations
 
 - The Windows/MSVC/Qt/FFmpeg build and real 8-source playback must be verified on the target PC.
-- HDR preview is an SDR BT.709 tone map. Dolby Vision Profile 8 RPU data is applied through libplacebo when the decoder provides it; HDR10+/CUVA metadata and HDR/scRGB output are not implemented; the inspector output/target controls remain preferences.
+- HDR preview is an SDR BT.709 tone map. The DOVI configuration record is parsed: Profile 8 applies the RPU through libplacebo, other profiles are reported as base-layer-only. HDR10+ and HDR Vivid/CUVA side data are detected and explicitly reported as not applied; HDR/scRGB output does not exist; the inspector output/target controls remain preferences.
 - The HDR tone map runs on decoded system-memory frames, so HDR sources use software decode. On the verified RTX 4060 Ti, a 4K60 HLG source tone-maps slower than real time (`ffmpeg` reference: ~45 fps for the complete decode + BT.2390 + BGRA output chain, 2026-11-29), so single-source HDR playback falls behind the master clock. This is a preview only; it is not a proxy for reference-grade HDR review.
 - DV Profile 8 decodes and its HLG base layer is tone-mapped; see [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md).
 - Each tile shows a top-centre readout (source resolution → displayed video area, area/source %, zoom ×, visible region) rendered inside the D3D11 swap chain with GDI text.
