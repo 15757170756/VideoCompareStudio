@@ -44,8 +44,20 @@ assistive access break.
 
 ## Path to defaulting
 
-1. Expose per-tile accessible regions (custom `QAccessibleInterface` children
-   with names, geometry and readout text).
+1. Expose per-tile accessible regions (custom `QAccessibleInterface` or real
+   per-tile child windows with names, geometry and readout text).
 2. Surface per-tile decoder/status labels inside the unified HUD.
 3. Add HDR10/scRGB swap-chain support to the unified surface.
 4. Re-run the full validation suite with the unified path enabled.
+
+### Attempt: transparent QFrame proxies
+
+A first attempt created eight transparent, mouse-transparent `QFrame` children
+positioned over each tile cell and set their accessible names. They did **not**
+appear in the UI Automation tree (queries for `ClassName == "QFrame"` returned
+nothing, even with the visibility condition removed). The likely reasons are
+that non-native child widgets do not surface through the native D3D host window,
+and/or Qt skips transparent mouse-transparent widgets in accessibility. The
+experiment was reverted; the next attempt should either use real native child
+windows (which risks the compositing/layering problems seen in earlier overlay
+work) or a custom `QAccessibleInterface` registered for `UnifiedGridView`.
