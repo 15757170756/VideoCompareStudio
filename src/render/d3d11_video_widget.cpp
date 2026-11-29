@@ -192,6 +192,15 @@ ViewTransform D3D11VideoWidget::viewTransform() const
     return viewTransform_;
 }
 
+void D3D11VideoWidget::setLabelPrefix(const QString& prefix)
+{
+    if (labelPrefix_ == prefix) {
+        return;
+    }
+    labelPrefix_ = prefix;
+    update();
+}
+
 void D3D11VideoWidget::setFillMode(bool fill)
 {
     if (fillMode_ == fill) {
@@ -697,7 +706,11 @@ void D3D11VideoWidget::drawOverlay()
     }
     const double percent = 100.0 * contentWidth / sourceWidth;
     const double zoom = viewTransform_.scale;
-    QString text = QStringLiteral("%1×%2 → %3×%4 · display %5% · zoom %6×")
+    QString text;
+    if (!labelPrefix_.isEmpty()) {
+        text += labelPrefix_ + QStringLiteral(" · ");
+    }
+    text += QStringLiteral("%1×%2 → %3×%4 · display %5% · zoom %6×")
         .arg(sourceWidth)
         .arg(sourceHeight)
         .arg(contentWidth)
@@ -740,8 +753,9 @@ void D3D11VideoWidget::drawOverlay()
                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                              ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     HGDIOBJ oldFont = SelectObject(memory, font);
-    RECT rectangle{0, 0, stripWidth, stripHeight};
-    DrawTextW(memory, wideText.c_str(), -1, &rectangle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT rectangle{8, 0, stripWidth - 8, stripHeight};
+    DrawTextW(memory, wideText.c_str(), -1, &rectangle,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     SelectObject(memory, oldFont);
     DeleteObject(font);
 

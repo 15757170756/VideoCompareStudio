@@ -46,6 +46,7 @@ public:
     ViewTransform viewTransform() const;
     qint64 frameCount() const { return frameCount_; }
     void setFillMode(bool fill);
+    void setLabelPrefix(const QString& prefix);
     bool fillMode() const;
     // Requests HDR presentation. Hdr10 uses R10G10B10A2 + G2084/P2020; ScRgb
     // uses R16G16B16A16_FLOAT + G10/P709 with a PQ->linear shader. Falls back
@@ -87,6 +88,7 @@ private:
     D3D11Context* context_ = nullptr;
     DecodedFramePtr currentFrame_;
     QString renderStatus_;
+    QString labelPrefix_;
 
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> renderTargetView_;

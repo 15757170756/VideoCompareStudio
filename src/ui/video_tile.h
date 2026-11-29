@@ -48,6 +48,7 @@ protected:
     void dropEvent(QDropEvent* event) override;
 
 private:
+    void updateHudPrefix();
     int slotIndex_ = 0;
     QLabel* titleLabel_ = nullptr;
     D3D11VideoWidget* previewWidget_ = nullptr;

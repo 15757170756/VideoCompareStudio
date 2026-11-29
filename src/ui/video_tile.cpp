@@ -18,20 +18,28 @@ namespace vcs {
 VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
     : QFrame(parent), slotIndex_(slotIndex)
 {
-    setFrameShape(QFrame::StyledPanel);
+    setFrameShape(QFrame::NoFrame);
     setAcceptDrops(true);
     setStyleSheet(
         "QFrame { background: #171b22; border: 1px solid #343b46; border-radius: 5px; }"
         "QLabel { color: #d8dee9; border: none; }");
 
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(8, 6, 8, 6);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
     layout->setSpacing(4);
 
     const QChar slot = QChar(static_cast<ushort>('A' + slotIndex_));
     titleLabel_ = new QLabel(QStringLiteral("%1  Empty slot").arg(slot), this);
     titleLabel_->setStyleSheet("font-weight: 600; color: #8fb8ff;");
-    layout->addWidget(titleLabel_);
+    // Keep a visible 1x1 title label for accessibility/UI Automation only: the
+    // real title is drawn inside the video HUD, and the label must not take
+    // layout space or cover the picture.
+    titleLabel_->setParent(this);
+    titleLabel_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    titleLabel_->setStyleSheet("background: transparent; color: transparent;");
+    titleLabel_->setGeometry(0, 0, 1, 1);
+    titleLabel_->show();
 
     previewWidget_ = new D3D11VideoWidget(context, this);
     previewWidget_->setViewTransformCallback([this](const ViewTransform& transform) {
@@ -44,12 +52,20 @@ VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
 
     infoLabel_ = new QLabel("Drop a video file here", this);
     infoLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
-    layout->addWidget(infoLabel_);
+    infoLabel_->setParent(this);
+    infoLabel_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    infoLabel_->setStyleSheet("background: transparent; color: transparent;");
+    infoLabel_->setGeometry(0, 0, 1, 1);
+    infoLabel_->show();
 
     decoderStatusLabel_ = new QLabel("Decoder: idle", this);
     decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
     decoderStatusLabel_->setToolTip("Drop a video file on this tile, or use Add videos.");
-    layout->addWidget(decoderStatusLabel_);
+    decoderStatusLabel_->setParent(this);
+    decoderStatusLabel_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    decoderStatusLabel_->setStyleSheet("background: transparent; color: transparent;");
+    decoderStatusLabel_->setGeometry(1, 0, 1, 1);
+    decoderStatusLabel_->show();
 }
 
 void VideoTile::setFileDropCallback(std::function<void(int, const QString&)> callback)
@@ -95,6 +111,31 @@ void VideoTile::dropEvent(QDropEvent* event)
     event->ignore();
 }
 
+void VideoTile::updateHudPrefix()
+{
+    if (!previewWidget_) {
+        return;
+    }
+    // Keep the in-picture HUD short: slot letter + decode state. The full file
+    // name and details stay in the Media panel/tooltips.
+    QString title = titleLabel_ ? titleLabel_->text().trimmed() : QString();
+    if (!title.isEmpty()) {
+        title = title.left(1);
+    }
+    QString status = decoderStatusLabel_ ? decoderStatusLabel_->text().trimmed() : QString();
+    if (status == QStringLiteral("Decoder: idle") || status == QStringLiteral("Decoder: waiting")) {
+        status.clear();
+    }
+    if (status.size() > 34) {
+        status = status.left(31) + QChar(0x2026);
+    }
+    QString prefix = title;
+    if (!status.isEmpty()) {
+        prefix += QStringLiteral(" · ") + status;
+    }
+    previewWidget_->setLabelPrefix(prefix);
+}
+
 void VideoTile::clear()
 {
     const QChar slot = QChar(static_cast<ushort>('A' + slotIndex_));
@@ -108,6 +149,8 @@ void VideoTile::clear()
     decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
     decoderStatusLabel_->setToolTip(QString());
     lastPlaybackStatus_.clear();
+    setAccessibleName(titleLabel_->text());
+    updateHudPrefix();
 }
 
 void VideoTile::setMedia(const MediaMetadata& metadata)
@@ -135,6 +178,8 @@ void VideoTile::setMedia(const MediaMetadata& metadata)
     decoderStatusLabel_->setToolTip("Waiting for decoder initialization and first-frame validation.");
     lastPlaybackStatus_.clear();
     previewWidget_->setFrame({});
+    setAccessibleName(titleLabel_->text());
+    updateHudPrefix();
 }
 
 void VideoTile::setFrame(const DecodedFramePtr& frame)
@@ -185,6 +230,7 @@ void VideoTile::setPlaybackStatus(const QString& status)
         decoderStatusLabel_->setText(
             decoderStatusLabel_->text() + QStringLiteral(" · HDR unmapped"));
     }
+    updateHudPrefix();
 }
 
 void VideoTile::setComparisonImage(const QImage& image)
