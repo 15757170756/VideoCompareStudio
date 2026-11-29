@@ -292,6 +292,9 @@ void InspectorPanel::setSlotMedia(
         case AVCOL_TRC_IEC61966_2_1: trc = QStringLiteral("sRGB"); break;
         default: break;
         }
+        if (item.isHdr) {
+            signal = QStringLiteral("HDR · %1").arg(trc);
+        }
         QString primaries = QStringLiteral("Primaries #%1").arg(item.colorPrimaries);
         switch (static_cast<AVColorPrimaries>(item.colorPrimaries)) {
         case AVCOL_PRI_BT709: primaries = QStringLiteral("BT.709"); break;

@@ -11,6 +11,8 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QGridLayout>
+#include <QSlider>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -162,6 +164,10 @@ void MainWindow::buildUi()
     videoGrid_ = new VideoGrid(d3d11Context_, centerSplitter);
     readoutLabel_ = new QLabel(this);
     readoutLabel_->setStyleSheet("color: #9aa5b5; padding-right: 8px;");
+    readoutLabel_->setText(QStringLiteral("Zoom a tile to see source → box % · zoom"));
+    readoutLabel_->setToolTip(QStringLiteral(
+        "Live readout of the tile being zoomed/panned: source resolution, displayed "
+        "video area, area width as % of source width, and active zoom."));
     statusBar()->addPermanentWidget(readoutLabel_);
     connect(videoGrid_, &VideoGrid::viewTransformReadout, this, [this](const QString& text) {
         if (readoutLabel_) {
@@ -197,9 +203,48 @@ void MainWindow::buildUi()
     timeline_ = new TimelineWidget(central);
     timeline_->setMinimumHeight(78);
 
+    // P2.7: one draggable offset bar per active source. Dragging re-seeks that
+    // source to master time + offset without disturbing the other tiles.
+    sourceOffsetBar_ = new QWidget(central);
+    auto* offsetGrid = new QGridLayout(sourceOffsetBar_);
+    offsetGrid->setContentsMargins(8, 0, 8, 4);
+    offsetGrid->setHorizontalSpacing(10);
+    offsetGrid->setVerticalSpacing(2);
+    for (int slot = 0; slot < MaxSources; ++slot) {
+        auto* cell = new QWidget(sourceOffsetBar_);
+        auto* row = new QHBoxLayout(cell);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(4);
+        auto* letter = new QLabel(QString(QChar(static_cast<ushort>('A' + slot))), cell);
+        letter->setStyleSheet("color: #8fb8ff; font-weight: 600;");
+        auto* slider = new QSlider(Qt::Horizontal, cell);
+        slider->setRange(-2000, 2000);
+        slider->setValue(0);
+        slider->setFixedHeight(16);
+        slider->setToolTip(QStringLiteral("Drag to shift source %1 by up to ±2 s")
+                               .arg(QChar(static_cast<ushort>('A' + slot))));
+        auto* value = new QLabel(QStringLiteral("0 ms"), cell);
+        value->setStyleSheet("color: #9aa5b5; font-size: 10px;");
+        value->setMinimumWidth(52);
+        row->addWidget(letter);
+        row->addWidget(slider, 1);
+        row->addWidget(value);
+        offsetGrid->addWidget(cell, slot / 4, slot % 4);
+        cell->setVisible(false);
+        sourceOffsetCells_[slot] = cell;
+        sourceOffsetSliders_[slot] = slider;
+        sourceOffsetValues_[slot] = value;
+        connect(slider, &QSlider::valueChanged, this, [this, slot, value](int milliseconds) {
+            value->setText(QStringLiteral("%1 ms").arg(milliseconds));
+            setSourceOffset(slot, milliseconds);
+        });
+    }
+    sourceOffsetBar_->setVisible(false);
+
     root->addWidget(topBar_);
     root->addWidget(mainSplitter, 1);
     root->addWidget(timeline_);
+    root->addWidget(sourceOffsetBar_);
     setCentralWidget(central);
 
     connect(mediaPanel_, &MediaPanel::filesSelected,
@@ -236,7 +281,7 @@ void MainWindow::buildUi()
         const qint64 masterPtsUs = static_cast<qint64>(seconds * 1000000.0);
         for (int i = 0; i < activeSlotCount_; ++i) {
             if (!slotLoaded_[i] || !decoderStarted_[i]) continue;
-            decoders_[i].seek(sourceStartPtsUs_[i] + masterPtsUs);
+            decoders_[i].seek(sourceStartPtsUs_[i] + masterPtsUs + sourceOffsetUs_[i]);
             forceNextFrame_[i] = true;
             sourceStartPending_[i] = false;
         }
@@ -317,6 +362,39 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
     }
 
     return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::updateSourceOffsetBar()
+{
+    if (!sourceOffsetBar_) {
+        return;
+    }
+    bool any = false;
+    for (int slot = 0; slot < MaxSources; ++slot) {
+        const bool visible = slot < activeSlotCount_ && slotLoaded_[slot];
+        if (sourceOffsetCells_[slot] && sourceOffsetCells_[slot]->isVisible() != visible) {
+            sourceOffsetCells_[slot]->setVisible(visible);
+        }
+        any = any || visible;
+    }
+    const bool wanted = any && !fullscreenMode_;
+    if (sourceOffsetBar_->isVisible() != wanted) {
+        sourceOffsetBar_->setVisible(wanted);
+    }
+}
+
+void MainWindow::setSourceOffset(int slot, int milliseconds)
+{
+    if (slot < 0 || slot >= MaxSources) {
+        return;
+    }
+    sourceOffsetUs_[slot] = static_cast<qint64>(milliseconds) * 1000;
+    if (!slotLoaded_[slot] || !decoderStarted_[slot]) {
+        return;
+    }
+    const qint64 masterPtsUs = static_cast<qint64>(masterClock_.currentTime() * 1000000.0);
+    decoders_[slot].seek(sourceStartPtsUs_[slot] + masterPtsUs + sourceOffsetUs_[slot]);
+    forceNextFrame_[slot] = true;
 }
 
 void MainWindow::updatePanelVisibility()
@@ -778,7 +856,7 @@ void MainWindow::onCompareSettingsChanged(
         for (int slot : compareSlots) {
             if (slot < activeSlotCount_ && slotHasMedia(slot) && decoderStarted_[slot]
                 && !sourceStartPending_[slot]) {
-                decoders_[slot].seek(sourceStartPtsUs_[slot] + masterPtsUs);
+                decoders_[slot].seek(sourceStartPtsUs_[slot] + masterPtsUs + sourceOffsetUs_[slot]);
                 forceNextFrame_[slot] = true;
             }
         }
@@ -868,6 +946,7 @@ void MainWindow::updateComparisonPreview()
 
 void MainWindow::updateTimeline()
 {
+    updateSourceOffsetBar();
     const double masterSeconds = masterClock_.currentTime();
     const qint64 masterPtsUs = static_cast<qint64>(masterSeconds * 1000000.0);
 
@@ -892,7 +971,7 @@ void MainWindow::updateTimeline()
                 if (wasStartPending && comparePreviewNeeded && frame->softwarePreview.isNull()) {
                     // The selected start frame may have entered the queue just
                     // before preview readback was enabled. Re-decode it once.
-                    decoders_[i].seek(sourceStartPtsUs_[i]);
+                    decoders_[i].seek(sourceStartPtsUs_[i] + sourceOffsetUs_[i]);
                     forceNextFrame_[i] = true;
                 }
                 if (stepAnchorPending_ && i == referenceSlot_) {
@@ -909,7 +988,7 @@ void MainWindow::updateTimeline()
                     "Requested start/seek frame is beyond the available video range."));
             }
         } else if (masterClock_.isPlaying()) {
-            const qint64 targetSourcePtsUs = sourceStartPtsUs_[i] + masterPtsUs;
+            const qint64 targetSourcePtsUs = sourceStartPtsUs_[i] + masterPtsUs + sourceOffsetUs_[i];
             DecodedFramePtr frame;
             if (decoders_[i].tryTakeFrameForTime(targetSourcePtsUs, frame)) {
                 currentFrames_[i] = frame;

@@ -18,6 +18,7 @@ class QTimer;
 class QScrollArea;
 class QToolButton;
 class QLabel;
+class QSlider;
 
 namespace vcs {
 
@@ -76,6 +77,8 @@ private:
     int loadedSourceCount() const;
     void updatePanelVisibility();
     void toggleFullscreen();
+    void updateSourceOffsetBar();
+    void setSourceOffset(int slot, int milliseconds);
 
     static constexpr int MaxSources = 8;
 
@@ -91,6 +94,11 @@ private:
     QToolButton* timelineToggle_ = nullptr;
     QToolButton* fullscreenToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
+    QWidget* sourceOffsetBar_ = nullptr;
+    std::array<QSlider*, MaxSources> sourceOffsetSliders_{};
+    std::array<QLabel*, MaxSources> sourceOffsetValues_{};
+    std::array<QWidget*, MaxSources> sourceOffsetCells_{};
+    std::array<qint64, MaxSources> sourceOffsetUs_{};
     bool mediaPanelEnabled_ = true;
     bool inspectorEnabled_ = true;
     bool timelineEnabled_ = true;
