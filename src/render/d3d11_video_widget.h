@@ -32,6 +32,8 @@ public:
     void setComparisonImage(const QImage& image);
     void setViewTransform(const ViewTransform& transform, bool notify = false);
     ViewTransform viewTransform() const;
+    void setFillMode(bool fill);
+    bool fillMode() const;
     void setViewTransformCallback(std::function<void(const ViewTransform&)> callback);
     QString renderStatus() const;
 
@@ -89,6 +91,7 @@ private:
     bool swapChainFailed_ = false;
     QImage comparisonImage_;
     ViewTransform viewTransform_;
+    bool fillMode_ = false;
     std::function<void(const ViewTransform&)> viewTransformCallback_;
     bool dragging_ = false;
     QPoint lastMousePosition_;

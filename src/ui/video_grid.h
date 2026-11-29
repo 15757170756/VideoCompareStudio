@@ -35,6 +35,7 @@ public:
     bool linkedViews() const;
     void resetAllViews();
     void setViewTransform(int slotIndex, const ViewTransform& transform);
+    void setFillMode(bool fill);
     ViewTransform viewTransform(int slotIndex) const;
     void clear();
 
@@ -50,6 +51,7 @@ private:
     QVector<VideoTile*> tiles_;
     int activeTileCount_ = 2;
     bool linkedViews_ = true;
+    bool fillMode_ = false;
     ViewTransform lastLinkedTransform_;
     std::array<DecodedFramePtr, 8> sourceFrames_{};
     std::array<QImage, 8> comparisonImages_{};

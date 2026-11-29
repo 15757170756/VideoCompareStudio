@@ -28,6 +28,7 @@ public:
     void clearComparisonImage();
     void setViewTransform(const ViewTransform& transform);
     ViewTransform viewTransform() const;
+    void setFillMode(bool fill);
     QString scaleReadout() const;
     void setViewTransformCallback(std::function<void(int, const ViewTransform&)> callback);
     // Called with the slot index and a local file path when a video is dropped

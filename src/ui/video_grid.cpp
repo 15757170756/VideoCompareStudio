@@ -269,6 +269,16 @@ ViewTransform VideoGrid::viewTransform(int slotIndex) const
     return tiles_[slotIndex]->viewTransform();
 }
 
+void VideoGrid::setFillMode(bool fill)
+{
+    fillMode_ = fill;
+    for (VideoTile* tile : tiles_) {
+        if (tile) {
+            tile->setFillMode(fill);
+        }
+    }
+}
+
 void VideoGrid::onTileViewTransformChanged(int slotIndex, const ViewTransform& transform)
 {
     const QString readout = slotIndex >= 0 && slotIndex < tiles_.size()

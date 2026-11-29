@@ -93,6 +93,7 @@ private:
     QToolButton* inspectorToggle_ = nullptr;
     QToolButton* timelineToggle_ = nullptr;
     QToolButton* fullscreenToggle_ = nullptr;
+    QToolButton* fillToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
     QWidget* sourceOffsetBar_ = nullptr;
     std::array<QSlider*, MaxSources> sourceOffsetSliders_{};

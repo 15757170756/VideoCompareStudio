@@ -134,6 +134,16 @@ void MainWindow::buildUi()
     mediaToggle_ = makeToggle("Media", true);
     inspectorToggle_ = makeToggle("Inspector", true);
     timelineToggle_ = makeToggle("Timeline", true);
+    fillToggle_ = new QToolButton(topBar_);
+    fillToggle_->setText("Fill");
+    fillToggle_->setCheckable(true);
+    fillToggle_->setToolTip("Fill each tile by cropping instead of letterboxing");
+    topLayout->addWidget(fillToggle_);
+    connect(fillToggle_, &QToolButton::toggled, this, [this](bool on) {
+        if (videoGrid_) {
+            videoGrid_->setFillMode(on);
+        }
+    });
     topLayout->addStretch(1);
     fullscreenToggle_ = new QToolButton(topBar_);
     fullscreenToggle_->setText("Fullscreen (F11)");

@@ -195,6 +195,13 @@ void VideoTile::setViewTransform(const ViewTransform& transform)
     previewWidget_->setViewTransform(transform, false);
 }
 
+void VideoTile::setFillMode(bool fill)
+{
+    if (previewWidget_) {
+        previewWidget_->setFillMode(fill);
+    }
+}
+
 QString VideoTile::scaleReadout() const
 {
     if (sourceWidth_ <= 0 || sourceHeight_ <= 0 || !previewWidget_) {

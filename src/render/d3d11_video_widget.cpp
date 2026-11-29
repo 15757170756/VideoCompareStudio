@@ -106,6 +106,20 @@ ViewTransform D3D11VideoWidget::viewTransform() const
     return viewTransform_;
 }
 
+void D3D11VideoWidget::setFillMode(bool fill)
+{
+    if (fillMode_ == fill) {
+        return;
+    }
+    fillMode_ = fill;
+    update();
+}
+
+bool D3D11VideoWidget::fillMode() const
+{
+    return fillMode_;
+}
+
 void D3D11VideoWidget::setViewTransformCallback(
     std::function<void(const ViewTransform&)> callback)
 {
@@ -634,6 +648,22 @@ bool D3D11VideoWidget::renderSoftwareImage(const QImage& sourceImage, bool apply
         image = image.copy(QRect(left, top, cropWidth, cropHeight));
     }
 
+    // Fill mode crops the frame to the widget aspect instead of letterboxing it.
+    if (fillMode_ && !image.isNull()) {
+        const double targetAspect = static_cast<double>(qMax(1, width())) / qMax(1, height());
+        const double imageAspect = static_cast<double>(image.width()) / qMax(1, image.height());
+        int croppedWidth = image.width();
+        int croppedHeight = image.height();
+        if (imageAspect > targetAspect) {
+            croppedWidth = qMax(1, qRound(image.height() * targetAspect));
+        } else {
+            croppedHeight = qMax(1, qRound(image.width() / targetAspect));
+        }
+        image = image.copy((image.width() - croppedWidth) / 2,
+                           (image.height() - croppedHeight) / 2,
+                           croppedWidth, croppedHeight);
+    }
+
     if (!softwareTexture_ || softwareTextureWidth_ != image.width()
         || softwareTextureHeight_ != image.height()) {
         softwareTextureView_.Reset();
@@ -839,10 +869,31 @@ bool D3D11VideoWidget::renderHardwareFrame(const AVFrame* frame)
         static_cast<LONG>(qRound(centerY * frame->height - cropHeight * 0.5)),
         qMax<LONG>(0L, static_cast<LONG>(frame->height) - cropHeight));
     RECT sourceRect{cropLeft, cropTop, cropLeft + cropWidth, cropTop + cropHeight};
+    if (fillMode_) {
+        // Crop the source to the widget aspect so the destination can fill the
+        // whole tile without black letterbox bars.
+        const double targetAspect = static_cast<double>(qMax(1, width())) / qMax(1, height());
+        LONG sourceWidthRect = sourceRect.right - sourceRect.left;
+        LONG sourceHeightRect = sourceRect.bottom - sourceRect.top;
+        if (sourceWidthRect > 0 && sourceHeightRect > 0) {
+            const double sourceAspectRect = static_cast<double>(sourceWidthRect) / sourceHeightRect;
+            if (sourceAspectRect > targetAspect) {
+                const LONG croppedWidth = static_cast<LONG>(qRound(sourceHeightRect * targetAspect));
+                sourceRect.left += (sourceWidthRect - croppedWidth) / 2;
+                sourceRect.right = sourceRect.left + croppedWidth;
+            } else {
+                const LONG croppedHeight = static_cast<LONG>(qRound(sourceWidthRect / targetAspect));
+                sourceRect.top += (sourceHeightRect - croppedHeight) / 2;
+                sourceRect.bottom = sourceRect.top + croppedHeight;
+            }
+        }
+    }
     const double sourceAspect = static_cast<double>(frame->width) / qMax(1, frame->height);
     const double widgetAspect = static_cast<double>(qMax(1, width())) / qMax(1, height());
     RECT destinationRect{};
-    if (widgetAspect > sourceAspect) {
+    if (fillMode_) {
+        destinationRect = {0, 0, width(), height()};
+    } else if (widgetAspect > sourceAspect) {
         const LONG destinationWidth = static_cast<LONG>(height() * sourceAspect);
         destinationRect = {(width() - destinationWidth) / 2, 0,
                            (width() + destinationWidth) / 2, height()};
