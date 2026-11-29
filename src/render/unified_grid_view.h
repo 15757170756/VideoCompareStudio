@@ -1,6 +1,7 @@
 #pragma once
 
 #include "render/d3d11_compositor.h"
+#include "render/view_transform.h"
 
 #include <QImage>
 #include <QWidget>
@@ -32,9 +33,20 @@ public:
     bool readBackBuffer(QImage& image);
     QString status() const { return status_; }
 
+    ViewTransform viewTransform(int slot) const;
+    void resetView(int slot);
+
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+
+private:
+    int tileAt(const QPoint& position) const;
+    void clampPan(ViewTransform& view) const;
 
 private:
     bool ensureSwapChain();
@@ -53,6 +65,9 @@ private:
     std::array<int, 8> textureWidths_{};
     std::array<int, 8> textureHeights_{};
     int tileCount_ = 2;
+    std::array<ViewTransform, 8> viewTransforms_;
+    bool dragging_ = false;
+    QPoint lastDragPosition_;
     QString status_;
 };
 

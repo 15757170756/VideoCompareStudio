@@ -3,11 +3,14 @@
 #include "render/d3d11_context.h"
 
 #include <QColor>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QString>
+#include <QWheelEvent>
 
+#include <cmath>
 #include <cstring>
 
 namespace vcs {
@@ -73,6 +76,114 @@ void UnifiedGridView::releaseSwapChain()
 {
     renderTargetView_.Reset();
     swapChain_.Reset();
+}
+
+ViewTransform UnifiedGridView::viewTransform(int slot) const
+{
+    if (slot < 0 || slot >= static_cast<int>(views_.size())) {
+        return {};
+    }
+    return viewTransforms_[slot];
+}
+
+void UnifiedGridView::resetView(int slot)
+{
+    if (slot < 0 || slot >= static_cast<int>(views_.size())) {
+        return;
+    }
+    viewTransforms_[slot] = {};
+    update();
+}
+
+int UnifiedGridView::tileAt(const QPoint& position) const
+{
+    int columns = 1;
+    int rows = 1;
+    layoutForCount(tileCount_, columns, rows);
+    const int cellWidth = qMax(1, width() / columns);
+    const int cellHeight = qMax(1, height() / rows);
+    const int column = position.x() / cellWidth;
+    const int row = position.y() / cellHeight;
+    if (column < 0 || column >= columns || row < 0 || row >= rows) {
+        return -1;
+    }
+    const int index = row * columns + column;
+    return index < tileCount_ ? index : -1;
+}
+
+void UnifiedGridView::clampPan(ViewTransform& view) const
+{
+    const double limit = qMax(0.0, 0.5 - 0.5 / qMax(1.0, view.scale));
+    view.panX = qBound(-limit, view.panX, limit);
+    view.panY = qBound(-limit, view.panY, limit);
+}
+
+void UnifiedGridView::wheelEvent(QWheelEvent* event)
+{
+    const int slot = tileAt(event->position().toPoint());
+    if (slot < 0) {
+        event->ignore();
+        return;
+    }
+    const double steps = event->angleDelta().y() / 120.0;
+    if (steps == 0.0) {
+        return;
+    }
+    ViewTransform& view = viewTransforms_[slot];
+    view.scale = qBound(1.0, view.scale * std::pow(1.2, steps), 20.0);
+    clampPan(view);
+    update();
+    event->accept();
+}
+
+void UnifiedGridView::mousePressEvent(QMouseEvent* event)
+{
+    const int slot = tileAt(event->position().toPoint());
+    if (slot < 0) {
+        event->ignore();
+        return;
+    }
+    if (event->button() == Qt::RightButton) {
+        resetView(slot);
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton) {
+        dragging_ = true;
+        lastDragPosition_ = event->position().toPoint();
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void UnifiedGridView::mouseMoveEvent(QMouseEvent* event)
+{
+    if (!dragging_) {
+        QWidget::mouseMoveEvent(event);
+        return;
+    }
+    const int slot = tileAt(event->position().toPoint());
+    if (slot >= 0 && viewTransforms_[slot].scale > 1.0) {
+        const QPoint delta = event->position().toPoint() - lastDragPosition_;
+        ViewTransform& view = viewTransforms_[slot];
+        view.panX -= static_cast<double>(delta.x()) / qMax(1, width());
+        view.panY -= static_cast<double>(delta.y()) / qMax(1, height());
+        clampPan(view);
+        update();
+    }
+    lastDragPosition_ = event->position().toPoint();
+    event->accept();
+}
+
+void UnifiedGridView::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton) {
+        dragging_ = false;
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
 }
 
 bool UnifiedGridView::ensureSwapChain()
@@ -195,7 +306,10 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
         context_->immediateContext()->UpdateSubresource(
             textures_[slot].Get(), 0, nullptr, image.constBits(),
             static_cast<UINT>(image.bytesPerLine()), 0);
-        tiles.push_back({views_[slot].Get(), image.width(), image.height()});
+        tiles.push_back({views_[slot].Get(), image.width(), image.height(),
+                         static_cast<float>(viewTransforms_[slot].scale),
+                         static_cast<float>(viewTransforms_[slot].panX),
+                         static_cast<float>(viewTransforms_[slot].panY)});
     }
 
     int columns = 1;

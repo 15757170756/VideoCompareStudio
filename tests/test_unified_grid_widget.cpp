@@ -2,10 +2,13 @@
 #include "render/unified_grid_view.h"
 
 #include <QApplication>
+#include <QMouseEvent>
+#include <QWheelEvent>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QThread>
 
+#include <cmath>
 #include <cstdio>
 
 int main(int argc, char** argv)
@@ -59,7 +62,38 @@ int main(int argc, char** argv)
     check(tr.green() > 180 && tr.red() < 80, "top-right tile is green");
     check(bl.blue() > 180 && bl.red() < 80, "bottom-left tile is blue");
     check(br.red() > 180 && br.green() > 180 && br.blue() < 80, "bottom-right tile is yellow");
-    std::printf("\nUnified grid checks: %d/5 passed · %s\n", 5 - failures,
+
+    // Input: wheel zooms the tile under the cursor, drag pans it, right-click resets.
+    const QPoint topLeft(80, 45);
+    const QPoint bottomRight(240, 135);
+    QWheelEvent wheel(topLeft, grid.mapToGlobal(topLeft), QPoint(), QPoint(0, 120),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(&grid, &wheel);
+    check(grid.viewTransform(0).scale > 1.0 && grid.viewTransform(3).scale == 1.0,
+          "wheel zooms only the tile under the cursor");
+
+    const double scaleBefore = grid.viewTransform(0).scale;
+    QMouseEvent press(QEvent::MouseButtonPress, topLeft, grid.mapToGlobal(topLeft),
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&grid, &press);
+    QMouseEvent move(QEvent::MouseMove, topLeft + QPoint(20, 10),
+                     grid.mapToGlobal(topLeft + QPoint(20, 10)),
+                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&grid, &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, topLeft + QPoint(20, 10),
+                        grid.mapToGlobal(topLeft + QPoint(20, 10)),
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&grid, &release);
+    check(std::abs(grid.viewTransform(0).panX) > 0.0
+              && grid.viewTransform(0).scale == scaleBefore,
+          "drag pans without changing zoom");
+
+    QMouseEvent rightClick(QEvent::MouseButtonPress, topLeft, grid.mapToGlobal(topLeft),
+                           Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+    QApplication::sendEvent(&grid, &rightClick);
+    check(grid.viewTransform(0).scale == 1.0 && grid.viewTransform(0).panX == 0.0,
+          "right-click resets the tile view");
+    std::printf("\nUnified grid checks: %d/8 passed · %s\n", 8 - failures,
                 grid.status().toUtf8().constData());
     grid.close();
     return failures == 0 ? 0 : 1;
