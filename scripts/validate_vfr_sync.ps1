@@ -195,7 +195,7 @@ Invoke-Element $playElement
 Wait-Until { $playElement.Current.Name -eq 'Play' } 3000 | Out-Null
 Start-Sleep -Milliseconds 500
 $beforeStep = Current-TimeMs
-$step = Find-Button (Get-Elements $process.Id) ('|' + [char]0x25B6)
+$step = Find-Button (Get-Elements $process.Id) 'Next frame'
 if (-not $step) { throw 'Step-forward button was not found.' }
 Invoke-Element $step
 $stepped = Wait-Until { (Current-TimeMs) -gt $beforeStep } 1500

@@ -10,6 +10,7 @@
 #include <QDateTime>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QAbstractSpinBox>
@@ -20,6 +21,7 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtConcurrent/QtConcurrentRun>
@@ -55,7 +57,20 @@ MainWindow::MainWindow(
         "QComboBox, QSpinBox { background: #171b22; border: 1px solid #465264; padding: 4px; }"
         "QTabWidget::pane { border: 1px solid #343b46; }"
         "QTabBar::tab { background: #252d38; padding: 6px 10px; }"
-        "QTabBar::tab:selected { background: #39475a; }");
+        "QTabBar::tab:selected { background: #39475a; }"
+        "QToolButton { background: #303a48; border: 1px solid #465264; border-radius: 4px; padding: 2px; }"
+        "QToolButton:hover { background: #3a4656; }"
+        "QToolButton:checked { background: #3f5a7a; border-color: #6f9fd0; }"
+        "QSlider::groove:horizontal { height: 4px; background: #303a48; border-radius: 2px; }"
+        "QSlider::sub-page:horizontal { background: #4f7fbf; border-radius: 2px; }"
+        "QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: #a8c8f0; }"
+        "QScrollBar:vertical { background: #171b22; width: 9px; margin: 0; }"
+        "QScrollBar::handle:vertical { background: #465264; min-height: 18px; border-radius: 4px; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+        "QScrollBar:horizontal { background: #171b22; height: 9px; margin: 0; }"
+        "QScrollBar::handle:horizontal { background: #465264; min-width: 18px; border-radius: 4px; }"
+        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
+        "QSplitter::handle { background: #2a323e; }");
 
     buildUi();
     // Capture Shift press/release regardless of which child widget has focus.
@@ -96,7 +111,45 @@ void MainWindow::buildUi()
     auto* central = new QWidget(this);
     auto* root = new QVBoxLayout(central);
     root->setContentsMargins(6, 6, 6, 6);
-    root->setSpacing(6);
+    root->setSpacing(4);
+
+    // Compact view toolbar: collapse side panels, shrink the bottom bar or go
+    // fullscreen without touching the compare state.
+    topBar_ = new QWidget(central);
+    auto* topLayout = new QHBoxLayout(topBar_);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->setSpacing(4);
+    auto makeToggle = [this, topLayout](const QString& text, bool checked) {
+        auto* button = new QToolButton(topBar_);
+        button->setText(text);
+        button->setCheckable(true);
+        button->setChecked(checked);
+        button->setToolTip(text);
+        topLayout->addWidget(button);
+        return button;
+    };
+    mediaToggle_ = makeToggle("Media", true);
+    inspectorToggle_ = makeToggle("Inspector", true);
+    timelineToggle_ = makeToggle("Timeline", true);
+    topLayout->addStretch(1);
+    fullscreenToggle_ = new QToolButton(topBar_);
+    fullscreenToggle_->setText("Fullscreen (F11)");
+    fullscreenToggle_->setToolTip("Toggle fullscreen playback (Esc to exit)");
+    topLayout->addWidget(fullscreenToggle_);
+
+    connect(mediaToggle_, &QToolButton::toggled, this, [this](bool on) {
+        mediaPanelEnabled_ = on;
+        updatePanelVisibility();
+    });
+    connect(inspectorToggle_, &QToolButton::toggled, this, [this](bool on) {
+        inspectorEnabled_ = on;
+        updatePanelVisibility();
+    });
+    connect(timelineToggle_, &QToolButton::toggled, this, [this](bool on) {
+        timelineEnabled_ = on;
+        updatePanelVisibility();
+    });
+    connect(fullscreenToggle_, &QToolButton::clicked, this, &MainWindow::toggleFullscreen);
 
     auto* mainSplitter = new QSplitter(Qt::Horizontal, central);
 
@@ -116,6 +169,7 @@ void MainWindow::buildUi()
     inspectorScroll->setWidget(inspector_);
     inspectorScroll->setMinimumWidth(200);
     inspectorScroll->setMaximumWidth(380);
+    inspectorScroll_ = inspectorScroll;
 
     centerSplitter->addWidget(videoGrid_);
     centerSplitter->addWidget(inspectorScroll);
@@ -129,8 +183,9 @@ void MainWindow::buildUi()
     mainSplitter->setSizes({240, 1400});
 
     timeline_ = new TimelineWidget(central);
-    timeline_->setMinimumHeight(100);
+    timeline_->setMinimumHeight(78);
 
+    root->addWidget(topBar_);
     root->addWidget(mainSplitter, 1);
     root->addWidget(timeline_);
     setCentralWidget(central);
@@ -213,6 +268,18 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
     Q_UNUSED(watched);
 
+    if (event->type() == QEvent::KeyPress) {
+        auto* keyEvent = static_cast<QKeyEvent*>(event);
+        if (keyEvent->key() == Qt::Key_F11) {
+            toggleFullscreen();
+            return true;
+        }
+        if (keyEvent->key() == Qt::Key_Escape && fullscreenMode_) {
+            toggleFullscreen();
+            return true;
+        }
+    }
+
     if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
         if (keyEvent->key() == Qt::Key_Shift && !keyEvent->isAutoRepeat()) {
@@ -238,6 +305,37 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
     }
 
     return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::updatePanelVisibility()
+{
+    if (!topBar_) {
+        return;
+    }
+    topBar_->setVisible(!fullscreenMode_);
+    if (mediaPanel_) {
+        mediaPanel_->setVisible(!fullscreenMode_ && mediaPanelEnabled_);
+    }
+    if (inspectorScroll_) {
+        inspectorScroll_->setVisible(!fullscreenMode_ && inspectorEnabled_);
+    }
+    if (timeline_) {
+        timeline_->setVisible(!fullscreenMode_ && timelineEnabled_);
+    }
+}
+
+void MainWindow::toggleFullscreen()
+{
+    fullscreenMode_ = !fullscreenMode_;
+    if (fullscreenMode_) {
+        showFullScreen();
+    } else {
+        showNormal();
+    }
+    updatePanelVisibility();
+    statusBar()->showMessage(
+        fullscreenMode_ ? "Fullscreen playback · F11 or Esc to exit" : "Windowed mode",
+        2000);
 }
 
 void MainWindow::updateABSwapState()

@@ -15,6 +15,8 @@
 #include <array>
 
 class QTimer;
+class QScrollArea;
+class QToolButton;
 
 namespace vcs {
 
@@ -71,6 +73,8 @@ private:
     bool anyStartSeekPending() const;
     bool slotHasMedia(int slot) const;
     int loadedSourceCount() const;
+    void updatePanelVisibility();
+    void toggleFullscreen();
 
     static constexpr int MaxSources = 8;
 
@@ -79,6 +83,16 @@ private:
     VideoGrid* videoGrid_ = nullptr;
     TimelineWidget* timeline_ = nullptr;
     InspectorPanel* inspector_ = nullptr;
+    QScrollArea* inspectorScroll_ = nullptr;
+    QWidget* topBar_ = nullptr;
+    QToolButton* mediaToggle_ = nullptr;
+    QToolButton* inspectorToggle_ = nullptr;
+    QToolButton* timelineToggle_ = nullptr;
+    QToolButton* fullscreenToggle_ = nullptr;
+    bool mediaPanelEnabled_ = true;
+    bool inspectorEnabled_ = true;
+    bool timelineEnabled_ = true;
+    bool fullscreenMode_ = false;
 
     // Per-slot source model. Slots can be filled out of order by dragging a file
     // onto a specific tile; only the first activeSlotCount_ slots are visible.

@@ -197,8 +197,8 @@ Check (Ensure-Foreground $process.MainWindowHandle) 'Application window is in th
 $playElement = Find-Button $elements 'Play'
 # Button captions use Unicode arrows; build the names with char codes so this
 # file stays pure ASCII and Windows PowerShell 5.1 parses it correctly.
-$stepForwardElement = Find-Button $elements ('|' + [char]0x25B6)
-$stepBackElement = Find-Button $elements ([char]0x25C0 + '|')
+$stepForwardElement = Find-Button $elements 'Next frame'
+$stepBackElement = Find-Button $elements 'Previous frame'
 if (-not $playElement -or -not $stepForwardElement -or -not $stepBackElement) {
     throw 'Timeline controls were not found through UI Automation.'
 }

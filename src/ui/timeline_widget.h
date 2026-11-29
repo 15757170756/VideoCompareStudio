@@ -3,7 +3,7 @@
 #include <QWidget>
 
 class QLabel;
-class QPushButton;
+class QToolButton;
 class QSlider;
 
 namespace vcs {
@@ -25,7 +25,7 @@ signals:
 private:
     QSlider* slider_ = nullptr;
     QLabel* timeLabel_ = nullptr;
-    QPushButton* playButton_ = nullptr;
+    QToolButton* playButton_ = nullptr;
     double durationSeconds_ = 0.0;
     bool playing_ = false;
     // True while the user holds the slider handle. The 8 ms UI timer must not

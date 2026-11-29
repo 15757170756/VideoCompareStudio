@@ -41,7 +41,10 @@ Status vocabulary:
 | Drag & drop into a specific tile | Verified | Synthetic `QDropEvent` test (`video_tile_drop`) plus slot-targeted loading; empty tiles show a drop hint |
 | Independent zoom/pan control | Verified | `Link zoom/pan` in the media panel (synced with the Inspector View tab); tile A zoomed to 1.15× while tile B stayed 1.00× |
 | Application icon | Added | `resources/app_icon.ico` embedded in the exe; PNG window icon via a Qt resource |
-| Per-tile resolution/zoom readout | Not implemented | Updating QLabel text/tooltips inside a tile with a native D3D child intermittently crashed Qt 6.8; requires a D3D/DirectWrite overlay (LIM-012) |
+| Per-tile resolution/zoom readout | Not implemented | QLabel/tooltip text updates and a D3D text-overlay attempt both caused intermittent Qt/D3D crashes; a native DirectWrite/GDI pass is required (LIM-012) |
+| Standard transport controls | Verified | System play/pause/step icons, compact bottom bar, styled sliders/scrollbars |
+| Collapsible panels + fullscreen | Verified | Top toolbar toggles Media/Inspector/Timeline; F11/Esc enters/exits video-only fullscreen |
+| Per-source drag seek | Not implemented | Alignment currently uses per-source start frames in the Sync tab |
 | FFmpeg media probing | Verified (H.264 MP4) | `src/media/media_probe.*`, metadata shown in tiles |
 | Independent decoder sessions | Verified (2 sessions) | Both sessions decoded concurrently through D3D11VA |
 | Master clock and source PTS offsets | Partial | Playback, pause, step and seek verified with 30 fps + 25 fps and 30 fps + VFR sources; explicit start-PTS offsets and B-frame matrices still pending |
@@ -110,6 +113,7 @@ This is source-level behavior only until the Windows manual validation cases in 
 | Eight × 4K60 (H.264 and HEVC Main10) | **Passed** 2026-11-28: `scripts/stress_eight_4k60.ps1`, 7/7 each; 8/8 D3D11VA, 10 s clock delta ≤ 205 ms, decoder 79–94 %, VRAM peak 4.9 GB / 7.6 GB of 8 GB. See `docs/performance_4k60.md` |
 | Adaptive source layout and drag & drop | **Passed** 2026-11-28: count 2→4→8 re-layout, 2→1→2 restores the hidden source, `--slot` targeted loading, CTest `video_tile_drop` (synthetic drop event) |
 | Independent zoom/pan and link toggle | **Passed** 2026-11-29: unchecking `Link zoom/pan` zooms tile A only (1.15×) while B stays 1.00×; media-panel and Inspector checkboxes stay in sync |
+| UI polish: transport, panels, fullscreen | **Passed** 2026-11-29: system-icon transport buttons, Media/Inspector/Timeline collapse, F11 fullscreen and Esc restore; CTest 7/7 and all five UI suites still pass |
 | Dolby Vision Profile 8 playback | **Decode verified, tone mapping failed** 2026-11-29: DJI 4K60 Profile 8 file decodes on D3D11VA; output differs from a libplacebo BT.2390 reference. See `docs/dolby_vision_playback.md` |
 | Canon R6 HEVC 10-bit 4:2:2 PQ sample | Not run |
 | HDR display validation on HDR and SDR monitors | Not run |

@@ -80,7 +80,10 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
   - Verify correct transform alignment, aspect ratio, alpha behavior, resize and playback continuity.
 - [ ] **P2.6 — Per-tile resolution/zoom overlay**
   - Show source resolution, displayed video area, box/source percentage and active zoom at the top of every tile.
-  - Blocked: updating QLabel text/tooltips inside a tile hosting a native D3D child intermittently crashes Qt 6.8 (LIM-012). Implement the readout inside the D3D11 renderer (DirectWrite/D2D text pass) instead of a QLabel.
+  - Blocked: QLabel/tooltip text updates inside a tile hosting a native D3D child intermittently crash Qt 6.8 (LIM-012). A first attempt to render the text with a D3D texture pass was reverted after reproducing the same fail-fast crash. Implement native DirectWrite/GDI text in the D3D renderer next.
+- [ ] **P2.7 — Per-source drag seek**
+  - Give each tile its own draggable seek/offset bar so frame 100 of A can be aligned with frame 120 of B by dragging, without the global timeline.
+  - Must define how per-source offsets interact with the master clock, start frames and A/B flicker before implementation.
 
 ## P3 — Decode and proxy policy
 

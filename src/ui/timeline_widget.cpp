@@ -2,9 +2,10 @@
 
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QPushButton>
 #include <QSlider>
 #include <QSignalBlocker>
+#include <QStyle>
+#include <QToolButton>
 
 namespace vcs {
 
@@ -28,19 +29,36 @@ TimelineWidget::TimelineWidget(QWidget* parent)
     : QWidget(parent)
 {
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 4, 8, 8);
+    root->setContentsMargins(8, 2, 8, 4);
+    root->setSpacing(3);
 
     slider_ = new QSlider(Qt::Horizontal, this);
     slider_->setRange(0, 10000);
     // A groove click should be a useful seek step, not 0.1% of the clip.
     slider_->setPageStep(500);
+    slider_->setFixedHeight(18);
     root->addWidget(slider_);
 
+    auto makeButton = [this](QStyle::StandardPixmap pixmap, const QString& name) {
+        auto* button = new QToolButton(this);
+        button->setAutoRaise(true);
+        button->setIcon(style()->standardIcon(pixmap));
+        button->setIconSize(QSize(18, 18));
+        button->setFixedSize(34, 28);
+        button->setToolTip(name);
+        button->setAccessibleName(name);
+        return button;
+    };
+
     auto* controls = new QHBoxLayout();
-    auto* stepBack = new QPushButton("◀|", this);
-    playButton_ = new QPushButton("Play", this);
-    auto* stepForward = new QPushButton("|▶", this);
+    controls->setSpacing(4);
+    auto* stepBack = makeButton(QStyle::SP_MediaSeekBackward, "Previous frame");
+    playButton_ = makeButton(QStyle::SP_MediaPlay, "Play");
+    playButton_->setFixedSize(42, 30);
+    playButton_->setIconSize(QSize(22, 22));
+    auto* stepForward = makeButton(QStyle::SP_MediaSeekForward, "Next frame");
     timeLabel_ = new QLabel("00:00:00.000 / 00:00:00.000", this);
+    timeLabel_->setStyleSheet("color: #9aa5b5; font-size: 11px;");
 
     controls->addWidget(stepBack);
     controls->addWidget(playButton_);
@@ -49,15 +67,15 @@ TimelineWidget::TimelineWidget(QWidget* parent)
     controls->addWidget(timeLabel_);
     root->addLayout(controls);
 
-    connect(playButton_, &QPushButton::clicked, this, [this]() {
+    connect(playButton_, &QToolButton::clicked, this, [this]() {
         playing_ = !playing_;
         setPlaying(playing_);
         emit playToggled(playing_);
     });
-    connect(stepBack, &QPushButton::clicked, this, [this]() {
+    connect(stepBack, &QToolButton::clicked, this, [this]() {
         emit stepFramesRequested(-1);
     });
-    connect(stepForward, &QPushButton::clicked, this, [this]() {
+    connect(stepForward, &QToolButton::clicked, this, [this]() {
         emit stepFramesRequested(1);
     });
     connect(slider_, &QSlider::sliderPressed, this, [this]() {
@@ -93,7 +111,10 @@ void TimelineWidget::setCurrentTime(double seconds)
 void TimelineWidget::setPlaying(bool playing)
 {
     playing_ = playing;
-    playButton_->setText(playing_ ? "Pause" : "Play");
+    playButton_->setIcon(style()->standardIcon(
+        playing_ ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
+    playButton_->setToolTip(playing_ ? "Pause" : "Play");
+    playButton_->setAccessibleName(playing_ ? "Pause" : "Play");
 }
 
 } // namespace vcs

@@ -178,7 +178,7 @@ Write-Host "Timeline at launch: $($script:timeElement.Current.Name)"
 Check (Ensure-Foreground $process.MainWindowHandle) 'Application window is in the foreground'
 
 $playElement = Find-Button $elements 'Play'
-$stepForwardElement = Find-Button $elements ('|' + [char]0x25B6)
+$stepForwardElement = Find-Button $elements 'Next frame'
 if (-not $playElement -or -not $stepForwardElement) { throw 'Timeline controls were not found through UI Automation.' }
 $previewRect = Get-FramePreviewRect $elements 'A'
 if (-not $previewRect) { throw 'Reference tile A preview region was not found.' }

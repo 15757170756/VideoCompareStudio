@@ -25,6 +25,8 @@ The source tree contains:
 - Source count selector (1–8) expands the layout: 1 → 1×1, 2 → 1×2, 3 → 1×3, 4 → 2×2, 5–6 → 2×3, 7–8 → 2×4.
 - Drag & drop a video file onto any tile to fill or replace that specific source; empty tiles show a drop hint.
 - `Link zoom/pan` in the media panel (synced with the Inspector View tab): uncheck it to zoom and pan each video independently.
+- Standard transport buttons (system play/pause/step icons), compact bottom bar, styled sliders and scrollbars.
+- Top toolbar toggles the Media panel, Inspector and Timeline; `Fullscreen (F11)` / `Esc` gives a video-only fullscreen view.
 - Embedded application icon (`resources/app_icon.ico` for the exe, `resources/app_icon.png` for the window/taskbar).
 - Up to eight FFmpeg decoder sessions coordinated by one master clock.
 - Per-source start-frame selection by decoded display-order scan.
@@ -44,7 +46,10 @@ The source tree contains:
 - The Windows/MSVC/Qt/FFmpeg build and real 8-source playback must be verified on the target PC.
 - HDR inspector values do not yet drive a validated HDR pixel-processing pipeline.
 - Dolby Vision Profile 8 decodes but is not tone-mapped; see [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md).
-- A live per-tile resolution/zoom readout is not implemented: updating QLabel text or tooltips inside a tile that hosts a native D3D child intermittently crashed Qt 6.8 in this environment. It needs a D3D/DirectWrite overlay (see `BUGS.md` LIM-012).
+- A live per-tile resolution/zoom readout is not implemented: updating QLabel text or tooltips inside a tile that hosts a native D3D child intermittently crashed Qt 6.8 in this environment. It needs a native DirectWrite/GDI text pass; see `BUGS.md` LIM-012.
+- Per-source drag-seek bars are not implemented yet; alignment currently uses per-source start frames in the Sync tab.
+- Black bars around a video are normal aspect-fit letterboxing; the renderer never stretches the source.
+- Keep 4K60 sources on an SSD. Four/eight simultaneous 4K60 streams exceed a mechanical HDD's read throughput; the portable app location itself does not need to be on the SSD.
 - Difference is currently an 8-bit BGRA preview-space operation, not a technical source-domain metric.
 - Software CPU preview is capped at 1280×720; full-resolution software ROI inspection is still required.
 - The renderer currently uses per-tile D3D11 swap chains; a shared compositor remains future work.
