@@ -31,6 +31,12 @@ struct MediaMetadata {
     bool variableFrameRate = false;
     bool isHdr = false;
     bool hasVideo = false;
+    // Dolby Vision configuration record from the stream's coded side data.
+    // dvProfile == 0 means no DOVI configuration was present.
+    int dvProfile = 0;
+    int dvLevel = 0;
+    int dvCompatibilityId = -1;
+    bool dvElPresent = false;
 
     bool isHevc422TenBit() const
     {

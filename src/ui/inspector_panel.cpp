@@ -342,6 +342,15 @@ void InspectorPanel::setSlotMedia(
         if (item.isHdr) {
             signal = QStringLiteral("HDR · %1").arg(trc);
         }
+        if (item.dvProfile > 0) {
+            signal += QStringLiteral(" · DV P%1").arg(item.dvProfile);
+            signalTip += QStringLiteral(
+                " Dolby Vision profile %1, level %2, EL %3, compatibility id %4.")
+                .arg(item.dvProfile)
+                .arg(item.dvLevel)
+                .arg(item.dvElPresent ? QStringLiteral("present") : QStringLiteral("absent"))
+                .arg(item.dvCompatibilityId);
+        }
         QString primaries = QStringLiteral("Primaries #%1").arg(item.colorPrimaries);
         switch (static_cast<AVColorPrimaries>(item.colorPrimaries)) {
         case AVCOL_PRI_BT709: primaries = QStringLiteral("BT.709"); break;

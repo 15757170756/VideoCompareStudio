@@ -68,6 +68,8 @@ void checkSoftware(const vcs::MediaMetadata& media, const QString& dumpPath = QS
         require(frame->analysisPreview.isNull() && !frame->analysisTrueDepth,
                 "tone-mapped HDR must not report true-depth analysis");
         if (media.fileName.contains(QStringLiteral("dji_export"), Qt::CaseInsensitive)) {
+            require(media.dvProfile == 8 && media.dvLevel > 0,
+                    "Dolby Vision configuration was not parsed into metadata");
             require(decoder.statusMessage().contains(QStringLiteral("DV P8")),
                     "Dolby Vision Profile 8 was not reported");
             const QImage bt2390 = frame->softwarePreview;

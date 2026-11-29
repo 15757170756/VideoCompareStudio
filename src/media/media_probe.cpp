@@ -5,6 +5,8 @@
 extern "C" {
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
+#include <libavcodec/packet.h>
+#include <libavutil/dovi_meta.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/pixfmt.h>
@@ -104,6 +106,19 @@ MediaProbeResult MediaProbe::probe(const QString& filePath) const
     metadata.colorRange = static_cast<int>(parameters->color_range);
     metadata.isHdr = parameters->color_trc == AVCOL_TRC_SMPTE2084
         || parameters->color_trc == AVCOL_TRC_ARIB_STD_B67;
+    for (int i = 0; i < parameters->nb_coded_side_data; ++i) {
+        const AVPacketSideData& side = parameters->coded_side_data[i];
+        if (side.type == AV_PKT_DATA_DOVI_CONF
+            && side.size >= sizeof(AVDOVIDecoderConfigurationRecord)) {
+            const auto* record =
+                reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(side.data);
+            metadata.dvProfile = record->dv_profile;
+            metadata.dvLevel = record->dv_level;
+            metadata.dvCompatibilityId = record->dv_bl_signal_compatibility_id;
+            metadata.dvElPresent = record->el_present_flag != 0;
+            break;
+        }
+    }
 
     metadata.timeBaseNum = stream->time_base.num;
     metadata.timeBaseDen = stream->time_base.den;
