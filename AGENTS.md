@@ -34,7 +34,7 @@
 - A codec-level D3D11VA capability flag alone does not prove that a specific GPU supports a particular profile, bit depth, or chroma format.
 - Treat missing/invalid timestamps explicitly; do not silently invent frame timing. Any fallback timestamp synthesis must be marked on the decoded frame.
 - For HEVC 10-bit 4:2:2 on pre-Blackwell NVIDIA adapters, use software decode or a preview proxy; always retain the original source decode path for analysis.
-- The HDR preview is a libplacebo BT.2390 SDR BT.709 tone map verified against the FFmpeg CLI reference on one HLG/DV-P8 sample. HDR10 PQ and scRGB presentation are implemented and verified programmatically (the frame matches the FFmpeg/libplacebo CLI reference within MAE 0.33); Dolby Vision RPU application is limited to Profile 8 base-layer playback, HDR10+ and CUVA metadata are not applied, and visual HDR grading on an HDR display is unverified.
+- The HDR preview is a libplacebo BT.2390 SDR BT.709 tone map verified against the FFmpeg CLI reference on one HLG/DV-P8 sample. HDR sources decode with D3D11VA and are downloaded per frame into the libplacebo graph; HDR10 PQ and scRGB presentation are implemented and verified programmatically (the frame matches the FFmpeg/libplacebo CLI reference within MAE 0.33); Dolby Vision RPU application is limited to Profile 8 base-layer playback, HDR10+ and CUVA metadata are not applied, and visual HDR grading on an HDR display is unverified.
 - Use RAII for FFmpeg and COM resources.
 
 ## C++ conventions

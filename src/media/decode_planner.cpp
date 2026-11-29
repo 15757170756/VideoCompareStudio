@@ -51,28 +51,27 @@ DecodePlan DecodePlanner::makePlan(
         && !nvidiaHevc422TenBit
         && decoderAdvertisesD3D11VA(metadata.codecId);
 
-    // HDR PQ/HLG preview needs a display-referred SDR tone map. The libplacebo
-    // filter graph consumes system-memory frames, so software decode is the
-    // planned HDR path: a D3D11VA surface would have to be downloaded for every
-    // frame anyway, and the preview is CPU-side regardless. This is a preview
-    // policy only; it never changes the decoded source data itself.
+    // HDR PQ/HLG preview needs a display-referred SDR tone map. Hardware decode
+    // is preferred: each decoded D3D11VA surface is downloaded once before the
+    // libplacebo graph, which is cheaper than decoding the stream on the CPU.
+    // Software decode remains the fallback when D3D11VA is unavailable.
+    if (hardwareCandidate) {
+        plan.mode = DecodeMode::HardwareD3D11VA;
+        plan.reason = QStringLiteral(
+            "The decoder advertises D3D11VA; HDR frames are downloaded to system memory "
+            "for the libplacebo BT.2390 tone map. Dolby Vision RPUs and HDR10+ dynamic "
+            "metadata are not applied.");
+        return plan;
+    }
+
     if (metadata.isHdr) {
         plan.mode = DecodeMode::Software;
         plan.hdrToneMapRequiresSoftware = true;
         plan.hardwareRejectedForFormat = nvidiaHevc422TenBit;
         plan.proxyRecommended = preferences.allowProxy && highResolution;
         plan.reason = QStringLiteral(
-            "HDR (PQ/HLG) source: software decode keeps decoded frames available for "
-            "the libplacebo BT.2390 SDR BT.709 tone map. Dolby Vision RPUs and "
-            "HDR10+ dynamic metadata are not processed.");
-        return plan;
-    }
-
-    if (hardwareCandidate) {
-        plan.mode = DecodeMode::HardwareD3D11VA;
-        plan.reason = QStringLiteral(
-            "The decoder advertises D3D11VA. The actual stream profile and pixel format "
-            "will still be validated when the decoder opens and emits its first frame.");
+            "HDR (PQ/HLG) source without D3D11VA: software decode provides the "
+            "system-memory frames required by the libplacebo BT.2390 tone map.");
         return plan;
     }
 

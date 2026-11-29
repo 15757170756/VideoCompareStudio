@@ -184,7 +184,7 @@ Executed on the target machine with the Release/Ninja build:
 
 | Suite | Result |
 |---|---|
-| CTest (unit + GPU) | 14/14 |
+| CTest (unit + GPU) | 15/15 |
 | validate_ui_smoke.ps1 | 11/11 |
 | validate_ab_edge_cases.ps1 | 11/11 |
 | validate_vfr_sync.ps1 | 7/7 |
@@ -195,7 +195,7 @@ Executed on the target machine with the Release/Ninja build:
 | validate_view_transform.ps1 | 7/7 |
 | validate_hdr10_frame.ps1 | 5/5, MAE 0.33 / max 1 code value vs ffmpeg CLI |
 
-Implemented and verified programmatically: HDR10 PQ and scRGB presentation,
+Implemented and verified programmatically: HDR uses D3D11VA decode followed by a per-frame download into the libplacebo graph; HDR10 PQ and scRGB presentation,
 16-bit linear-light Difference for SDR analysis previews, GPU composition for
 all comparison modes, exact frame seek index, full-resolution ROI, per-source
 transport, offline MP4 export, DOVI configuration parsing (Profile 8 RPU

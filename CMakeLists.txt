@@ -62,6 +62,7 @@ target_link_libraries(vcs_ffmpeg INTERFACE ${FFMPEG_LIBRARIES})
 add_library(vcs_core STATIC
     src/media/ffmpeg_runtime.cpp
     src/media/media_probe.cpp
+    src/media/hdr_metadata.cpp
     src/media/decode_planner.cpp
     src/media/hdr_tonemapper.cpp
     src/media/decoder_session.cpp
@@ -204,6 +205,10 @@ if(BUILD_TESTING)
     target_include_directories(test_composition_view PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_composition_view PRIVATE vcs_core Qt6::Widgets)
     add_test(NAME composition_view COMMAND test_composition_view)
+
+    add_executable(test_hdr_metadata tests/test_hdr_metadata.cpp)
+    target_link_libraries(test_hdr_metadata PRIVATE vcs_core)
+    add_test(NAME hdr_metadata COMMAND test_hdr_metadata)
 
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)

@@ -86,21 +86,29 @@ int main()
     hlg.chromaSubsampling = QStringLiteral("4:2:0");
     hlg.isHdr = true;
     hlg.colorTransfer = AVCOL_TRC_ARIB_STD_B67;
-    const auto hlgPlan = planner.makePlan(hlg, 1, true, true, 0x10DE, 0x2803);
+    vcs::DecodePreferences hdrSoftwareOnly;
+    hdrSoftwareOnly.allowHardware = false;
+    const auto hlgPlan = planner.makePlan(hlg, 1, true, true, 0x10DE, 0x2803, hdrSoftwareOnly);
     check(hlgPlan.mode == vcs::DecodeMode::Software,
-          "HLG source plans software decode for the tone map");
+          "HLG source without hardware falls back to software decode");
     check(hlgPlan.hdrToneMapRequiresSoftware,
-          "HLG plan reports hdrToneMapRequiresSoftware");
+          "HLG software fallback reports hdrToneMapRequiresSoftware");
     check(hlgPlan.proxyRecommended,
-          "HLG 4K source recommends a preview proxy");
+          "HLG 4K software fallback recommends a preview proxy");
+
+    const auto hlgHardwarePlan = planner.makePlan(hlg, 1, true, false, 0x10DE, 0x2803);
+    check(hlgHardwarePlan.mode == vcs::DecodeMode::HardwareD3D11VA,
+          "HLG source prefers D3D11VA when available");
+    check(!hlgHardwarePlan.hdrToneMapRequiresSoftware,
+          "HLG hardware plan does not require software decode");
 
     vcs::MediaMetadata pq = hlg;
     pq.colorTransfer = AVCOL_TRC_SMPTE2084;
     const auto pqPlan = planner.makePlan(pq, 1, true, false, 0x10DE, 0x2803);
-    check(pqPlan.mode == vcs::DecodeMode::Software,
-          "PQ source plans software decode for the tone map");
-    check(pqPlan.hdrToneMapRequiresSoftware,
-          "PQ plan reports hdrToneMapRequiresSoftware");
+    check(pqPlan.mode == vcs::DecodeMode::HardwareD3D11VA,
+          "PQ source prefers D3D11VA when available");
+    check(!pqPlan.hdrToneMapRequiresSoftware,
+          "PQ hardware plan does not require software decode");
 
     const auto sdrPlan = planner.makePlan(hevc420, 1, true, false, 0x10DE, 0x2803);
     check(!sdrPlan.hdrToneMapRequiresSoftware,

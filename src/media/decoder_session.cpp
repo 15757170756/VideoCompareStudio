@@ -1,4 +1,5 @@
 #include "media/decoder_session.h"
+#include "media/hdr_metadata.h"
 
 #include "media/decode_planner.h"
 #include "render/d3d11_context.h"
@@ -787,10 +788,11 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     if (av_frame_get_side_data(rawFrame, AV_FRAME_DATA_DOVI_METADATA)) {
         ++doviMetadataFrameCount_;
     }
-    if (av_frame_get_side_data(rawFrame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS)) {
+    const DynamicHdrFlags dynamicHdr = detectDynamicHdr(rawFrame);
+    if (dynamicHdr.hdr10Plus) {
         ++hdr10PlusFrameCount_;
     }
-    if (av_frame_get_side_data(rawFrame, AV_FRAME_DATA_DYNAMIC_HDR_VIVID)) {
+    if (dynamicHdr.vivid) {
         ++vividFrameCount_;
     }
 
@@ -825,6 +827,15 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             return true;
         }
         toneInput = ownFrame(transferred);
+        // av_hwframe_transfer_data does not always copy timing fields from a
+        // D3D11VA surface; without them the filter output has no PTS and every
+        // tone-mapped frame looks like timestamp 0 downstream.
+        if (toneInput && rawFrame->pts != AV_NOPTS_VALUE) {
+            toneInput->pts = rawFrame->pts;
+        }
+        if (toneInput && rawFrame->best_effort_timestamp != AV_NOPTS_VALUE) {
+            toneInput->best_effort_timestamp = rawFrame->best_effort_timestamp;
+        }
     }
 
     const HdrSourceFormat format = resolveHdrFormat(toneInput.get());
@@ -1234,14 +1245,10 @@ void DecoderSession::workerMain()
     if (toneMapper_ && toneMapper_->isConfigured()) {
         activeText += QStringLiteral(" · HDR→SDR BT.709 tone map (libplacebo)");
         if (doviMetadataFrameCount_ > 0) {
-            if (doviProfile_ == 8) {
-                activeText += QStringLiteral(" · DV P8 RPU applied");
-            } else if (doviProfile_ > 0) {
-                activeText += QStringLiteral(" · DV P%1 base layer only (RPU not validated)")
-                                  .arg(doviProfile_);
-            } else {
-                activeText += QStringLiteral(" · DV RPU applied (profile unknown)");
-            }
+            const QString doviText = doviStatusText(doviProfile_);
+            activeText += doviText.isEmpty()
+                ? QStringLiteral(" · DV RPU applied (profile unknown)")
+                : doviText;
         }
         if (hdr10PlusFrameCount_ > 0) {
             activeText += QStringLiteral(" · HDR10+ metadata not applied");

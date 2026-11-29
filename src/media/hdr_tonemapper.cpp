@@ -344,17 +344,13 @@ bool HdrToneMapper::flush(std::vector<AVFrame*>& outputs, QString& error)
 
 void HdrToneMapper::prepareForSeek(qint64 targetPts)
 {
-    pendingInputPts_.clear();
-    // libplacebo's frame queue assumes monotonically increasing timestamps. After
-    // a backward seek it silently drops decoded frames until the timestamps pass
-    // the pre-seek position, which would hide the frames a backward step needs.
-    // A fresh graph is the only reliable way to restart the timeline.
-    const bool backwardSeek = hasLastInputPts_
-        && targetPts != AV_NOPTS_VALUE
-        && targetPts <= lastInputPts_;
-    if (backwardSeek) {
-        reset();
-    }
+    // A seek is a timestamp discontinuity for libplacebo: its internal queue
+    // keeps the old timeline, so a forward step can produce outputs whose PTS no
+    // longer matches the pending input list and every completion is discarded as
+    // stale. Rebuilding the graph on any seek keeps step/seek deterministic; the
+    // cost is one graph rebuild per seek, not per frame.
+    Q_UNUSED(targetPts);
+    reset();
 }
 
 void HdrToneMapper::reset()
@@ -425,6 +421,16 @@ void HdrToneMapper::retainMatchedOutputs(std::vector<AVFrame*>& outputs)
                 ++discardedOutputCount_;
                 continue;
             }
+        }
+        // Carry the matched input timestamp onto the output frame. libplacebo
+        // outputs frequently have AV_NOPTS_VALUE or a graph-relative PTS, which
+        // makes every tone-mapped frame look like PTS 0 downstream and breaks
+        // frame stepping (all candidates compare equal to the step base).
+        if (position != pendingInputPts_.end() && *position != AV_NOPTS_VALUE) {
+            frame->pts = *position;
+            // Filter outputs can keep a stale best_effort_timestamp of 0; the
+            // decoder prefers it over pts, so it must be updated too.
+            frame->best_effort_timestamp = *position;
         }
         if (matchedByPts) {
             ptsMatchingVerified_ = true;
