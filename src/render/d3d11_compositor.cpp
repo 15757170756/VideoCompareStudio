@@ -150,8 +150,10 @@ bool D3D11Compositor::compose(
     ID3D11RenderTargetView* target,
     Mode mode,
     float wipePosition,
-    int outputWidth,
-    int outputHeight)
+    int viewportX,
+    int viewportY,
+    int viewportWidth,
+    int viewportHeight)
 {
     Q_UNUSED(mode);
     if (!context || !reference || !candidate || !target || !vertexShader_ || !wipeShader_) {
@@ -169,8 +171,10 @@ bool D3D11Compositor::compose(
     context->Unmap(constants_.Get(), 0);
 
     D3D11_VIEWPORT viewport{};
-    viewport.Width = static_cast<float>(qMax(1, outputWidth));
-    viewport.Height = static_cast<float>(qMax(1, outputHeight));
+    viewport.TopLeftX = static_cast<float>(viewportX);
+    viewport.TopLeftY = static_cast<float>(viewportY);
+    viewport.Width = static_cast<float>(qMax(1, viewportWidth));
+    viewport.Height = static_cast<float>(qMax(1, viewportHeight));
     viewport.MaxDepth = 1.0f;
     context->RSSetViewports(1, &viewport);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

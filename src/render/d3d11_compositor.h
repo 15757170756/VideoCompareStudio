@@ -32,8 +32,10 @@ public:
         ID3D11RenderTargetView* target,
         Mode mode,
         float wipePosition,
-        int outputWidth,
-        int outputHeight);
+        int viewportX,
+        int viewportY,
+        int viewportWidth,
+        int viewportHeight);
 
 private:
     bool createShaders(QString* error);

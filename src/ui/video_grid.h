@@ -27,6 +27,8 @@ public:
     void setFrame(int slotIndex, const DecodedFramePtr& frame);
     void setPlaybackStatus(int slotIndex, const QString& status);
     void setComparisonImage(int slotIndex, const QImage& image);
+    void setComparisonPair(int slotIndex, const QImage& reference,
+                           const QImage& candidate, double wipePosition);
     void clearComparisonImages();
     void setABComparePair(int referenceSlot, int candidateSlot);
     void setABSwapActive(bool active);
@@ -54,6 +56,11 @@ private:
     int activeTileCount_ = 2;
     bool linkedViews_ = true;
     bool fillMode_ = false;
+    bool gpuComparisonActive_ = false;
+    int gpuComparisonSlot_ = -1;
+    QImage gpuComparisonReference_;
+    QImage gpuComparisonCandidate_;
+    double gpuComparisonWipe_ = 0.5;
     ViewTransform lastLinkedTransform_;
     std::array<DecodedFramePtr, 8> sourceFrames_{};
     std::array<QImage, 8> comparisonImages_{};

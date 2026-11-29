@@ -57,6 +57,7 @@ int main(int argc, char* argv[])
     // [--export-fps <fps>] runs an unattended comparison export and exits.
     bool autoPlay = false;
     int hdrOutputMode = 0;
+    int compareMode = -1;
     QStringList startupFiles;
     QVector<QPair<int, QString>> slotLoads;
 
@@ -84,6 +85,18 @@ int main(int argc, char* argv[])
                 hdrOutputMode = 1;
             } else {
                 QTextStream(stderr) << "Unknown --hdr-output value: " << value << '\n';
+                return 1;
+            }
+            continue;
+        }
+        if (argument == QStringLiteral("--compare-mode") && index + 1 < arguments.size()) {
+            const QString value = arguments[++index].toLower();
+            const QStringList names{
+                QStringLiteral("grid"), QStringLiteral("split"), QStringLiteral("wipe"),
+                QStringLiteral("overlay"), QStringLiteral("blink"), QStringLiteral("difference")};
+            compareMode = names.indexOf(value);
+            if (compareMode < 0) {
+                QTextStream(stderr) << "Unknown --compare-mode value: " << value << '\n';
                 return 1;
             }
             continue;
@@ -211,6 +224,9 @@ int main(int argc, char* argv[])
             window.setHdrOutputMode(hdrOutputMode);
         }
         window.openMediaFiles(startupFiles);
+        if (compareMode >= 0) {
+            window.setCompareMode(compareMode);
+        }
         for (const auto& load : slotLoads) {
             window.openFileInSlot(load.first, load.second);
         }

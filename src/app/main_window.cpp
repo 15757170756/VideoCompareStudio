@@ -559,6 +559,12 @@ void MainWindow::toggleFullscreen()
         2000);
 }
 
+void MainWindow::setCompareMode(int mode)
+{
+    onCompareSettingsChanged(qBound(0, mode, 5), referenceSlot_, targetSlot_,
+                             wipePosition_, overlayOpacity_);
+}
+
 void MainWindow::setHdrOutputMode(int mode)
 {
     hdrOutputMode_ = qBound(0, mode, 3);
@@ -1163,6 +1169,20 @@ void MainWindow::updateComparisonPreview()
         && lastCompareMode_ == compareMode_
         && !viewsChanged
         && (compareMode_ != static_cast<int>(CompareMode::Blink) || blink == lastBlinkState_)) {
+        return;
+    }
+
+    if (compareMode_ == static_cast<int>(CompareMode::Wipe)) {
+        // Wipe is composed by the D3D11 compositor instead of CompareEngine.
+        videoGrid_->setComparisonPair(targetSlot_, reference->softwarePreview,
+                                      candidate->softwarePreview, wipePosition_);
+        lastCompareReferencePts_ = reference->timelinePtsUs;
+        lastCompareTargetPts_ = candidate->timelinePtsUs;
+        lastCompareMode_ = compareMode_;
+        lastBlinkState_ = blink;
+        lastCompareReferenceView_ = referenceView;
+        lastCompareTargetView_ = targetView;
+        hasLastCompareViews_ = true;
         return;
     }
 

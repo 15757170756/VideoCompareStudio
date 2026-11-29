@@ -180,6 +180,14 @@ if(BUILD_TESTING)
     target_link_libraries(test_d3d11_compositor PRIVATE vcs_core)
     add_test(NAME d3d11_compositor COMMAND test_d3d11_compositor)
 
+    add_executable(test_gpu_wipe_widget
+        tests/test_gpu_wipe_widget.cpp
+        src/render/d3d11_video_widget.cpp
+    )
+    target_include_directories(test_gpu_wipe_widget PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_gpu_wipe_widget PRIVATE vcs_core Qt6::Widgets)
+    add_test(NAME gpu_wipe_widget COMMAND test_gpu_wipe_widget)
+
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)
     add_test(NAME compare_engine COMMAND test_compare_engine)

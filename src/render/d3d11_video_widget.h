@@ -5,6 +5,7 @@
 
 #include <QWidget>
 #include <QImage>
+#include "render/d3d11_compositor.h"
 #include <QPoint>
 #include <functional>
 #include <wrl/client.h>
@@ -30,6 +31,10 @@ public:
 
     void setFrame(const DecodedFramePtr& frame);
     void setComparisonImage(const QImage& image);
+    // GPU wipe: both images are uploaded to textures and combined in one
+    // D3D11 pass instead of CompareEngine::compose().
+    void setComparisonPair(const QImage& reference, const QImage& candidate, double wipePosition);
+    void clearComparisonPair();
     void setViewTransform(const ViewTransform& transform, bool notify = false);
     ViewTransform viewTransform() const;
     void setFillMode(bool fill);
@@ -59,6 +64,7 @@ private:
     bool createRenderTarget();
     bool createSoftwarePipeline();
     bool ensurePqScRgbShader();
+    bool renderComparisonPair();
     bool renderSoftwareImage(const QImage& image, bool applyViewTransform = true);
     bool renderPqFrame(const AVFrame* frame);
     bool renderHardwareFrame(const AVFrame* frame);
@@ -109,6 +115,18 @@ private:
     int softwareTextureHeight_ = 0;
     bool swapChainFailed_ = false;
     QImage comparisonImage_;
+    QImage comparisonReference_;
+    QImage comparisonCandidate_;
+    double comparisonWipePosition_ = 0.5;
+    bool comparisonPairActive_ = false;
+    D3D11Compositor compositor_;
+    bool compositorTried_ = false;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> comparisonReferenceTexture_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> comparisonReferenceView_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> comparisonCandidateTexture_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> comparisonCandidateView_;
+    int comparisonTextureWidth_ = 0;
+    int comparisonTextureHeight_ = 0;
     ViewTransform viewTransform_;
     bool fillMode_ = false;
     std::function<void(const ViewTransform&)> viewTransformCallback_;

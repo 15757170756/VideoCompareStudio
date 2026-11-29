@@ -196,6 +196,22 @@ void VideoTile::setComparisonImage(const QImage& image)
 void VideoTile::clearComparisonImage()
 {
     previewWidget_->setComparisonImage({});
+    previewWidget_->clearComparisonPair();
+}
+
+void VideoTile::setComparisonPair(
+    const QImage& reference, const QImage& candidate, double wipePosition)
+{
+    if (previewWidget_) {
+        previewWidget_->setComparisonPair(reference, candidate, wipePosition);
+    }
+}
+
+void VideoTile::clearComparisonPair()
+{
+    if (previewWidget_) {
+        previewWidget_->clearComparisonPair();
+    }
 }
 
 void VideoTile::setViewTransform(const ViewTransform& transform)

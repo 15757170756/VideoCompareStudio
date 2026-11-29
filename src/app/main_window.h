@@ -55,6 +55,8 @@ public:
     bool startCommandLineExport(const VideoExportRequest& request);
     // 0=auto/SDR, 2=scRGB, 3=HDR10. Used by --hdr-output and the Color tab.
     void setHdrOutputMode(int mode);
+    // Applies a CompareMode value (0=Grid .. 5=Difference) without the combo.
+    void setCompareMode(int mode);
 
 private slots:
     void addMediaFiles(const QStringList& paths);

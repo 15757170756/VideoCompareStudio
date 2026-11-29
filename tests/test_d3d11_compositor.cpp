@@ -1,4 +1,4 @@
-#include "render/d3d11_compositor.h"
+﻿#include "render/d3d11_compositor.h"
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -118,7 +118,7 @@ int main()
     };
 
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Mode::Wipe, 0.5f, width, height);
+                       vcs::D3D11Compositor::Mode::Wipe, 0.5f, 0, 0, width, height);
     unsigned char r = 0, g = 0, b = 0;
     check(pixelAt(1, 1, r, g, b) && r > 200 && g < 60 && b < 60,
           "wipe 0.5 left half is the reference (red)");
@@ -126,11 +126,11 @@ int main()
           "wipe 0.5 right half is the candidate (green)");
 
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Mode::Wipe, 0.0f, width, height);
+                       vcs::D3D11Compositor::Mode::Wipe, 0.0f, 0, 0, width, height);
     check(pixelAt(2, 2, r, g, b) && g > 200 && r < 60, "wipe 0 shows only the candidate");
 
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Mode::Wipe, 1.0f, width, height);
+                       vcs::D3D11Compositor::Mode::Wipe, 1.0f, 0, 0, width, height);
     check(pixelAt(6, 2, r, g, b) && r > 200 && g < 60, "wipe 1 shows only the reference");
 
     std::printf("\nD3D11 compositor checks: %d/4 passed\n", 4 - failures);

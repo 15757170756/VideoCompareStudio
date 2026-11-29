@@ -119,6 +119,38 @@ void D3D11VideoWidget::setFrame(const DecodedFramePtr& frame)
 void D3D11VideoWidget::setComparisonImage(const QImage& image)
 {
     comparisonImage_ = image;
+    comparisonPairActive_ = false;
+    update();
+}
+
+void D3D11VideoWidget::setComparisonPair(
+    const QImage& reference, const QImage& candidate, double wipePosition)
+{
+    if (reference.isNull() || candidate.isNull()) {
+        clearComparisonPair();
+        return;
+    }
+    QImage referenceImage = reference.format() == QImage::Format_ARGB32
+        ? reference : reference.convertToFormat(QImage::Format_ARGB32);
+    QImage candidateImage = candidate.format() == QImage::Format_ARGB32
+        ? candidate : candidate.convertToFormat(QImage::Format_ARGB32);
+    if (candidateImage.size() != referenceImage.size()) {
+        candidateImage = candidateImage.scaled(referenceImage.size(),
+            Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    comparisonReference_ = referenceImage;
+    comparisonCandidate_ = candidateImage;
+    comparisonWipePosition_ = qBound(0.0, wipePosition, 1.0);
+    comparisonPairActive_ = true;
+    comparisonImage_ = {};
+    update();
+}
+
+void D3D11VideoWidget::clearComparisonPair()
+{
+    comparisonPairActive_ = false;
+    comparisonReference_ = {};
+    comparisonCandidate_ = {};
     update();
 }
 
@@ -240,6 +272,13 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
     if ((hdr10Active_ || scrgbActive_) && comparisonImage_.isNull() && currentFrame_
         && currentFrame_->toneMappedHdr10 && currentFrame_->nativeFrame) {
         if (renderPqFrame(currentFrame_->nativeFrame.get())) {
+            return;
+        }
+    }
+
+    if (comparisonPairActive_ && !comparisonReference_.isNull()
+        && !comparisonCandidate_.isNull()) {
+        if (renderComparisonPair()) {
             return;
         }
     }
@@ -835,6 +874,100 @@ bool D3D11VideoWidget::renderPqFrame(const AVFrame* frame)
     renderStatus_ = outputMode_ == DisplayOutput::ScRgb
         ? QStringLiteral("HDR scRGB frame presented (R16G16B16A16_FLOAT)")
         : QStringLiteral("HDR10 PQ frame presented (R10G10B10A2)");
+    return true;
+}
+
+bool D3D11VideoWidget::renderComparisonPair()
+{
+    if (comparisonReference_.isNull() || comparisonCandidate_.isNull()
+        || !context_ || !context_->device() || !context_->immediateContext()) {
+        return false;
+    }
+    if (!compositorTried_) {
+        compositorTried_ = true;
+        QString error;
+        if (!compositor_.initialize(context_->device(), &error)) {
+            setRenderError(error);
+            return false;
+        }
+    }
+    const int width = comparisonReference_.width();
+    const int height = comparisonReference_.height();
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    ID3D11Device* device = context_->device();
+    if (!comparisonReferenceTexture_ || !comparisonCandidateTexture_
+        || comparisonTextureWidth_ != width || comparisonTextureHeight_ != height) {
+        comparisonReferenceView_.Reset();
+        comparisonReferenceTexture_.Reset();
+        comparisonCandidateView_.Reset();
+        comparisonCandidateTexture_.Reset();
+        D3D11_TEXTURE2D_DESC description{};
+        description.Width = static_cast<UINT>(width);
+        description.Height = static_cast<UINT>(height);
+        description.MipLevels = 1;
+        description.ArraySize = 1;
+        description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        description.SampleDesc.Count = 1;
+        description.Usage = D3D11_USAGE_DEFAULT;
+        description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device->CreateTexture2D(
+                &description, nullptr, comparisonReferenceTexture_.GetAddressOf()))
+            || FAILED(device->CreateShaderResourceView(
+                comparisonReferenceTexture_.Get(), nullptr,
+                comparisonReferenceView_.GetAddressOf()))
+            || FAILED(device->CreateTexture2D(
+                &description, nullptr, comparisonCandidateTexture_.GetAddressOf()))
+            || FAILED(device->CreateShaderResourceView(
+                comparisonCandidateTexture_.Get(), nullptr,
+                comparisonCandidateView_.GetAddressOf()))) {
+            setRenderError(QStringLiteral("Could not allocate comparison textures"));
+            return false;
+        }
+        comparisonTextureWidth_ = width;
+        comparisonTextureHeight_ = height;
+    }
+    context_->immediateContext()->UpdateSubresource(
+        comparisonReferenceTexture_.Get(), 0, nullptr,
+        comparisonReference_.constBits(),
+        static_cast<UINT>(comparisonReference_.bytesPerLine()), 0);
+    context_->immediateContext()->UpdateSubresource(
+        comparisonCandidateTexture_.Get(), 0, nullptr,
+        comparisonCandidate_.constBits(),
+        static_cast<UINT>(comparisonCandidate_.bytesPerLine()), 0);
+
+    if (!ensureSwapChain() || !createRenderTarget()) {
+        return false;
+    }
+    const double aspect = static_cast<double>(width) / qMax(1, height);
+    const double widgetAspect = static_cast<double>(qMax(1, this->width()))
+        / qMax(1, this->height());
+    int viewportWidth = qMax(1, this->width());
+    int viewportHeight = qMax(1, this->height());
+    int viewportX = 0;
+    int viewportY = 0;
+    if (widgetAspect > aspect) {
+        viewportWidth = qRound(viewportHeight * aspect);
+        viewportX = (this->width() - viewportWidth) / 2;
+    } else {
+        viewportHeight = qRound(viewportWidth / aspect);
+        viewportY = (this->height() - viewportHeight) / 2;
+    }
+
+    compositor_.compose(
+        context_->immediateContext(), comparisonReferenceView_.Get(),
+        comparisonCandidateView_.Get(), renderTargetView_.Get(),
+        D3D11Compositor::Mode::Wipe,
+        static_cast<float>(comparisonWipePosition_),
+        viewportX, viewportY, viewportWidth, viewportHeight);
+    const HRESULT presentResult = swapChain_->Present(1, 0);
+    if (FAILED(presentResult)) {
+        setRenderError(QStringLiteral("Comparison present failed: %1")
+                           .arg(hresultText(presentResult)));
+        return false;
+    }
+    renderStatus_ = QStringLiteral("Comparison composed on GPU (wipe)");
     return true;
 }
 
