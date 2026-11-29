@@ -3,6 +3,7 @@
 #include "render/d3d11_context.h"
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QStringList>
 
 extern "C" {
@@ -31,7 +32,7 @@ vcs::DecodedFramePtr takeFrame(vcs::DecoderSession& decoder)
     throw std::runtime_error(decoder.statusMessage().toStdString());
 }
 
-void checkSoftware(const vcs::MediaMetadata& media)
+void checkSoftware(const vcs::MediaMetadata& media, const QString& dumpPath = QString())
 {
     vcs::DecoderSession decoder;
     require(decoder.start(media, nullptr), "could not start software decoder");
@@ -105,6 +106,19 @@ void checkSoftware(const vcs::MediaMetadata& media)
             require(hdr10->nativeFrame->width == media.width
                         && hdr10->nativeFrame->height == media.height,
                     "HDR10 frame size does not match the source");
+            if (!dumpPath.isEmpty()) {
+                QFile dump(dumpPath);
+                require(dump.open(QIODevice::WriteOnly), "could not open the HDR10 dump path");
+                const AVFrame* pq = hdr10->nativeFrame.get();
+                for (int y = 0; y < pq->height; ++y) {
+                    dump.write(reinterpret_cast<const char*>(pq->data[0])
+                                   + static_cast<qint64>(y) * pq->linesize[0],
+                               static_cast<qint64>(pq->width) * 4);
+                }
+                dump.close();
+                std::cout << "Dumped HDR10 frame " << pq->width << 'x' << pq->height
+                          << " to " << dumpPath.toStdString() << '\n';
+            }
             decoder.setHdrOutputTarget(0);
         }
     } else {
@@ -155,7 +169,7 @@ int main(int argc, char** argv)
     try {
         const auto software = vcs::MediaProbe{}.probe(args[1]);
         require(software.ok, "could not probe software fixture");
-        checkSoftware(software.metadata);
+        checkSoftware(software.metadata, args.size() >= 4 ? args[3] : QString());
         if (args.size() > 2) {
             const auto hardware = vcs::MediaProbe{}.probe(args[2]);
             require(hardware.ok, "could not probe hardware fixture");
