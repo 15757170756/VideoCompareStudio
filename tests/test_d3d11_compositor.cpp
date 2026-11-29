@@ -170,6 +170,70 @@ int main()
               && std::abs(static_cast<int>(g) - cpuPixel.green()) <= 2,
           "GPU overlay matches the CPU CompareEngine within 2 code values");
 
-    std::printf("\nD3D11 compositor checks: %d/9 passed\n", 9 - failures);
+    // Unified-surface grid: four tiles rendered into a single 2x2 target.
+    constexpr int gridWidth = 16;
+    constexpr int gridHeight = 16;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> gridTarget;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> gridRtv;
+    D3D11_TEXTURE2D_DESC gridDescription{};
+    gridDescription.Width = gridWidth;
+    gridDescription.Height = gridHeight;
+    gridDescription.MipLevels = 1;
+    gridDescription.ArraySize = 1;
+    gridDescription.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    gridDescription.SampleDesc.Count = 1;
+    gridDescription.Usage = D3D11_USAGE_DEFAULT;
+    gridDescription.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(device->CreateTexture2D(&gridDescription, nullptr, gridTarget.GetAddressOf()))
+        || FAILED(device->CreateRenderTargetView(
+            gridTarget.Get(), nullptr, gridRtv.GetAddressOf()))) {
+        std::printf("FAIL: could not create grid target\n");
+        return 1;
+    }
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> tileTextures[4];
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> tileViews[4];
+    const unsigned char tileColors[4][3] = {
+        {255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}};
+    for (int i = 0; i < 4; ++i) {
+        if (!createColorTexture(device.Get(), 8, 8, tileColors[i][0], tileColors[i][1],
+                                tileColors[i][2], tileTextures[i], tileViews[i])) {
+            std::printf("FAIL: could not create grid tile %d\n", i);
+            return 1;
+        }
+    }
+    std::vector<vcs::D3D11Compositor::TileInput> gridTiles;
+    for (int i = 0; i < 4; ++i) {
+        gridTiles.push_back({tileViews[i].Get(), 8, 8});
+    }
+    compositor.composeGrid(context.Get(), gridTiles, 2, 2, gridRtv.Get(), gridWidth, gridHeight);
+
+    D3D11_TEXTURE2D_DESC gridStagingDescription = gridDescription;
+    gridStagingDescription.Usage = D3D11_USAGE_STAGING;
+    gridStagingDescription.BindFlags = 0;
+    gridStagingDescription.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> gridStaging;
+    device->CreateTexture2D(&gridStagingDescription, nullptr, gridStaging.GetAddressOf());
+    context->CopyResource(gridStaging.Get(), gridTarget.Get());
+    D3D11_MAPPED_SUBRESOURCE gridMapped{};
+    context->Map(gridStaging.Get(), 0, D3D11_MAP_READ, 0, &gridMapped);
+    const auto gridPixel = [&](int x, int y, unsigned char& r2, unsigned char& g2, unsigned char& b2) {
+        const auto* row = static_cast<const unsigned char*>(gridMapped.pData)
+            + static_cast<ptrdiff_t>(y) * gridMapped.RowPitch;
+        r2 = row[x * 4 + 0];
+        g2 = row[x * 4 + 1];
+        b2 = row[x * 4 + 2];
+    };
+    unsigned char gr = 0, gg = 0, gb = 0;
+    gridPixel(2, 2, gr, gg, gb);
+    check(gr > 200 && gg < 60 && gb < 60, "grid top-left is red");
+    gridPixel(10, 2, gr, gg, gb);
+    check(gg > 200 && gr < 60 && gb < 60, "grid top-right is green");
+    gridPixel(2, 10, gr, gg, gb);
+    check(gb > 200 && gr < 60 && gg < 60, "grid bottom-left is blue");
+    gridPixel(10, 10, gr, gg, gb);
+    check(gr > 200 && gg > 200 && gb < 60, "grid bottom-right is yellow");
+    context->Unmap(gridStaging.Get(), 0);
+
+    std::printf("\nD3D11 compositor checks: %d/13 passed\n", 13 - failures);
     return failures == 0 ? 0 : 1;
 }

@@ -2,6 +2,8 @@
 
 #include <QString>
 
+#include <vector>
+
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -37,6 +39,23 @@ public:
     bool initialize(ID3D11Device* device, QString* error = nullptr);
 
     // Draws the composed result into `target`. `wipePosition` is 0..1.
+    struct TileInput {
+        ID3D11ShaderResourceView* view = nullptr;
+        int width = 0;
+        int height = 0;
+    };
+
+    // Unified-surface building block: draws each tile into its own aspect-fit
+    // cell of a single render target (row-major, `columns` x `rows`).
+    bool composeGrid(
+        ID3D11DeviceContext* context,
+        const std::vector<TileInput>& tiles,
+        int columns,
+        int rows,
+        ID3D11RenderTargetView* target,
+        int targetWidth,
+        int targetHeight);
+
     bool compose(
         ID3D11DeviceContext* context,
         ID3D11ShaderResourceView* reference,
@@ -54,6 +73,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> wipeShader_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> gridShader_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;
 };

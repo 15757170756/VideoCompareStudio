@@ -72,6 +72,10 @@ VSOutput VSMain(uint vertexId : SV_VertexID) {
     return output;
 }
 
+float4 PSGrid(VSOutput input) : SV_TARGET {
+    return referenceTexture.Sample(linearSampler, input.uv);
+}
+
 float4 PSWipe(VSOutput input) : SV_TARGET {
     if (input.uv.x < splitPosition) {
         return referenceTexture.Sample(linearSampler, input.uv);
@@ -155,6 +159,20 @@ bool D3D11Compositor::createShaders(QString* error)
         return false;
     }
 
+    Microsoft::WRL::ComPtr<ID3DBlob> gridByteCode;
+    errors.Reset();
+    result = D3DCompile(
+        kCompositorShader, sizeof(kCompositorShader) - 1, "Composite.hlsl", nullptr, nullptr,
+        "PSGrid", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        gridByteCode.GetAddressOf(), errors.GetAddressOf());
+    if (FAILED(result)
+        || FAILED(device_->CreatePixelShader(
+            gridByteCode->GetBufferPointer(), gridByteCode->GetBufferSize(),
+            nullptr, gridShader_.GetAddressOf()))) {
+        if (error) *error = QStringLiteral("Create grid shader failed");
+        return false;
+    }
+
     D3D11_SAMPLER_DESC samplerDescription{};
     samplerDescription.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     samplerDescription.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -173,6 +191,72 @@ bool D3D11Compositor::createShaders(QString* error)
     constantDescription.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     return SUCCEEDED(device_->CreateBuffer(
         &constantDescription, nullptr, constants_.GetAddressOf()));
+}
+
+bool D3D11Compositor::composeGrid(
+    ID3D11DeviceContext* context,
+    const std::vector<TileInput>& tiles,
+    int columns,
+    int rows,
+    ID3D11RenderTargetView* target,
+    int targetWidth,
+    int targetHeight)
+{
+    if (!context || !target || !gridShader_ || columns <= 0 || rows <= 0
+        || targetWidth <= 0 || targetHeight <= 0) {
+        return false;
+    }
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(vertexShader_.Get(), nullptr, 0);
+    context->PSSetShader(gridShader_.Get(), nullptr, 0);
+    ID3D11SamplerState* sampler = sampler_.Get();
+    context->PSSetSamplers(0, 1, &sampler);
+
+    const int cellWidth = qMax(1, targetWidth / columns);
+    const int cellHeight = qMax(1, targetHeight / rows);
+    for (std::size_t index = 0; index < tiles.size(); ++index) {
+        const TileInput& tile = tiles[index];
+        if (!tile.view) {
+            continue;
+        }
+        int cellX = static_cast<int>(index % static_cast<std::size_t>(columns)) * cellWidth;
+        int cellY = static_cast<int>(index / static_cast<std::size_t>(columns)) * cellHeight;
+        if (cellY >= targetHeight) {
+            break;
+        }
+        int viewportWidth = cellWidth;
+        int viewportHeight = cellHeight;
+        if (tile.width > 0 && tile.height > 0) {
+            const double aspect = static_cast<double>(tile.width) / tile.height;
+            const double cellAspect = static_cast<double>(cellWidth) / cellHeight;
+            if (cellAspect > aspect) {
+                viewportWidth = qRound(cellHeight * aspect);
+                cellX += (cellWidth - viewportWidth) / 2;
+            } else {
+                viewportHeight = qRound(cellWidth / aspect);
+                cellY += (cellHeight - viewportHeight) / 2;
+            }
+        }
+        D3D11_VIEWPORT viewport{};
+        viewport.TopLeftX = static_cast<float>(cellX);
+        viewport.TopLeftY = static_cast<float>(cellY);
+        viewport.Width = static_cast<float>(qMax(1, viewportWidth));
+        viewport.Height = static_cast<float>(qMax(1, viewportHeight));
+        viewport.MaxDepth = 1.0f;
+        context->RSSetViewports(1, &viewport);
+        ID3D11ShaderResourceView* view = tile.view;
+        context->PSSetShaderResources(0, 1, &view);
+        context->Draw(3, 0);
+    }
+    ID3D11ShaderResourceView* nullView = nullptr;
+    context->PSSetShaderResources(0, 1, &nullView);
+    D3D11_VIEWPORT full{};
+    full.Width = static_cast<float>(targetWidth);
+    full.Height = static_cast<float>(targetHeight);
+    full.MaxDepth = 1.0f;
+    context->RSSetViewports(1, &full);
+    return true;
 }
 
 bool D3D11Compositor::compose(
