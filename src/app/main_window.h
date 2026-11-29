@@ -102,6 +102,8 @@ private:
     static constexpr int MaxSources = 8;
         qint64 lastHdrStatusMs_ = 0;
     qint64 lastDifferenceStatsMs_ = 0;
+    qint64 lastFpsMs_ = 0;
+    qint64 lastFrameCount_ = 0;
     bool fullResolutionRoi_ = false;
     std::array<bool, MaxSources> roiRefreshPending_{};
 
@@ -119,6 +121,7 @@ private:
     QToolButton* fillToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
     QLabel* hdrStatusLabel_ = nullptr;
+    QLabel* fpsLabel_ = nullptr;
     UnifiedGridView* unifiedGrid_ = nullptr;
     bool unifiedGridMode_ = false;
     bool abSwapUnified_ = false;

@@ -44,6 +44,7 @@ public:
     // Reads the last presented frame back into `image` (test/verification only).
     bool readBackBuffer(QImage& image);
     QString status() const { return status_; }
+    qint64 frameCount() const { return frameCount_; }
 
     ViewTransform viewTransform(int slot) const;
     void resetView(int slot);
@@ -90,6 +91,7 @@ private:
     std::array<int, 8> labelWidths_{};
     std::array<int, 8> labelHeights_{};
     int tileCount_ = 2;
+    qint64 frameCount_ = 0;
     std::array<ViewTransform, 8> viewTransforms_;
     bool linkedViews_ = true;
     std::function<void(const QStringList&)> dropHandler_;

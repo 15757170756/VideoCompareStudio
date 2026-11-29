@@ -41,6 +41,7 @@ public:
     void setFillMode(bool fill);
     void setHdrOutputPreference(int mode);
     int hdrActiveCount() const;
+    qint64 frameCount() const;
     ViewTransform viewTransform(int slotIndex) const;
     void clear();
 

@@ -35,6 +35,7 @@ public:
     void setFillMode(bool fill);
     void setHdrOutputPreference(int mode);
     bool hdrOutputActive() const;
+    qint64 frameCount() const;
     QString scaleReadout() const;
     void setViewTransformCallback(std::function<void(int, const ViewTransform&)> callback);
     // Called with the slot index and a local file path when a video is dropped

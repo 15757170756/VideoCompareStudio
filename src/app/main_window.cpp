@@ -207,6 +207,10 @@ void MainWindow::buildUi()
     hdrStatusLabel_->setStyleSheet("color: #8fc7ff; padding-right: 8px;");
     hdrStatusLabel_->setVisible(false);
     statusBar()->addPermanentWidget(hdrStatusLabel_);
+    fpsLabel_ = new QLabel(this);
+    fpsLabel_->setStyleSheet("color: #9aa5b5; padding-right: 8px;");
+    fpsLabel_->setText(QStringLiteral("FPS --"));
+    statusBar()->addPermanentWidget(fpsLabel_);
     connect(videoGrid_, &VideoGrid::viewTransformReadout, this, [this](const QString& text) {
         if (readoutLabel_) {
             readoutLabel_->setText(text);
@@ -1283,6 +1287,20 @@ void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame)
 void MainWindow::updateTimeline()
 {
     updateSourceOffsetBar();
+    {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - lastFpsMs_ >= 1000) {
+            const qint64 total = unifiedGridMode_ && unifiedGrid_
+                ? unifiedGrid_->frameCount() : videoGrid_->frameCount();
+            const double seconds = (now - lastFpsMs_) / 1000.0;
+            if (lastFpsMs_ > 0 && seconds > 0.0 && fpsLabel_) {
+                fpsLabel_->setText(QStringLiteral("FPS %1")
+                    .arg((total - lastFrameCount_) / seconds, 0, 'f', 1));
+            }
+            lastFpsMs_ = now;
+            lastFrameCount_ = total;
+        }
+    }
     if (hdrOutputMode_ >= 2 && videoGrid_) {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (now - lastHdrStatusMs_ >= 500) {

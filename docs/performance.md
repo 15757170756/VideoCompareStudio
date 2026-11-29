@@ -47,6 +47,21 @@ playback and identical clip set.
 - The exact run-to-run variance is a few percent; treat these as indicative,
   not benchmarks.
 
+## Frame cadence
+
+The status bar now shows an `FPS` label derived from the renderer's paint/present
+counter (one count per painted frame; per-tile mode sums the tiles).
+
+With `clipA_720p30` + `clipB_1080p25` playing for 10 s:
+
+| Mode | FPS label | Reading |
+|---|---|---|
+| Per-tile | 55.0 | two tiles presenting 30 + 25 frames/s |
+| Unified | 50.0 | one surface presenting ~50 frames/s |
+
+The unified surface has a single present per displayed frame, so its number is
+the surface refresh cadence rather than a sum of sources.
+
 ## Follow-ups
 
 - Add a present/FPS counter so the comparison can include frame cadence.

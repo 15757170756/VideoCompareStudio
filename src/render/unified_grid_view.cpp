@@ -416,6 +416,7 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
         return;
     }
     std::lock_guard<std::recursive_mutex> lock(context_->immediateContextMutex());
+    ++frameCount_;
     if (!ensureSwapChain() || !createRenderTarget()) {
         return;
     }

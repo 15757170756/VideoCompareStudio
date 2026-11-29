@@ -39,6 +39,7 @@ public:
     void clearComparisonPair();
     void setViewTransform(const ViewTransform& transform, bool notify = false);
     ViewTransform viewTransform() const;
+    qint64 frameCount() const { return frameCount_; }
     void setFillMode(bool fill);
     bool fillMode() const;
     // Requests HDR presentation. Hdr10 uses R10G10B10A2 + G2084/P2020; ScRgb
@@ -124,6 +125,7 @@ private:
     double comparisonOverlayOpacity_ = 0.5;
     bool comparisonBlinkCandidate_ = false;
     bool comparisonPairActive_ = false;
+    qint64 frameCount_ = 0;
     D3D11Compositor compositor_;
     bool compositorTried_ = false;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> comparisonReferenceTexture_;

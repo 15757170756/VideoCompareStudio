@@ -233,6 +233,11 @@ void VideoTile::setHdrOutputPreference(int mode)
     hdrPreference_ = mode;
 }
 
+qint64 VideoTile::frameCount() const
+{
+    return previewWidget_ ? previewWidget_->frameCount() : 0;
+}
+
 bool VideoTile::hdrOutputActive() const
 {
     return previewWidget_ && (previewWidget_->hdr10Active() || previewWidget_->scrgbActive());

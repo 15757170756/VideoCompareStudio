@@ -264,6 +264,7 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
         return;
     }
 
+    ++frameCount_;
     // FFmpeg D3D11VA decode and the video processor share the immediate context.
     // The same recursive mutex is registered as FFmpeg's D3D11VA lock callback.
     std::lock_guard<std::recursive_mutex> contextLock(context_->immediateContextMutex());

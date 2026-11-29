@@ -309,6 +309,15 @@ void VideoGrid::setHdrOutputPreference(int mode)
     }
 }
 
+qint64 VideoGrid::frameCount() const
+{
+    qint64 total = 0;
+    for (VideoTile* tile : tiles_) {
+        if (tile) total += tile->frameCount();
+    }
+    return total;
+}
+
 int VideoGrid::hdrActiveCount() const
 {
     int count = 0;
