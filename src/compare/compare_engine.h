@@ -44,6 +44,13 @@ public:
         const ViewTransform& candidateView,
         DifferenceStats* statistics = nullptr);
 
+    // Stats only (no output image). Same maths as composeLinearDifference.
+    static DifferenceStats computeLinearDifferenceStats(
+        const QImage& reference,
+        const QImage& candidate,
+        const ViewTransform& referenceView,
+        const ViewTransform& candidateView);
+
     static QImage compose(
         const QImage& reference,
         const QImage& candidate,

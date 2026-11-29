@@ -1172,9 +1172,8 @@ void MainWindow::updateComparisonPreview()
         return;
     }
 
-    if (compareMode_ != static_cast<int>(CompareMode::Difference)
-        && compareMode_ != static_cast<int>(CompareMode::Grid)) {
-        // Wipe / Split / Overlay / Blink are composed by the D3D11 compositor.
+    {
+        // All non-Grid modes are composed by the D3D11 compositor.
         videoGrid_->setComparisonPair(targetSlot_, reference->softwarePreview,
                                       candidate->softwarePreview, compareMode_,
                                       wipePosition_, overlayOpacity_, blink);
@@ -1188,51 +1187,6 @@ void MainWindow::updateComparisonPreview()
         return;
     }
 
-    QImage output;
-    if (compareMode_ == static_cast<int>(CompareMode::Difference)) {
-        CompareEngine::DifferenceStats stats;
-        if (reference->analysisTrueDepth && candidate->analysisTrueDepth
-            && !reference->analysisPreview.isNull() && !candidate->analysisPreview.isNull()) {
-            output = CompareEngine::composeLinearDifference16(
-                reference->analysisPreview, candidate->analysisPreview, 4.0,
-                referenceView, targetView, &stats);
-        }
-        if (output.isNull()) {
-            output = CompareEngine::composeLinearDifference(
-                reference->softwarePreview, candidate->softwarePreview, 4.0,
-                referenceView, targetView, &stats);
-        }
-        if (stats.valid) {
-            const bool precise = reference->analysisTrueDepth && candidate->analysisTrueDepth;
-            statusBar()->showMessage(
-                QStringLiteral("Difference · %1 · MAE %2 · PSNR %3 dB")
-                    .arg(precise ? QStringLiteral("16-bit linear") : QStringLiteral("8-bit preview linear"))
-                    .arg(stats.meanAbsoluteDifference, 0, 'f', 4)
-                    .arg(stats.psnrDb, 0, 'f', 2),
-                3000);
-        }
-    } else {
-        output = CompareEngine::compose(
-            reference->softwarePreview,
-            candidate->softwarePreview,
-            static_cast<CompareMode>(compareMode_),
-            wipePosition_,
-            overlayOpacity_,
-            blink,
-            4.0,
-            referenceView,
-            targetView);
-    }
-    if (!output.isNull()) {
-        videoGrid_->setComparisonImage(targetSlot_, output);
-        lastCompareReferencePts_ = reference->timelinePtsUs;
-        lastCompareTargetPts_ = candidate->timelinePtsUs;
-        lastCompareMode_ = compareMode_;
-        lastBlinkState_ = blink;
-        lastCompareReferenceView_ = referenceView;
-        lastCompareTargetView_ = targetView;
-        hasLastCompareViews_ = true;
-    }
 }
 
 void MainWindow::updateTimeline()
@@ -1254,6 +1208,34 @@ void MainWindow::updateTimeline()
         }
     } else if (hdrStatusLabel_ && hdrStatusLabel_->isVisible()) {
         hdrStatusLabel_->setVisible(false);
+    }
+
+    if (compareMode_ == static_cast<int>(CompareMode::Difference)
+        && slotHasMedia(referenceSlot_) && slotHasMedia(targetSlot_)) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - lastDifferenceStatsMs_ >= 500) {
+            lastDifferenceStatsMs_ = now;
+            const auto& reference = currentFrames_[referenceSlot_];
+            const auto& candidate = currentFrames_[targetSlot_];
+            if (reference && candidate && !reference->softwarePreview.isNull()
+                && !candidate->softwarePreview.isNull()) {
+                const auto stats = CompareEngine::computeLinearDifferenceStats(
+                    reference->softwarePreview, candidate->softwarePreview,
+                    videoGrid_->viewTransform(referenceSlot_),
+                    videoGrid_->viewTransform(targetSlot_));
+                if (stats.valid) {
+                    const bool precise = reference->analysisTrueDepth
+                        && candidate->analysisTrueDepth;
+                    statusBar()->showMessage(
+                        QStringLiteral("Difference · %1 · MAE %2 · PSNR %3 dB")
+                            .arg(precise ? QStringLiteral("16-bit linear")
+                                         : QStringLiteral("8-bit preview linear"))
+                            .arg(stats.meanAbsoluteDifference, 0, 'f', 4)
+                            .arg(stats.psnrDb, 0, 'f', 2),
+                        1500);
+                }
+            }
+        }
     }
     const double masterSeconds = masterClock_.currentTime();
     const qint64 masterPtsUs = static_cast<qint64>(masterSeconds * 1000000.0);

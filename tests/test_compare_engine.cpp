@@ -34,6 +34,11 @@ int main()
     assert(stats.valid && stats.psnrDb > 0.0 && stats.psnrDb < 20.0);
     assert(stats.meanAbsoluteDifference > 0.2 && stats.meanAbsoluteDifference < 0.25);
 
+    const auto statsOnly = vcs::CompareEngine::computeLinearDifferenceStats(midA, midB, {}, {});
+    assert(statsOnly.valid);
+    assert(std::abs(statsOnly.meanAbsoluteDifference - stats.meanAbsoluteDifference) < 1e-9);
+    assert(std::abs(statsOnly.psnrDb - stats.psnrDb) < 1e-9);
+
     // 16-bit path: same maths without 8-bit quantisation of the operand.
     QImage highA(2, 2, QImage::Format_RGBA64);
     QImage highB(2, 2, QImage::Format_RGBA64);

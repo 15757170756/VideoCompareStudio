@@ -99,6 +99,7 @@ private:
 
     static constexpr int MaxSources = 8;
         qint64 lastHdrStatusMs_ = 0;
+    qint64 lastDifferenceStatsMs_ = 0;
     bool fullResolutionRoi_ = false;
     std::array<bool, MaxSources> roiRefreshPending_{};
 

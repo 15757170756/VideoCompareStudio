@@ -177,6 +177,48 @@ QImage CompareEngine::composeLinearDifference16(
     return output;
 }
 
+CompareEngine::DifferenceStats CompareEngine::computeLinearDifferenceStats(
+    const QImage& reference,
+    const QImage& candidate,
+    const ViewTransform& referenceView,
+    const ViewTransform& candidateView)
+{
+    DifferenceStats statistics;
+    if (reference.isNull() || candidate.isNull()) {
+        return statistics;
+    }
+    const QSize size = reference.size().expandedTo(candidate.size());
+    const QImage a = normalizedImage(reference, size, referenceView);
+    const QImage b = normalizedImage(candidate, size, candidateView);
+    if (a.isNull() || b.isNull()) {
+        return statistics;
+    }
+    double sumAbs = 0.0;
+    double sumSquared = 0.0;
+    qint64 samples = 0;
+    for (int y = 0; y < size.height(); ++y) {
+        const QRgb* pa = reinterpret_cast<const QRgb*>(a.constScanLine(y));
+        const QRgb* pb = reinterpret_cast<const QRgb*>(b.constScanLine(y));
+        for (int x = 0; x < size.width(); ++x) {
+            const int ac[3] = {qRed(pa[x]), qGreen(pa[x]), qBlue(pa[x])};
+            const int bc[3] = {qRed(pb[x]), qGreen(pb[x]), qBlue(pb[x])};
+            for (int channel = 0; channel < 3; ++channel) {
+                const double la = srgbToLinear(ac[channel] / 255.0);
+                const double lb = srgbToLinear(bc[channel] / 255.0);
+                const double difference = std::abs(la - lb);
+                sumAbs += difference;
+                sumSquared += difference * difference;
+                ++samples;
+            }
+        }
+    }
+    statistics.valid = samples > 0;
+    statistics.meanAbsoluteDifference = samples > 0 ? sumAbs / samples : 0.0;
+    const double mse = samples > 0 ? sumSquared / samples : 0.0;
+    statistics.psnrDb = mse > 1e-12 ? 10.0 * std::log10(1.0 / mse) : 99.0;
+    return statistics;
+}
+
 QImage CompareEngine::compose(
     const QImage& reference,
     const QImage& candidate,
