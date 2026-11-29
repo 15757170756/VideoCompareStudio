@@ -39,6 +39,18 @@ float3 LinearToSrgb(float3 c) {
     return lerp(lo, hi, step(0.0031308, c));
 }
 
+cbuffer GridParams : register(b1) {
+    float gridScale;
+    float gridPanX;
+    float gridPanY;
+    float gridPadding;
+};
+
+float4 PSGrid(VSOutput input) : SV_TARGET {
+    float2 uv = (input.uv - 0.5) / gridScale + 0.5 + float2(gridPanX, gridPanY);
+    return referenceTexture.Sample(linearSampler, uv);
+}
+
 float4 PSComposite(VSOutput input) : SV_TARGET {
     float4 a = referenceTexture.Sample(linearSampler, input.uv);
     float4 b = candidateTexture.Sample(linearSampler, input.uv);
@@ -70,10 +82,6 @@ VSOutput VSMain(uint vertexId : SV_VertexID) {
     output.position = float4(positions[vertexId], 0.0, 1.0);
     output.uv = texCoords[vertexId];
     return output;
-}
-
-float4 PSGrid(VSOutput input) : SV_TARGET {
-    return referenceTexture.Sample(linearSampler, input.uv);
 }
 
 float4 PSWipe(VSOutput input) : SV_TARGET {
@@ -189,8 +197,14 @@ bool D3D11Compositor::createShaders(QString* error)
     constantDescription.Usage = D3D11_USAGE_DYNAMIC;
     constantDescription.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     constantDescription.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device_->CreateBuffer(
+            &constantDescription, nullptr, constants_.GetAddressOf()))) {
+        return false;
+    }
+    D3D11_BUFFER_DESC gridDescription = constantDescription;
+    gridDescription.ByteWidth = 16;
     return SUCCEEDED(device_->CreateBuffer(
-        &constantDescription, nullptr, constants_.GetAddressOf()));
+        &gridDescription, nullptr, gridConstants_.GetAddressOf()));
 }
 
 bool D3D11Compositor::composeGrid(
@@ -245,6 +259,21 @@ bool D3D11Compositor::composeGrid(
         viewport.Height = static_cast<float>(qMax(1, viewportHeight));
         viewport.MaxDepth = 1.0f;
         context->RSSetViewports(1, &viewport);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (SUCCEEDED(context->Map(
+                gridConstants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            struct GridConstants {
+                float scale;
+                float panX;
+                float panY;
+                float padding;
+            } constants{
+                qMax(0.01f, tile.scale), tile.panX, tile.panY, 0.0f};
+            std::memcpy(mapped.pData, &constants, sizeof(constants));
+            context->Unmap(gridConstants_.Get(), 0);
+        }
+        ID3D11Buffer* gridBuffer = gridConstants_.Get();
+        context->PSSetConstantBuffers(1, 1, &gridBuffer);
         ID3D11ShaderResourceView* view = tile.view;
         context->PSSetShaderResources(0, 1, &view);
         context->Draw(3, 0);

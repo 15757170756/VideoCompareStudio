@@ -43,6 +43,10 @@ public:
         ID3D11ShaderResourceView* view = nullptr;
         int width = 0;
         int height = 0;
+        // Per-tile view transform (normalized). 1.0 = whole frame.
+        float scale = 1.0f;
+        float panX = 0.0f;
+        float panY = 0.0f;
     };
 
     // Unified-surface building block: draws each tile into its own aspect-fit
@@ -76,6 +80,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> gridShader_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> gridConstants_;
 };
 
 } // namespace vcs

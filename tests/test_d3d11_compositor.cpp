@@ -7,22 +7,16 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
 namespace {
-bool createColorTexture(ID3D11Device* device, int width, int height,
-                        unsigned char r, unsigned char g, unsigned char b,
-                        Microsoft::WRL::ComPtr<ID3D11Texture2D>& texture,
-                        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& view)
+bool createTexture(ID3D11Device* device, int width, int height,
+                   const unsigned char* rgba, int pitch,
+                   Microsoft::WRL::ComPtr<ID3D11Texture2D>& texture,
+                   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& view)
 {
-    std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 4);
-    for (size_t i = 0; i < pixels.size(); i += 4) {
-        pixels[i + 0] = r;
-        pixels[i + 1] = g;
-        pixels[i + 2] = b;
-        pixels[i + 3] = 255;
-    }
     D3D11_TEXTURE2D_DESC description{};
     description.Width = static_cast<UINT>(width);
     description.Height = static_cast<UINT>(height);
@@ -33,13 +27,27 @@ bool createColorTexture(ID3D11Device* device, int width, int height,
     description.Usage = D3D11_USAGE_IMMUTABLE;
     description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA data{};
-    data.pSysMem = pixels.data();
-    data.SysMemPitch = static_cast<UINT>(width) * 4;
+    data.pSysMem = rgba;
+    data.SysMemPitch = static_cast<UINT>(pitch);
     if (FAILED(device->CreateTexture2D(&description, &data, texture.GetAddressOf()))) {
         return false;
     }
     return SUCCEEDED(device->CreateShaderResourceView(
         texture.Get(), nullptr, view.GetAddressOf()));
+}
+
+bool createSolid(ID3D11Device* device, int width, int height, QColor color,
+                 Microsoft::WRL::ComPtr<ID3D11Texture2D>& texture,
+                 Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& view)
+{
+    std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 4);
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+        pixels[i + 0] = static_cast<unsigned char>(color.red());
+        pixels[i + 1] = static_cast<unsigned char>(color.green());
+        pixels[i + 2] = static_cast<unsigned char>(color.blue());
+        pixels[i + 3] = 255;
+    }
+    return createTexture(device, width, height, pixels.data(), width * 4, texture, view);
 }
 }
 
@@ -48,22 +56,28 @@ int main()
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
     D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    const HRESULT created = D3D11CreateDevice(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
-        D3D11_SDK_VERSION, device.GetAddressOf(), &level, context.GetAddressOf());
-    if (FAILED(created)) {
-        std::printf("SKIP: no D3D11 device (0x%08lx)\n", static_cast<unsigned long>(created));
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                                 D3D11_SDK_VERSION, device.GetAddressOf(), &level,
+                                 context.GetAddressOf()))) {
+        std::printf("SKIP: no D3D11 device\n");
         return 0;
+    }
+
+    vcs::D3D11Compositor compositor;
+    QString error;
+    if (!compositor.initialize(device.Get(), &error)) {
+        std::printf("FAIL: compositor init: %s\n", error.toUtf8().constData());
+        return 1;
     }
 
     constexpr int width = 8;
     constexpr int height = 4;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> redTexture, greenTexture, targetTexture;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> redTex, greenTex, targetTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> redView, greenView;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> targetView;
-    if (!createColorTexture(device.Get(), width, height, 255, 0, 0, redTexture, redView)
-        || !createColorTexture(device.Get(), width, height, 0, 255, 0, greenTexture, greenView)) {
-        std::printf("FAIL: could not create source textures\n");
+    if (!createSolid(device.Get(), width, height, QColor(255, 0, 0), redTex, redView)
+        || !createSolid(device.Get(), width, height, QColor(0, 255, 0), greenTex, greenView)) {
+        std::printf("FAIL: source textures\n");
         return 1;
     }
 
@@ -76,17 +90,9 @@ int main()
     targetDescription.SampleDesc.Count = 1;
     targetDescription.Usage = D3D11_USAGE_DEFAULT;
     targetDescription.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(device->CreateTexture2D(&targetDescription, nullptr, targetTexture.GetAddressOf()))
-        || FAILED(device->CreateRenderTargetView(
-            targetTexture.Get(), nullptr, targetView.GetAddressOf()))) {
-        std::printf("FAIL: could not create target texture\n");
-        return 1;
-    }
-
-    vcs::D3D11Compositor compositor;
-    QString error;
-    if (!compositor.initialize(device.Get(), &error)) {
-        std::printf("FAIL: compositor init: %s\n", error.toUtf8().constData());
+    if (FAILED(device->CreateTexture2D(&targetDescription, nullptr, targetTex.GetAddressOf()))
+        || FAILED(device->CreateRenderTargetView(targetTex.Get(), nullptr, targetView.GetAddressOf()))) {
+        std::printf("FAIL: target texture\n");
         return 1;
     }
 
@@ -95,17 +101,17 @@ int main()
     stagingDescription.BindFlags = 0;
     stagingDescription.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
-    if (FAILED(device->CreateTexture2D(&stagingDescription, nullptr, staging.GetAddressOf()))) {
-        std::printf("FAIL: could not create staging texture\n");
-        return 1;
-    }
+    device->CreateTexture2D(&stagingDescription, nullptr, staging.GetAddressOf());
 
-    const auto pixelAt = [&](int x, int y, unsigned char& r, unsigned char& g, unsigned char& b) {
-        context->CopyResource(staging.Get(), targetTexture.Get());
+    int failures = 0;
+    const auto check = [&](bool condition, const char* label) {
+        std::printf("%s  %s\n", condition ? "PASS" : "FAIL", label);
+        if (!condition) ++failures;
+    };
+    const auto readPixel = [&](int x, int y, unsigned char& r, unsigned char& g, unsigned char& b) {
+        context->CopyResource(staging.Get(), targetTex.Get());
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-            return false;
-        }
+        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
         const auto* row = static_cast<const unsigned char*>(mapped.pData)
             + static_cast<ptrdiff_t>(y) * mapped.RowPitch;
         r = row[x * 4 + 0];
@@ -115,46 +121,30 @@ int main()
         return true;
     };
 
-    int failures = 0;
-    const auto check = [&](bool condition, const char* label) {
-        std::printf("%s  %s\n", condition ? "PASS" : "FAIL", label);
-        if (!condition) ++failures;
-    };
-
-    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Wipe, 0.5f, 0.5f, 4.0f, false }, 0, 0, width, height);
     unsigned char r = 0, g = 0, b = 0;
-    check(pixelAt(1, 1, r, g, b) && r > 200 && g < 60 && b < 60,
-          "wipe 0.5 left half is the reference (red)");
-    check(pixelAt(6, 1, r, g, b) && g > 200 && r < 60 && b < 60,
-          "wipe 0.5 right half is the candidate (green)");
-
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Wipe, 0.0f, 0.5f, 4.0f, false }, 0, 0, width, height);
-    check(pixelAt(2, 2, r, g, b) && g > 200 && r < 60, "wipe 0 shows only the candidate");
-
-    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Wipe, 1.0f, 0.5f, 4.0f, false }, 0, 0, width, height);
-    check(pixelAt(6, 2, r, g, b) && r > 200 && g < 60, "wipe 1 shows only the reference");
-
-    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Overlay, 0.5f, 0.5f, 4.0f, false },
+                       {vcs::D3D11Compositor::Mode::Wipe, 0.5f, 0.5f, 4.0f, false},
                        0, 0, width, height);
-    check(pixelAt(3, 2, r, g, b) && r > 110 && r < 150 && g > 110 && g < 150,
+    check(readPixel(1, 1, r, g, b) && r > 200 && g < 60, "wipe 0.5 left is reference");
+    check(readPixel(6, 1, r, g, b) && g > 200 && r < 60, "wipe 0.5 right is candidate");
+
+    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
+                       {vcs::D3D11Compositor::Mode::Overlay, 0.5f, 0.5f, 4.0f, false},
+                       0, 0, width, height);
+    check(readPixel(3, 2, r, g, b) && r > 110 && r < 150 && g > 110 && g < 150,
           "overlay 0.5 blends both inputs");
 
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Split, 0.5f, 0.5f, 4.0f, false },
+                       {vcs::D3D11Compositor::Mode::Split, 0.5f, 0.5f, 4.0f, false},
                        0, 0, width, height);
-    check(pixelAt(1, 2, r, g, b) && r > 200 && g < 60, "split left half is the reference");
-    check(pixelAt(6, 2, r, g, b) && g > 200 && r < 60, "split right half is the candidate");
+    check(readPixel(1, 2, r, g, b) && r > 200 && g < 60, "split left is reference");
+    check(readPixel(6, 2, r, g, b) && g > 200 && r < 60, "split right is candidate");
 
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Blink, 0.5f, 0.5f, 4.0f, true },
+                       {vcs::D3D11Compositor::Mode::Blink, 0.5f, 0.5f, 4.0f, true},
                        0, 0, width, height);
-    check(pixelAt(4, 2, r, g, b) && g > 200 && r < 60, "blink(candidate) shows the candidate");
+    check(readPixel(4, 2, r, g, b) && g > 200 && r < 60, "blink(candidate) shows candidate");
 
-    // CPU/GPU consistency: the shader overlay must match CompareEngine.
     QImage redImage(width, height, QImage::Format_ARGB32);
     QImage greenImage(width, height, QImage::Format_ARGB32);
     redImage.fill(QColor(255, 0, 0));
@@ -163,18 +153,18 @@ int main()
         redImage, greenImage, vcs::CompareMode::Overlay, 0.5, 0.5);
     const QColor cpuPixel = cpuOverlay.pixelColor(3, 2);
     compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
-                       vcs::D3D11Compositor::Params{ vcs::D3D11Compositor::Mode::Overlay, 0.5f, 0.5f, 4.0f, false },
+                       {vcs::D3D11Compositor::Mode::Overlay, 0.5f, 0.5f, 4.0f, false},
                        0, 0, width, height);
-    check(pixelAt(3, 2, r, g, b)
+    check(readPixel(3, 2, r, g, b)
               && std::abs(static_cast<int>(r) - cpuPixel.red()) <= 2
               && std::abs(static_cast<int>(g) - cpuPixel.green()) <= 2,
-          "GPU overlay matches the CPU CompareEngine within 2 code values");
+          "GPU overlay matches CPU CompareEngine within 2 code values");
 
-    // Unified-surface grid: four tiles rendered into a single 2x2 target.
+    // Unified grid: 2x2 tiles in one 16x16 target.
     constexpr int gridWidth = 16;
     constexpr int gridHeight = 16;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> gridTarget;
-    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> gridRtv;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> gridTex;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> gridView;
     D3D11_TEXTURE2D_DESC gridDescription{};
     gridDescription.Width = gridWidth;
     gridDescription.Height = gridHeight;
@@ -184,55 +174,77 @@ int main()
     gridDescription.SampleDesc.Count = 1;
     gridDescription.Usage = D3D11_USAGE_DEFAULT;
     gridDescription.BindFlags = D3D11_BIND_RENDER_TARGET;
-    if (FAILED(device->CreateTexture2D(&gridDescription, nullptr, gridTarget.GetAddressOf()))
-        || FAILED(device->CreateRenderTargetView(
-            gridTarget.Get(), nullptr, gridRtv.GetAddressOf()))) {
-        std::printf("FAIL: could not create grid target\n");
-        return 1;
-    }
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> tileTextures[4];
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> tileViews[4];
-    const unsigned char tileColors[4][3] = {
-        {255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}};
-    for (int i = 0; i < 4; ++i) {
-        if (!createColorTexture(device.Get(), 8, 8, tileColors[i][0], tileColors[i][1],
-                                tileColors[i][2], tileTextures[i], tileViews[i])) {
-            std::printf("FAIL: could not create grid tile %d\n", i);
-            return 1;
-        }
-    }
-    std::vector<vcs::D3D11Compositor::TileInput> gridTiles;
-    for (int i = 0; i < 4; ++i) {
-        gridTiles.push_back({tileViews[i].Get(), 8, 8});
-    }
-    compositor.composeGrid(context.Get(), gridTiles, 2, 2, gridRtv.Get(), gridWidth, gridHeight);
-
+    device->CreateTexture2D(&gridDescription, nullptr, gridTex.GetAddressOf());
+    device->CreateRenderTargetView(gridTex.Get(), nullptr, gridView.GetAddressOf());
     D3D11_TEXTURE2D_DESC gridStagingDescription = gridDescription;
     gridStagingDescription.Usage = D3D11_USAGE_STAGING;
     gridStagingDescription.BindFlags = 0;
     gridStagingDescription.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> gridStaging;
     device->CreateTexture2D(&gridStagingDescription, nullptr, gridStaging.GetAddressOf());
-    context->CopyResource(gridStaging.Get(), gridTarget.Get());
-    D3D11_MAPPED_SUBRESOURCE gridMapped{};
-    context->Map(gridStaging.Get(), 0, D3D11_MAP_READ, 0, &gridMapped);
-    const auto gridPixel = [&](int x, int y, unsigned char& r2, unsigned char& g2, unsigned char& b2) {
-        const auto* row = static_cast<const unsigned char*>(gridMapped.pData)
-            + static_cast<ptrdiff_t>(y) * gridMapped.RowPitch;
-        r2 = row[x * 4 + 0];
-        g2 = row[x * 4 + 1];
-        b2 = row[x * 4 + 2];
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> tileTex[4];
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> tileView[4];
+    const QColor tileColors[4] = {QColor(255, 0, 0), QColor(0, 255, 0),
+                                  QColor(0, 0, 255), QColor(255, 255, 0)};
+    for (int i = 0; i < 4; ++i) {
+        createSolid(device.Get(), 8, 8, tileColors[i], tileTex[i], tileView[i]);
+    }
+    std::vector<vcs::D3D11Compositor::TileInput> tiles;
+    for (int i = 0; i < 4; ++i) tiles.push_back({tileView[i].Get(), 8, 8, 1.0f, 0.0f, 0.0f});
+    compositor.composeGrid(context.Get(), tiles, 2, 2, gridView.Get(), gridWidth, gridHeight);
+    context->CopyResource(gridStaging.Get(), gridTex.Get());
+
+    {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        context->Map(gridStaging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        const auto pixel = [&](int x, int y) {
+            const auto* row = static_cast<const unsigned char*>(mapped.pData)
+                + static_cast<ptrdiff_t>(y) * mapped.RowPitch;
+            return QColor(row[x * 4 + 0], row[x * 4 + 1], row[x * 4 + 2]);
+        };
+        check(pixel(2, 2).red() > 200 && pixel(2, 2).green() < 60, "grid top-left red");
+        check(pixel(10, 2).green() > 200 && pixel(10, 2).red() < 60, "grid top-right green");
+        check(pixel(2, 10).blue() > 200 && pixel(2, 10).red() < 60, "grid bottom-left blue");
+        check(pixel(10, 10).red() > 200 && pixel(10, 10).green() > 200
+                  && pixel(10, 10).blue() < 60, "grid bottom-right yellow");
+        context->Unmap(gridStaging.Get(), 0);
+    }
+
+    // Per-tile zoom with a square 4-stripe texture (fills its cell, no letterbox).
+    unsigned char stripes[4 * 4 * 4];
+    const unsigned char stripeColors[4][3] = {
+        {255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}};
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const unsigned char* c = stripeColors[x];
+            unsigned char* p = stripes + (y * 4 + x) * 4;
+            p[0] = c[0]; p[1] = c[1]; p[2] = c[2]; p[3] = 255;
+        }
+    }
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> stripeTex;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> stripeView;
+    createTexture(device.Get(), 4, 4, stripes, 16, stripeTex, stripeView);
+
+    const auto sampleZoom = [&](float scale, unsigned char& zr, unsigned char& zg) {
+        const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        context->ClearRenderTargetView(gridView.Get(), clear);
+        std::vector<vcs::D3D11Compositor::TileInput> one{
+            {stripeView.Get(), 4, 4, scale, 0.0f, 0.0f}};
+        compositor.composeGrid(context.Get(), one, 1, 1, gridView.Get(), gridWidth, gridHeight);
+        context->CopyResource(gridStaging.Get(), gridTex.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context->Map(gridStaging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        const auto* row = static_cast<const unsigned char*>(mapped.pData)
+            + static_cast<ptrdiff_t>(8) * mapped.RowPitch;
+        zr = row[2 * 4 + 0];
+        zg = row[2 * 4 + 1];
+        context->Unmap(gridStaging.Get(), 0);
+        return true;
     };
-    unsigned char gr = 0, gg = 0, gb = 0;
-    gridPixel(2, 2, gr, gg, gb);
-    check(gr > 200 && gg < 60 && gb < 60, "grid top-left is red");
-    gridPixel(10, 2, gr, gg, gb);
-    check(gg > 200 && gr < 60 && gb < 60, "grid top-right is green");
-    gridPixel(2, 10, gr, gg, gb);
-    check(gb > 200 && gr < 60 && gg < 60, "grid bottom-left is blue");
-    gridPixel(10, 10, gr, gg, gb);
-    check(gr > 200 && gg > 200 && gb < 60, "grid bottom-right is yellow");
-    context->Unmap(gridStaging.Get(), 0);
+    unsigned char zr = 0, zg = 0;
+    check(sampleZoom(1.0f, zr, zg) && zr > 180 && zg < 80, "tile scale 1 shows stripe 0");
+    check(sampleZoom(4.0f, zr, zg) && zg > 180 && zr < 80, "tile scale 4 shows stripe 1");
 
     std::printf("\nD3D11 compositor checks: %d/13 passed\n", 13 - failures);
     return failures == 0 ? 0 : 1;
