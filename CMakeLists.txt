@@ -68,6 +68,7 @@ add_library(vcs_core STATIC
     src/render/d3d11_context.cpp
     src/render/d3d11_compositor.cpp
     src/render/unified_grid_view.cpp
+    src/render/hardware_frame_converter.cpp
     src/sync/master_clock.cpp
     src/sync/pts_mapper.cpp
     src/compare/roi_mapper.cpp
@@ -192,6 +193,10 @@ if(BUILD_TESTING)
     add_executable(test_unified_grid_widget tests/test_unified_grid_widget.cpp)
     target_link_libraries(test_unified_grid_widget PRIVATE vcs_core)
     add_test(NAME unified_grid_widget COMMAND test_unified_grid_widget)
+
+    add_executable(test_hardware_converter tests/test_hardware_converter.cpp)
+    target_link_libraries(test_hardware_converter PRIVATE vcs_core)
+    add_test(NAME hardware_converter COMMAND test_hardware_converter)
 
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)
