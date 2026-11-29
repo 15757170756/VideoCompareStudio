@@ -110,6 +110,73 @@ QImage CompareEngine::composeLinearDifference(
     return output;
 }
 
+QImage CompareEngine::composeLinearDifference16(
+    const QImage& reference,
+    const QImage& candidate,
+    double differenceGain,
+    const ViewTransform& referenceView,
+    const ViewTransform& candidateView,
+    DifferenceStats* statistics)
+{
+    if (reference.format() != QImage::Format_RGBA64
+        || candidate.format() != QImage::Format_RGBA64) {
+        return {};
+    }
+    const auto crop = [](const QImage& source, const ViewTransform& requested) {
+        ViewTransform view = requested;
+        view.normalize();
+        if (view.scale <= 1.000001) return source;
+        const int cropWidth = qMax(1, qRound(source.width() / view.scale));
+        const int cropHeight = qMax(1, qRound(source.height() / view.scale));
+        const int left = qBound(0,
+            qRound((0.5 + view.panX) * source.width() - cropWidth * 0.5),
+            qMax(0, source.width() - cropWidth));
+        const int top = qBound(0,
+            qRound((0.5 + view.panY) * source.height() - cropHeight * 0.5),
+            qMax(0, source.height() - cropHeight));
+        return source.copy(QRect(left, top, cropWidth, cropHeight));
+    };
+    const QImage a = crop(reference, referenceView);
+    const QImage b = crop(candidate, candidateView);
+    if (a.size() != b.size() || a.isNull()) {
+        return {};
+    }
+
+    const QSize size = a.size();
+    QImage output(size, QImage::Format_ARGB32);
+    const double gain = qBound(0.1, differenceGain, 32.0);
+    double sumAbs = 0.0;
+    double sumSquared = 0.0;
+    qint64 samples = 0;
+    for (int y = 0; y < size.height(); ++y) {
+        const auto* pa = reinterpret_cast<const QRgba64*>(a.constScanLine(y));
+        const auto* pb = reinterpret_cast<const QRgba64*>(b.constScanLine(y));
+        auto* po = reinterpret_cast<QRgb*>(output.scanLine(y));
+        for (int x = 0; x < size.width(); ++x) {
+            const quint16 ac[3] = {pa[x].red(), pa[x].green(), pa[x].blue()};
+            const quint16 bc[3] = {pb[x].red(), pb[x].green(), pb[x].blue()};
+            int out[3] = {0, 0, 0};
+            for (int channel = 0; channel < 3; ++channel) {
+                const double la = srgbToLinear(ac[channel] / 65535.0);
+                const double lb = srgbToLinear(bc[channel] / 65535.0);
+                const double difference = std::abs(la - lb);
+                sumAbs += difference;
+                sumSquared += difference * difference;
+                ++samples;
+                out[channel] = qRound(255.0 * linearToSrgb(difference * gain));
+            }
+            po[x] = qRgb(out[0], out[1], out[2]);
+        }
+    }
+    if (statistics) {
+        statistics->valid = samples > 0;
+        statistics->meanAbsoluteDifference = samples > 0 ? sumAbs / samples : 0.0;
+        const double mse = samples > 0 ? sumSquared / samples : 0.0;
+        statistics->psnrDb = mse > 1e-12 ? 10.0 * std::log10(1.0 / mse) : 99.0;
+    }
+    return output;
+}
+
 QImage CompareEngine::compose(
     const QImage& reference,
     const QImage& candidate,

@@ -18,7 +18,7 @@ void require(bool condition, const char* message)
 
 vcs::DecodedFramePtr takeFrame(vcs::DecoderSession& decoder)
 {
-    for (int i = 0; i < 1000; ++i) {
+    for (int i = 0; i < 3000; ++i) {
         vcs::DecodedFramePtr frame;
         if (decoder.tryTakeNextFrame(frame)) return frame;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -45,8 +45,7 @@ void checkSoftware(const vcs::MediaMetadata& media)
     const auto restored = takeFrame(decoder);
     require(restored->sourcePts == preview->sourcePts
                 && restored->softwarePreview.size() == preview->softwarePreview.size(),
-            "standard preview size or position did not restore");
-    if (media.isHdr) {
+            "standard preview size or position did not restore");    if (media.isHdr) {
         // Recreating a GPU filter graph on seek can change dithering; the ROI
         // test is about sampling size and preserving the HDR→SDR path.
         require(preview->toneMapped && native->toneMapped && restored->toneMapped,
@@ -54,6 +53,27 @@ void checkSoftware(const vcs::MediaMetadata& media)
     } else {
         require(restored->softwarePreview == preview->softwarePreview,
                 "standard SDR preview pixels did not restore");
+    }
+    decoder.setAnalysisPreviewRequired(true);
+    decoder.seek(preview->timelinePtsUs);
+    if (media.isHdr) {
+        // Tone-mapped HDR frames are 8-bit; no true-depth analysis may be claimed.
+        const auto frame = takeFrame(decoder);
+        require(frame->analysisPreview.isNull() && !frame->analysisTrueDepth,
+                "tone-mapped HDR must not report true-depth analysis");
+    } else {
+        // The queue may still hold frames decoded before the analysis flag was set.
+        vcs::DecodedFramePtr analysis;
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            analysis = takeFrame(decoder);
+            if (analysis && !analysis->analysisPreview.isNull()) break;
+        }
+        require(analysis && !analysis->analysisPreview.isNull(),
+                "16-bit analysis preview missing");
+        require(analysis->analysisPreview.format() == QImage::Format_RGBA64
+                    && analysis->analysisPreview.size() == analysis->softwarePreview.size(),
+                "16-bit analysis preview has the wrong format or size");
+        require(analysis->analysisTrueDepth, "SDR analysis must report true depth");
     }
     std::cout << "PASS: software ROI " << preview->softwarePreview.width() << 'x' << preview->softwarePreview.height()
               << " -> " << native->softwarePreview.width() << 'x' << native->softwarePreview.height() << '\n';

@@ -33,6 +33,17 @@ public:
         const ViewTransform& candidateView,
         DifferenceStats* statistics = nullptr);
 
+    // 16-bit RGBA64 operands: same linear-light maths without 8-bit
+    // quantisation. Returns an empty image when the inputs are not RGBA64 or
+    // their cropped sizes differ, so callers can fall back.
+    static QImage composeLinearDifference16(
+        const QImage& reference,
+        const QImage& candidate,
+        double differenceGain,
+        const ViewTransform& referenceView,
+        const ViewTransform& candidateView,
+        DifferenceStats* statistics = nullptr);
+
     static QImage compose(
         const QImage& reference,
         const QImage& candidate,

@@ -26,6 +26,10 @@ struct DecodedFrame {
     // instead of feeding the original HDR nativeFrame to the video processor.
     bool toneMapped = false;
     QImage softwarePreview;
+    // Optional 16-bit RGBA64 preview used only by high-precision Difference.
+    // analysisTrueDepth is false when it was derived from an 8-bit tone map.
+    QImage analysisPreview;
+    bool analysisTrueDepth = false;
     std::shared_ptr<AVFrame> nativeFrame;
 };
 

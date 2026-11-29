@@ -51,6 +51,9 @@ public:
     // Does not enable readback by itself. Only controls the size of a preview
     // already needed for software presentation or CPU comparison.
     bool setFullResolutionPreview(bool enabled);
+    // High-precision Difference input. Only generated for sources that already
+    // need a software preview; adds a 16-bit conversion of the same pixels.
+    void setAnalysisPreviewRequired(bool required);
 
     bool tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame);
     bool tryTakeNextFrame(DecodedFramePtr& frame);
@@ -111,6 +114,7 @@ private:
     std::atomic<qint64> lastQueuedPtsUs_{-1};
     std::atomic<bool> previewRequired_{false};
     std::atomic<bool> fullResolutionPreview_{false};
+    std::atomic<bool> analysisPreviewRequired_{false};
 
     mutable std::mutex statusMutex_;
     QString statusMessage_;
@@ -133,6 +137,7 @@ private:
     AVPacket* packet_ = nullptr;
     AVStream* videoStream_ = nullptr;
     SwsContext* swsContext_ = nullptr;
+    SwsContext* swsAnalysisContext_ = nullptr;
     int videoStreamIndex_ = -1;
     qint64 timestampOriginPts_ = 0;
     PtsMapper ptsMapper_;

@@ -938,6 +938,9 @@ void MainWindow::onCompareSettingsChanged(
     const int newTarget = qBound(0, targetSlot, MaxSources - 1);
     const bool pairChanged = newReference != referenceSlot_ || newTarget != targetSlot_;
     const bool modeChanged = mode != compareMode_;
+    const bool differenceToggled =
+        (mode == static_cast<int>(CompareMode::Difference))
+        != (compareMode_ == static_cast<int>(CompareMode::Difference));
     const bool enteringCompare = compareMode_ == static_cast<int>(CompareMode::Grid)
         && mode != static_cast<int>(CompareMode::Grid);
 
@@ -961,7 +964,7 @@ void MainWindow::onCompareSettingsChanged(
     // Only seek when a new source pair enters the comparison pipeline. Moving
     // the Wipe or Opacity slider must not repeatedly interrupt video playback.
     if (compareMode_ != static_cast<int>(CompareMode::Grid)
-        && (pairChanged || enteringCompare)) {
+        && (pairChanged || enteringCompare || differenceToggled)) {
         const qint64 masterPtsUs = static_cast<qint64>(masterClock_.currentTime() * 1000000.0);
         const int compareSlots[] = {referenceSlot_, targetSlot_};
         for (int slot : compareSlots) {
@@ -981,7 +984,10 @@ void MainWindow::onCompareSettingsChanged(
 void MainWindow::updatePreviewRequirements()
 {
     for (int i = 0; i < MaxSources; ++i) {
-        const bool needed = compareMode_ != static_cast<int>(CompareMode::Grid)
+        const bool differencePair = compareMode_ == static_cast<int>(CompareMode::Difference)
+        && (i == referenceSlot_ || i == targetSlot_) && slotLoaded_[i];
+    decoders_[i].setAnalysisPreviewRequired(differencePair);
+    const bool needed = compareMode_ != static_cast<int>(CompareMode::Grid)
             && (i == referenceSlot_ || i == targetSlot_)
             && slotLoaded_[i];
         decoders_[i].setPreviewRequired(needed);
@@ -1071,12 +1077,22 @@ void MainWindow::updateComparisonPreview()
     QImage output;
     if (compareMode_ == static_cast<int>(CompareMode::Difference)) {
         CompareEngine::DifferenceStats stats;
-        output = CompareEngine::composeLinearDifference(
-            reference->softwarePreview, candidate->softwarePreview, 4.0,
-            referenceView, targetView, &stats);
+        if (reference->analysisTrueDepth && candidate->analysisTrueDepth
+            && !reference->analysisPreview.isNull() && !candidate->analysisPreview.isNull()) {
+            output = CompareEngine::composeLinearDifference16(
+                reference->analysisPreview, candidate->analysisPreview, 4.0,
+                referenceView, targetView, &stats);
+        }
+        if (output.isNull()) {
+            output = CompareEngine::composeLinearDifference(
+                reference->softwarePreview, candidate->softwarePreview, 4.0,
+                referenceView, targetView, &stats);
+        }
         if (stats.valid) {
+            const bool precise = reference->analysisTrueDepth && candidate->analysisTrueDepth;
             statusBar()->showMessage(
-                QStringLiteral("Difference · linear-light MAE %1 · PSNR %2 dB · 8-bit preview")
+                QStringLiteral("Difference · %1 · MAE %2 · PSNR %3 dB")
+                    .arg(precise ? QStringLiteral("16-bit linear") : QStringLiteral("8-bit preview linear"))
                     .arg(stats.meanAbsoluteDifference, 0, 'f', 4)
                     .arg(stats.psnrDb, 0, 'f', 2),
                 3000);

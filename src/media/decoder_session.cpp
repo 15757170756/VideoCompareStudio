@@ -122,6 +122,10 @@ void DecoderSession::stop()
         sws_freeContext(swsContext_);
         swsContext_ = nullptr;
     }
+    if (swsAnalysisContext_) {
+        sws_freeContext(swsAnalysisContext_);
+        swsAnalysisContext_ = nullptr;
+    }
     videoStream_ = nullptr;
     videoStreamIndex_ = -1;
     if (toneMapper_) {
@@ -175,6 +179,11 @@ void DecoderSession::setPreviewRequired(bool required)
 bool DecoderSession::setFullResolutionPreview(bool enabled)
 {
     return fullResolutionPreview_.exchange(enabled) != enabled;
+}
+
+void DecoderSession::setAnalysisPreviewRequired(bool required)
+{
+    analysisPreviewRequired_.store(required);
 }
 
 void DecoderSession::step(int frameDelta, qint64 currentDisplayedPtsUs)
@@ -585,8 +594,33 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
                 destination, destinationStride);
             if (scaledRows == previewHeight) {
                 result->softwarePreview = std::move(preview);
-            } else {
-                error = QStringLiteral("sws_scale returned %1 rows; expected %2.")
+                // 16-bit analysis preview for high-precision Difference. This is
+                // true source depth only when the frame was not tone-mapped; an
+                // HDR frame has already passed through an 8-bit SDR filter.
+                if (analysisPreviewRequired_.load() && !toneMapped) {
+                    swsAnalysisContext_ = sws_getCachedContext(
+                        swsAnalysisContext_, previewSource->width, previewSource->height,
+                        sourceFormat, previewWidth, previewHeight, AV_PIX_FMT_RGBA64BE,
+                        SWS_BILINEAR | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
+                    if (swsAnalysisContext_) {
+                        sws_setColorspaceDetails(
+                            swsAnalysisContext_, coefficients, sourceRange, coefficients, 1,
+                            0, 1 << 16, 1 << 16);
+                        QImage analysis(previewWidth, previewHeight, QImage::Format_RGBA64);
+                        if (!analysis.isNull()) {
+                            uint8_t* analysisDst[4] = {analysis.bits(), nullptr, nullptr, nullptr};
+                            int analysisStride[4] = {
+                                static_cast<int>(analysis.bytesPerLine()), 0, 0, 0};
+                            if (sws_scale(swsAnalysisContext_, previewSource->data,
+                                          previewSource->linesize, 0, previewSource->height,
+                                          analysisDst, analysisStride) == previewHeight) {
+                                result->analysisPreview = std::move(analysis);
+                                result->analysisTrueDepth = true;
+                            }
+                        }
+                    }
+                }
+            } else {                error = QStringLiteral("sws_scale returned %1 rows; expected %2.")
                     .arg(scaledRows).arg(previewHeight);
                 if (transferredFrame) av_frame_free(&transferredFrame);
                 return {};

@@ -34,6 +34,27 @@ int main()
     assert(stats.valid && stats.psnrDb > 0.0 && stats.psnrDb < 20.0);
     assert(stats.meanAbsoluteDifference > 0.2 && stats.meanAbsoluteDifference < 0.25);
 
+    // 16-bit path: same maths without 8-bit quantisation of the operand.
+    QImage highA(2, 2, QImage::Format_RGBA64);
+    QImage highB(2, 2, QImage::Format_RGBA64);
+    highA.fill(Qt::black);
+    highB.fill(Qt::black);
+    for (int y = 0; y < 2; ++y) {
+        auto* line = reinterpret_cast<QRgba64*>(highA.scanLine(y));
+        for (int x = 0; x < 2; ++x) {
+            line[x] = QRgba64::fromRgba64(32768, 32768, 32768, 65535);
+        }
+    }
+    vcs::CompareEngine::DifferenceStats stats16;
+    const QImage linear16 = vcs::CompareEngine::composeLinearDifference16(
+        highA, highB, 1.0, {}, {}, &stats16);
+    assert(!linear16.isNull());
+    assert(linear16.pixelColor(0, 0).red() < 80);
+    assert(stats16.valid && stats16.meanAbsoluteDifference > 0.2
+           && stats16.meanAbsoluteDifference < 0.25);
+    // Non-RGBA64 input must be refused so the caller can fall back.
+    assert(vcs::CompareEngine::composeLinearDifference16(midA, midB, 1.0, {}, {}, nullptr).isNull());
+
     const QImage wipe = vcs::CompareEngine::compose(
         reference, candidate, vcs::CompareMode::Wipe, 0.5);
     assert(!wipe.isNull());
