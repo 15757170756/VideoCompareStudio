@@ -66,6 +66,7 @@ add_library(vcs_core STATIC
     src/media/hdr_tonemapper.cpp
     src/media/decoder_session.cpp
     src/render/d3d11_context.cpp
+    src/render/d3d11_compositor.cpp
     src/sync/master_clock.cpp
     src/sync/pts_mapper.cpp
     src/compare/roi_mapper.cpp
@@ -174,6 +175,10 @@ if(BUILD_TESTING)
     target_include_directories(test_hdr10_present PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_hdr10_present PRIVATE vcs_core Qt6::Widgets)
     add_test(NAME hdr10_present COMMAND test_hdr10_present)
+
+    add_executable(test_d3d11_compositor tests/test_d3d11_compositor.cpp)
+    target_link_libraries(test_d3d11_compositor PRIVATE vcs_core)
+    add_test(NAME d3d11_compositor COMMAND test_d3d11_compositor)
 
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)

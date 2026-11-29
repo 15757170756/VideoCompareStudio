@@ -1,0 +1,192 @@
+#include "render/d3d11_compositor.h"
+
+#include <d3dcompiler.h>
+
+#include <cstring>
+
+namespace vcs {
+namespace {
+
+constexpr char kCompositorShader[] = R"(
+struct VSOutput {
+    float4 position : SV_POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+Texture2D referenceTexture : register(t0);
+Texture2D candidateTexture : register(t1);
+SamplerState linearSampler : register(s0);
+
+cbuffer CompositeParams : register(b0) {
+    float splitPosition;
+    float3 padding;
+};
+
+VSOutput VSMain(uint vertexId : SV_VertexID) {
+    const float2 positions[3] = {
+        float2(-1.0, -1.0),
+        float2(-1.0,  3.0),
+        float2( 3.0, -1.0)
+    };
+    const float2 texCoords[3] = {
+        float2(0.0, 1.0),
+        float2(0.0, -1.0),
+        float2(2.0, 1.0)
+    };
+    VSOutput output;
+    output.position = float4(positions[vertexId], 0.0, 1.0);
+    output.uv = texCoords[vertexId];
+    return output;
+}
+
+float4 PSWipe(VSOutput input) : SV_TARGET {
+    if (input.uv.x < splitPosition) {
+        return referenceTexture.Sample(linearSampler, input.uv);
+    }
+    return candidateTexture.Sample(linearSampler, input.uv);
+}
+)";
+
+QString hresultText(HRESULT result)
+{
+    wchar_t* buffer = nullptr;
+    const DWORD length = FormatMessageW(
+        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM
+            | FORMAT_MESSAGE_IGNORE_INSERTS,
+        nullptr, static_cast<DWORD>(result), 0,
+        reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
+    QString text;
+    if (length && buffer) {
+        text = QString::fromWCharArray(buffer, static_cast<int>(length)).trimmed();
+    }
+    if (buffer) {
+        LocalFree(buffer);
+    }
+    if (text.isEmpty()) {
+        text = QStringLiteral("HRESULT 0x%1").arg(static_cast<quint32>(result), 8, 16, QLatin1Char('0'));
+    }
+    return text;
+}
+
+} // namespace
+
+D3D11Compositor::~D3D11Compositor() = default;
+
+bool D3D11Compositor::initialize(ID3D11Device* device, QString* error)
+{
+    if (!device) {
+        if (error) *error = QStringLiteral("No D3D11 device");
+        return false;
+    }
+    device_ = device;
+    return createShaders(error);
+}
+
+bool D3D11Compositor::createShaders(QString* error)
+{
+    Microsoft::WRL::ComPtr<ID3DBlob> vertexByteCode;
+    Microsoft::WRL::ComPtr<ID3DBlob> pixelByteCode;
+    Microsoft::WRL::ComPtr<ID3DBlob> errors;
+
+    HRESULT result = D3DCompile(
+        kCompositorShader, sizeof(kCompositorShader) - 1, "Composite.hlsl", nullptr, nullptr,
+        "VSMain", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        vertexByteCode.GetAddressOf(), errors.GetAddressOf());
+    if (FAILED(result)) {
+        if (error) *error = QStringLiteral("Vertex shader: %1").arg(hresultText(result));
+        return false;
+    }
+    errors.Reset();
+    result = D3DCompile(
+        kCompositorShader, sizeof(kCompositorShader) - 1, "Composite.hlsl", nullptr, nullptr,
+        "PSWipe", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        pixelByteCode.GetAddressOf(), errors.GetAddressOf());
+    if (FAILED(result)) {
+        if (error) {
+            *error = errors ? QString::fromLocal8Bit(
+                static_cast<const char*>(errors->GetBufferPointer()),
+                static_cast<int>(errors->GetBufferSize()))
+                            : QStringLiteral("Pixel shader: %1").arg(hresultText(result));
+        }
+        return false;
+    }
+    result = device_->CreateVertexShader(
+        vertexByteCode->GetBufferPointer(), vertexByteCode->GetBufferSize(),
+        nullptr, vertexShader_.GetAddressOf());
+    if (SUCCEEDED(result)) {
+        result = device_->CreatePixelShader(
+            pixelByteCode->GetBufferPointer(), pixelByteCode->GetBufferSize(),
+            nullptr, wipeShader_.GetAddressOf());
+    }
+    if (FAILED(result)) {
+        if (error) *error = QStringLiteral("Create shaders: %1").arg(hresultText(result));
+        return false;
+    }
+
+    D3D11_SAMPLER_DESC samplerDescription{};
+    samplerDescription.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    samplerDescription.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDescription.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDescription.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDescription.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(device_->CreateSamplerState(&samplerDescription, sampler_.GetAddressOf()))) {
+        if (error) *error = QStringLiteral("Create sampler failed");
+        return false;
+    }
+
+    D3D11_BUFFER_DESC constantDescription{};
+    constantDescription.ByteWidth = 16;
+    constantDescription.Usage = D3D11_USAGE_DYNAMIC;
+    constantDescription.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    constantDescription.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    return SUCCEEDED(device_->CreateBuffer(
+        &constantDescription, nullptr, constants_.GetAddressOf()));
+}
+
+bool D3D11Compositor::compose(
+    ID3D11DeviceContext* context,
+    ID3D11ShaderResourceView* reference,
+    ID3D11ShaderResourceView* candidate,
+    ID3D11RenderTargetView* target,
+    Mode mode,
+    float wipePosition,
+    int outputWidth,
+    int outputHeight)
+{
+    Q_UNUSED(mode);
+    if (!context || !reference || !candidate || !target || !vertexShader_ || !wipeShader_) {
+        return false;
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        return false;
+    }
+    struct Constants {
+        float split;
+        float padding[3];
+    } constants{qBound(0.0f, wipePosition, 1.0f), {0.0f, 0.0f, 0.0f}};
+    std::memcpy(mapped.pData, &constants, sizeof(constants));
+    context->Unmap(constants_.Get(), 0);
+
+    D3D11_VIEWPORT viewport{};
+    viewport.Width = static_cast<float>(qMax(1, outputWidth));
+    viewport.Height = static_cast<float>(qMax(1, outputHeight));
+    viewport.MaxDepth = 1.0f;
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->VSSetShader(vertexShader_.Get(), nullptr, 0);
+    context->PSSetShader(wipeShader_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* views[2] = {reference, candidate};
+    context->PSSetShaderResources(0, 2, views);
+    ID3D11SamplerState* sampler = sampler_.Get();
+    context->PSSetSamplers(0, 1, &sampler);
+    ID3D11Buffer* buffer = constants_.Get();
+    context->PSSetConstantBuffers(0, 1, &buffer);
+    context->Draw(3, 0);
+    ID3D11ShaderResourceView* nullViews[2] = {nullptr, nullptr};
+    context->PSSetShaderResources(0, 2, nullViews);
+    return true;
+}
+
+} // namespace vcs

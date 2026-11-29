@@ -1,0 +1,138 @@
+#include "render/d3d11_compositor.h"
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <cstdio>
+#include <vector>
+
+namespace {
+bool createColorTexture(ID3D11Device* device, int width, int height,
+                        unsigned char r, unsigned char g, unsigned char b,
+                        Microsoft::WRL::ComPtr<ID3D11Texture2D>& texture,
+                        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& view)
+{
+    std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 4);
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+        pixels[i + 0] = r;
+        pixels[i + 1] = g;
+        pixels[i + 2] = b;
+        pixels[i + 3] = 255;
+    }
+    D3D11_TEXTURE2D_DESC description{};
+    description.Width = static_cast<UINT>(width);
+    description.Height = static_cast<UINT>(height);
+    description.MipLevels = 1;
+    description.ArraySize = 1;
+    description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    description.SampleDesc.Count = 1;
+    description.Usage = D3D11_USAGE_IMMUTABLE;
+    description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data{};
+    data.pSysMem = pixels.data();
+    data.SysMemPitch = static_cast<UINT>(width) * 4;
+    if (FAILED(device->CreateTexture2D(&description, &data, texture.GetAddressOf()))) {
+        return false;
+    }
+    return SUCCEEDED(device->CreateShaderResourceView(
+        texture.Get(), nullptr, view.GetAddressOf()));
+}
+}
+
+int main()
+{
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    const HRESULT created = D3D11CreateDevice(
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+        D3D11_SDK_VERSION, device.GetAddressOf(), &level, context.GetAddressOf());
+    if (FAILED(created)) {
+        std::printf("SKIP: no D3D11 device (0x%08lx)\n", static_cast<unsigned long>(created));
+        return 0;
+    }
+
+    constexpr int width = 8;
+    constexpr int height = 4;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> redTexture, greenTexture, targetTexture;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> redView, greenView;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> targetView;
+    if (!createColorTexture(device.Get(), width, height, 255, 0, 0, redTexture, redView)
+        || !createColorTexture(device.Get(), width, height, 0, 255, 0, greenTexture, greenView)) {
+        std::printf("FAIL: could not create source textures\n");
+        return 1;
+    }
+
+    D3D11_TEXTURE2D_DESC targetDescription{};
+    targetDescription.Width = width;
+    targetDescription.Height = height;
+    targetDescription.MipLevels = 1;
+    targetDescription.ArraySize = 1;
+    targetDescription.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    targetDescription.SampleDesc.Count = 1;
+    targetDescription.Usage = D3D11_USAGE_DEFAULT;
+    targetDescription.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(device->CreateTexture2D(&targetDescription, nullptr, targetTexture.GetAddressOf()))
+        || FAILED(device->CreateRenderTargetView(
+            targetTexture.Get(), nullptr, targetView.GetAddressOf()))) {
+        std::printf("FAIL: could not create target texture\n");
+        return 1;
+    }
+
+    vcs::D3D11Compositor compositor;
+    QString error;
+    if (!compositor.initialize(device.Get(), &error)) {
+        std::printf("FAIL: compositor init: %s\n", error.toUtf8().constData());
+        return 1;
+    }
+
+    D3D11_TEXTURE2D_DESC stagingDescription = targetDescription;
+    stagingDescription.Usage = D3D11_USAGE_STAGING;
+    stagingDescription.BindFlags = 0;
+    stagingDescription.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&stagingDescription, nullptr, staging.GetAddressOf()))) {
+        std::printf("FAIL: could not create staging texture\n");
+        return 1;
+    }
+
+    const auto pixelAt = [&](int x, int y, unsigned char& r, unsigned char& g, unsigned char& b) {
+        context->CopyResource(staging.Get(), targetTexture.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+            return false;
+        }
+        const auto* row = static_cast<const unsigned char*>(mapped.pData)
+            + static_cast<ptrdiff_t>(y) * mapped.RowPitch;
+        r = row[x * 4 + 0];
+        g = row[x * 4 + 1];
+        b = row[x * 4 + 2];
+        context->Unmap(staging.Get(), 0);
+        return true;
+    };
+
+    int failures = 0;
+    const auto check = [&](bool condition, const char* label) {
+        std::printf("%s  %s\n", condition ? "PASS" : "FAIL", label);
+        if (!condition) ++failures;
+    };
+
+    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
+                       vcs::D3D11Compositor::Mode::Wipe, 0.5f, width, height);
+    unsigned char r = 0, g = 0, b = 0;
+    check(pixelAt(1, 1, r, g, b) && r > 200 && g < 60 && b < 60,
+          "wipe 0.5 left half is the reference (red)");
+    check(pixelAt(6, 1, r, g, b) && g > 200 && r < 60 && b < 60,
+          "wipe 0.5 right half is the candidate (green)");
+
+    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
+                       vcs::D3D11Compositor::Mode::Wipe, 0.0f, width, height);
+    check(pixelAt(2, 2, r, g, b) && g > 200 && r < 60, "wipe 0 shows only the candidate");
+
+    compositor.compose(context.Get(), redView.Get(), greenView.Get(), targetView.Get(),
+                       vcs::D3D11Compositor::Mode::Wipe, 1.0f, width, height);
+    check(pixelAt(6, 2, r, g, b) && r > 200 && g < 60, "wipe 1 shows only the reference");
+
+    std::printf("\nD3D11 compositor checks: %d/4 passed\n", 4 - failures);
+    return failures == 0 ? 0 : 1;
+}
