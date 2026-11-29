@@ -536,6 +536,7 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
     result->pixelFormat = frame->format;
     result->hardwareFrame = frame->format == AV_PIX_FMT_D3D11;
     result->toneMapped = toneMapped;
+    result->toneMappedHdr10 = toneMapped && frame->format == AV_PIX_FMT_X2RGB10LE;
 
     qint64 sourcePts = frame->best_effort_timestamp;
     if (sourcePts == AV_NOPTS_VALUE) {

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <utility>
 #include <dxgi.h>
+#include <dxgi1_6.h>
 #include <windows.h>
 
 extern "C" {
@@ -120,6 +121,24 @@ bool D3D11VideoWidget::fillMode() const
     return fillMode_;
 }
 
+void D3D11VideoWidget::setHdr10Output(bool enabled)
+{
+    if (hdr10Requested_ == enabled) {
+        return;
+    }
+    hdr10Requested_ = enabled;
+    hdr10Active_ = false;
+    swapChain_.Reset();
+    renderTargetView_.Reset();
+    swapChainFailed_ = false;
+    update();
+}
+
+bool D3D11VideoWidget::hdr10Active() const
+{
+    return hdr10Active_;
+}
+
 void D3D11VideoWidget::setViewTransformCallback(
     std::function<void(const ViewTransform&)> callback)
 {
@@ -175,6 +194,13 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
     // dark clear so the default white HWND background never shows through.
     if (!ensureSwapChain() || !createRenderTarget()) {
         return;
+    }
+
+    if (hdr10Active_ && comparisonImage_.isNull() && currentFrame_
+        && currentFrame_->toneMappedHdr10 && currentFrame_->nativeFrame) {
+        if (renderPqFrame(currentFrame_->nativeFrame.get())) {
+            return;
+        }
     }
 
     if (!comparisonImage_.isNull()) {
@@ -346,7 +372,8 @@ bool D3D11VideoWidget::ensureSwapChain()
     DXGI_SWAP_CHAIN_DESC1 description{};
     description.Width = static_cast<UINT>(qMax(1, width()));
     description.Height = static_cast<UINT>(qMax(1, height()));
-    description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    description.Format = hdr10Requested_ ? DXGI_FORMAT_R10G10B10A2_UNORM
+                                         : DXGI_FORMAT_B8G8R8A8_UNORM;
     description.SampleDesc.Count = 1;
     description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     description.BufferCount = 2;
@@ -363,6 +390,28 @@ bool D3D11VideoWidget::ensureSwapChain()
         return false;
     }
     factory->MakeWindowAssociation(reinterpret_cast<HWND>(winId()), DXGI_MWA_NO_ALT_ENTER);
+    hdr10Active_ = false;
+    if (hdr10Requested_) {
+        Microsoft::WRL::ComPtr<IDXGISwapChain3> swapChain3;
+        if (SUCCEEDED(swapChain_.As(&swapChain3))) {
+            UINT support = 0;
+            if (SUCCEEDED(swapChain3->CheckColorSpaceSupport(
+                    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, &support))
+                && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0
+                && SUCCEEDED(swapChain3->SetColorSpace1(
+                    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020))) {
+                hdr10Active_ = true;
+            }
+        }
+        if (!hdr10Active_) {
+            // The output cannot present HDR10: recreate the swap chain in SDR
+            // rather than presenting PQ values in an SDR colour space.
+            hdr10Requested_ = false;
+            swapChain_.Reset();
+            renderTargetView_.Reset();
+            return ensureSwapChain();
+        }
+    }
     return createRenderTarget();
 }
 
@@ -621,6 +670,83 @@ void D3D11VideoWidget::drawOverlay()
     fullViewport.Height = static_cast<float>(qMax(1, boxHeight));
     fullViewport.MaxDepth = 1.0f;
     immediate->RSSetViewports(1, &fullViewport);
+}
+
+bool D3D11VideoWidget::renderPqFrame(const AVFrame* frame)
+{
+    if (!frame || frame->format != AV_PIX_FMT_X2RGB10LE || frame->width <= 0
+        || frame->height <= 0 || !createSoftwarePipeline()) {
+        return false;
+    }
+    if (!ensureSwapChain() || !createRenderTarget() || !renderTargetView_) {
+        return false;
+    }
+    ID3D11Device* device = context_->device();
+    ID3D11DeviceContext* immediate = context_->immediateContext();
+    if (!device || !immediate) {
+        return false;
+    }
+    if (!pqTexture_ || pqTextureWidth_ != frame->width || pqTextureHeight_ != frame->height) {
+        pqTextureView_.Reset();
+        pqTexture_.Reset();
+        D3D11_TEXTURE2D_DESC description{};
+        description.Width = static_cast<UINT>(frame->width);
+        description.Height = static_cast<UINT>(frame->height);
+        description.MipLevels = 1;
+        description.ArraySize = 1;
+        description.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+        description.SampleDesc.Count = 1;
+        description.Usage = D3D11_USAGE_DEFAULT;
+        description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device->CreateTexture2D(&description, nullptr, pqTexture_.GetAddressOf()))) {
+            return false;
+        }
+        if (FAILED(device->CreateShaderResourceView(
+                pqTexture_.Get(), nullptr, pqTextureView_.GetAddressOf()))) {
+            return false;
+        }
+        pqTextureWidth_ = frame->width;
+        pqTextureHeight_ = frame->height;
+    }
+    immediate->UpdateSubresource(pqTexture_.Get(), 0, nullptr, frame->data[0],
+                                 static_cast<UINT>(frame->linesize[0]), 0);
+
+    const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    immediate->ClearRenderTargetView(renderTargetView_.Get(), clear);
+    immediate->OMSetRenderTargets(1, renderTargetView_.GetAddressOf(), nullptr);
+    const double aspect = static_cast<double>(frame->width) / qMax(1, frame->height);
+    const double widgetAspect = static_cast<double>(qMax(1, width())) / qMax(1, height());
+    D3D11_VIEWPORT viewport{};
+    if (widgetAspect > aspect) {
+        viewport.Height = static_cast<float>(qMax(1, height()));
+        viewport.Width = static_cast<float>(viewport.Height * aspect);
+        viewport.TopLeftX = (static_cast<float>(width()) - viewport.Width) * 0.5f;
+    } else {
+        viewport.Width = static_cast<float>(qMax(1, width()));
+        viewport.Height = static_cast<float>(viewport.Width / aspect);
+        viewport.TopLeftY = (static_cast<float>(height()) - viewport.Height) * 0.5f;
+    }
+    viewport.MaxDepth = 1.0f;
+    immediate->RSSetViewports(1, &viewport);
+    immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    immediate->VSSetShader(vertexShader_.Get(), nullptr, 0);
+    immediate->PSSetShader(pixelShader_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* resource = pqTextureView_.Get();
+    immediate->PSSetShaderResources(0, 1, &resource);
+    ID3D11SamplerState* sampler = sampler_.Get();
+    immediate->PSSetSamplers(0, 1, &sampler);
+    immediate->Draw(3, 0);
+    ID3D11ShaderResourceView* nullView = nullptr;
+    immediate->PSSetShaderResources(0, 1, &nullView);
+
+    const HRESULT presentResult = swapChain_->Present(1, 0);
+    if (FAILED(presentResult)) {
+        setRenderError(QStringLiteral("HDR10 swap-chain present failed: %1")
+                           .arg(hresultText(presentResult)));
+        return false;
+    }
+    renderStatus_ = QStringLiteral("HDR10 PQ frame presented (R10G10B10A2)");
+    return true;
 }
 
 bool D3D11VideoWidget::renderSoftwareImage(const QImage& sourceImage, bool applyViewTransform)

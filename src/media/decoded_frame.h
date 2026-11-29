@@ -25,6 +25,9 @@ struct DecodedFrame {
     // of an HDR (PQ/HLG) source frame. The renderer must present this preview
     // instead of feeding the original HDR nativeFrame to the video processor.
     bool toneMapped = false;
+    // True when nativeFrame holds a 10-bit HDR10 PQ (X2RGB10LE) tone-mapped
+    // frame instead of an 8-bit SDR preview.
+    bool toneMappedHdr10 = false;
     QImage softwarePreview;
     // Optional 16-bit RGBA64 preview used only by high-precision Difference.
     // analysisTrueDepth is false when it was derived from an 8-bit tone map.

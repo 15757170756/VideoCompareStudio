@@ -34,6 +34,10 @@ public:
     ViewTransform viewTransform() const;
     void setFillMode(bool fill);
     bool fillMode() const;
+    // Requests HDR10 presentation (R10G10B10A2 + G2084/P2020 colour space).
+    // Falls back to SDR if the output does not support the colour space.
+    void setHdr10Output(bool enabled);
+    bool hdr10Active() const;
     void setViewTransformCallback(std::function<void(const ViewTransform&)> callback);
     QString renderStatus() const;
 
@@ -51,6 +55,7 @@ private:
     bool createRenderTarget();
     bool createSoftwarePipeline();
     bool renderSoftwareImage(const QImage& image, bool applyViewTransform = true);
+    bool renderPqFrame(const AVFrame* frame);
     bool renderHardwareFrame(const AVFrame* frame);
     bool ensureVideoProcessor(ID3D11Texture2D* sourceTexture, const D3D11_TEXTURE2D_DESC& sourceDesc);
     void releaseVideoProcessor();
@@ -70,8 +75,13 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> overlayTexture_;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlayTextureView_;
-    Microsoft::WRL::ComPtr<ID3D11BlendState> overlayBlend_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlayTextureView_;    Microsoft::WRL::ComPtr<ID3D11BlendState> overlayBlend_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> pqTexture_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pqTextureView_;
+    int pqTextureWidth_ = 0;
+    int pqTextureHeight_ = 0;
+    bool hdr10Requested_ = false;
+    bool hdr10Active_ = false;
     int overlayTextureWidth_ = 0;
     int overlayTextureHeight_ = 0;
 

@@ -140,6 +140,9 @@ void VideoTile::setMedia(const MediaMetadata& metadata)
 
 void VideoTile::setFrame(const DecodedFramePtr& frame)
 {
+    if (previewWidget_) {
+        previewWidget_->setHdr10Output(frame && frame->toneMappedHdr10);
+    }
     previewWidget_->setFrame(frame);
 }
 

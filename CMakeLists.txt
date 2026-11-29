@@ -167,6 +167,14 @@ if(BUILD_TESTING)
     add_executable(test_native_roi tests/test_native_roi.cpp)
     target_link_libraries(test_native_roi PRIVATE vcs_core)
 
+    add_executable(test_hdr10_present
+        tests/test_hdr10_present.cpp
+        src/render/d3d11_video_widget.cpp
+    )
+    target_include_directories(test_hdr10_present PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_hdr10_present PRIVATE vcs_core Qt6::Widgets)
+    add_test(NAME hdr10_present COMMAND test_hdr10_present)
+
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)
     add_test(NAME compare_engine COMMAND test_compare_engine)

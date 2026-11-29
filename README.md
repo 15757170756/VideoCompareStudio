@@ -39,7 +39,7 @@ The source tree contains:
 - D3D11 video presentation and an initial software fallback/preview path.
 - Per-tile decoder-path indicator: `GPU decode · D3D11VA`, `CPU decode · software` or `Proxy preview`.
 - HDR (PQ/HLG, including a Dolby Vision Profile 8 HLG base layer) is tone-mapped to SDR BT.709 for the preview through an FFmpeg `libplacebo` filter graph (BT.2390), with `AVFilter` added to the runtime dependencies. HDR sources use software decode and report `CPU decode · software · HDR→SDR`.
-- The decoder can target **HDR10 (PQ BT.2020 10-bit, X2RGB10LE)** instead of the SDR preview; frame-level format and size are verified. Presentation to an HDR swap chain is not implemented yet, so the UI still shows the SDR tone map.
+- The decoder can target **HDR10 (PQ BT.2020 10-bit, X2RGB10LE)** and the tile can present it through an **R10G10B10A2 swap chain with the HDR10 colour space**; if the output rejects that colour space the widget falls back to the SDR swap chain. Verified programmatically (`hdr10_present` test); visual HDR grading on an HDR display is still unverified, and the UI keeps HDR output modes disabled while the output reports SDR.
 - The Color tab reports the DXGI output's current HDR capability (e.g. `Display: SDR only · max 270 nits`). HDR scRGB / HDR10 output modes are disabled when the output is not in an HDR colour space; this is a capability probe, not an HDR rendering path.
 - HDR inspector controls and static input signal summary. The tone-map selector (auto / BT.2390 / BT.2446 A / Hable / Mobius) drives the libplacebo graph; output mode and target peak remain preferences.
 
