@@ -78,9 +78,9 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
   - Preserve independent source decode and ROI transforms.
 - [ ] **P2.5 — Wipe / Overlay / Blink validation**
   - Verify correct transform alignment, aspect ratio, alpha behavior, resize and playback continuity.
-- [ ] **P2.6 — Per-tile resolution/zoom overlay**
+- [x] **P2.6 — Per-tile resolution/zoom overlay**
   - Show source resolution, displayed video area, box/source percentage and active zoom at the top of every tile.
-  - Blocked: QLabel/tooltip text updates inside a tile hosting a native D3D child intermittently crash Qt 6.8 (LIM-012). A first attempt to render the text with a D3D texture pass was reverted after reproducing the same fail-fast crash. Implement native DirectWrite/GDI text in the D3D renderer next.
+  - Done 2026-11-29: rendered inside the D3D11 swap chain (GDI `DrawTextW` bitmap → dynamic texture → existing shader + alpha blend, before Present). QLabel/tooltip/layered-window attempts crashed Qt 6.8 (LIM-012); the D3D-in-swapchain path is stable (12/12 launches).
 - [ ] **P2.7 — Per-source drag seek**
   - Give each tile its own draggable seek/offset bar so frame 100 of A can be aligned with frame 120 of B by dragging, without the global timeline.
   - Must define how per-source offsets interact with the master clock, start frames and A/B flicker before implementation.

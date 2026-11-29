@@ -41,7 +41,7 @@ Status vocabulary:
 | Drag & drop into a specific tile | Verified | Synthetic `QDropEvent` test (`video_tile_drop`) plus slot-targeted loading; empty tiles show a drop hint |
 | Independent zoom/pan control | Verified | `Link zoom/pan` in the media panel (synced with the Inspector View tab); tile A zoomed to 1.15× while tile B stayed 1.00× |
 | Application icon | Added | `resources/app_icon.ico` embedded in the exe; PNG window icon via a Qt resource |
-| Per-tile resolution/zoom readout | Not implemented | QLabel/tooltip text updates and a D3D text-overlay attempt both caused intermittent Qt/D3D crashes; a native DirectWrite/GDI pass is required (LIM-012) |
+| Per-tile resolution/zoom readout | Verified | Drawn inside the D3D11 swap chain via GDI bitmap + existing shader (no Qt text, no HWND); shows source → display area, % of source, zoom ×, visible region. 12/12 launches |
 | Standard transport controls | Verified | System play/pause/step icons, compact bottom bar, styled sliders/scrollbars |
 | Collapsible panels + fullscreen | Verified | Top toolbar toggles Media/Inspector/Timeline; F11/Esc enters/exits video-only fullscreen |
 | Per-source drag seek | Not implemented | Alignment currently uses per-source start frames in the Sync tab |

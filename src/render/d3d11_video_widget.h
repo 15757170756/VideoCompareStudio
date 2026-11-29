@@ -53,6 +53,8 @@ private:
     bool ensureVideoProcessor(ID3D11Texture2D* sourceTexture, const D3D11_TEXTURE2D_DESC& sourceDesc);
     void releaseVideoProcessor();
     void setRenderError(const QString& message);
+    bool ensureOverlayResources(const unsigned char* bits, int width, int height);
+    void drawOverlay();
 
     D3D11Context* context_ = nullptr;
     DecodedFramePtr currentFrame_;
@@ -65,6 +67,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> overlayTexture_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlayTextureView_;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> overlayBlend_;
+    int overlayTextureWidth_ = 0;
+    int overlayTextureHeight_ = 0;
 
     Microsoft::WRL::ComPtr<ID3D11VideoDevice> videoDevice_;
     Microsoft::WRL::ComPtr<ID3D11VideoContext> videoContext_;

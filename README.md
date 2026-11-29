@@ -48,7 +48,7 @@ The source tree contains:
 - HDR preview is an SDR BT.709 tone map only. Dolby Vision RPUs are not parsed or validated, HDR10+/CUVA metadata is not applied, and HDR/scRGB output modes are not implemented; the inspector output/target controls remain preferences.
 - The HDR tone map runs on decoded system-memory frames, so HDR sources use software decode. On the verified RTX 4060 Ti, a 4K60 HLG source tone-maps slower than real time (`ffmpeg` reference: ~45 fps for the complete decode + BT.2390 + BGRA output chain, 2026-11-29), so single-source HDR playback falls behind the master clock. This is a preview only; it is not a proxy for reference-grade HDR review.
 - DV Profile 8 decodes and its HLG base layer is tone-mapped; see [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md).
-- A live per-tile resolution/zoom readout is not implemented: updating QLabel text or tooltips inside a tile that hosts a native D3D child intermittently crashed Qt 6.8 in this environment. It needs a native DirectWrite/GDI text pass; see `BUGS.md` LIM-012.
+- Each tile shows a top-centre readout (source resolution → displayed video area, area/source %, zoom ×, visible region) rendered inside the D3D11 swap chain with GDI text.
 - Per-source drag-seek bars are not implemented yet; alignment currently uses per-source start frames in the Sync tab.
 - Black bars around a video are normal aspect-fit letterboxing; the renderer never stretches the source.
 - Keep 4K60 sources on an SSD. Four/eight simultaneous 4K60 streams exceed a mechanical HDD's read throughput; the portable app location itself does not need to be on the SSD.

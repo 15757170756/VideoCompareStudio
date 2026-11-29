@@ -11,8 +11,10 @@
 #include <d3dcompiler.h>
 #include <cstdint>
 #include <cmath>
+#include <cstring>
 #include <utility>
 #include <dxgi.h>
+#include <windows.h>
 
 extern "C" {
 #include <libavutil/frame.h>
@@ -423,6 +425,190 @@ bool D3D11VideoWidget::createSoftwarePipeline()
     return true;
 }
 
+bool D3D11VideoWidget::ensureOverlayResources(const unsigned char* bits, int width, int height)
+{
+    if (!context_ || !bits || width <= 0 || height <= 0) {
+        return false;
+    }
+    ID3D11Device* device = context_->device();
+    ID3D11DeviceContext* immediate = context_->immediateContext();
+    if (!device || !immediate) {
+        return false;
+    }
+
+    if (!overlayBlend_) {
+        D3D11_BLEND_DESC blend{};
+        auto& target = blend.RenderTarget[0];
+        target.BlendEnable = TRUE;
+        target.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+        target.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        target.BlendOp = D3D11_BLEND_OP_ADD;
+        target.SrcBlendAlpha = D3D11_BLEND_ONE;
+        target.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(device->CreateBlendState(&blend, overlayBlend_.GetAddressOf()))) {
+            return false;
+        }
+    }
+
+    if (!overlayTexture_ || overlayTextureWidth_ != width || overlayTextureHeight_ != height) {
+        overlayTexture_.Reset();
+        overlayTextureView_.Reset();
+        D3D11_TEXTURE2D_DESC description{};
+        description.Width = static_cast<UINT>(width);
+        description.Height = static_cast<UINT>(height);
+        description.MipLevels = 1;
+        description.ArraySize = 1;
+        description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        description.SampleDesc.Count = 1;
+        description.Usage = D3D11_USAGE_DYNAMIC;
+        description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        description.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(device->CreateTexture2D(&description, nullptr, overlayTexture_.GetAddressOf()))) {
+            return false;
+        }
+        if (FAILED(device->CreateShaderResourceView(
+                overlayTexture_.Get(), nullptr, overlayTextureView_.GetAddressOf()))) {
+            return false;
+        }
+        overlayTextureWidth_ = width;
+        overlayTextureHeight_ = height;
+    }
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(immediate->Map(overlayTexture_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        return false;
+    }
+    const int stride = width * 4;
+    for (int row = 0; row < height; ++row) {
+        std::memcpy(static_cast<unsigned char*>(mapped.pData) + row * mapped.RowPitch,
+                    bits + row * stride, static_cast<size_t>(stride));
+    }
+    immediate->Unmap(overlayTexture_.Get(), 0);
+    return true;
+}
+
+void D3D11VideoWidget::drawOverlay()
+{
+    if (!context_ || !context_->isInitialized() || !swapChain_ || !currentFrame_) {
+        return;
+    }
+    const int sourceWidth = currentFrame_->width;
+    const int sourceHeight = currentFrame_->height;
+    const int boxWidth = width();
+    const int boxHeight = height();
+    if (sourceWidth <= 0 || sourceHeight <= 0 || boxWidth <= 0 || boxHeight <= 0) {
+        return;
+    }
+
+    const double sourceAspect = static_cast<double>(sourceWidth) / sourceHeight;
+    const double boxAspect = static_cast<double>(boxWidth) / boxHeight;
+    int contentWidth = boxWidth;
+    int contentHeight = boxHeight;
+    if (boxAspect > sourceAspect) {
+        contentWidth = qRound(boxHeight * sourceAspect);
+    } else {
+        contentHeight = qRound(boxWidth / sourceAspect);
+    }
+    const double percent = 100.0 * contentWidth / sourceWidth;
+    const double zoom = viewTransform_.scale;
+    QString text = QStringLiteral("%1×%2 → %3×%4 · %5% · %6×")
+        .arg(sourceWidth)
+        .arg(sourceHeight)
+        .arg(contentWidth)
+        .arg(contentHeight)
+        .arg(percent, 0, 'f', 1)
+        .arg(zoom, 0, 'f', 2);
+    if (zoom > 1.0001) {
+        text += QStringLiteral(" · region %1×%2")
+            .arg(qMax(1, qRound(sourceWidth / zoom)))
+            .arg(qMax(1, qRound(sourceHeight / zoom)));
+    }
+    const std::wstring wideText = text.toStdWString();
+
+    const int stripWidth = boxWidth;
+    const int stripHeight = 26;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = stripWidth;
+    info.bmiHeader.biHeight = -stripHeight;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    HDC screen = GetDC(nullptr);
+    HDC memory = CreateCompatibleDC(screen);
+    void* bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!memory || !bitmap || !bits) {
+        if (bitmap) DeleteObject(bitmap);
+        if (memory) DeleteDC(memory);
+        if (screen) ReleaseDC(nullptr, screen);
+        return;
+    }
+    HGDIOBJ oldBitmap = SelectObject(memory, bitmap);
+    std::memset(bits, 0, static_cast<size_t>(stripWidth) * stripHeight * 4);
+    SetBkMode(memory, TRANSPARENT);
+    SetTextColor(memory, RGB(240, 245, 252));
+    HFONT font = CreateFontW(-16, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(memory, font);
+    RECT rectangle{0, 0, stripWidth, stripHeight};
+    DrawTextW(memory, wideText.c_str(), -1, &rectangle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(memory, oldFont);
+    DeleteObject(font);
+
+    auto* pixels = reinterpret_cast<unsigned int*>(bits);
+    const int pixelCount = stripWidth * stripHeight;
+    for (int i = 0; i < pixelCount; ++i) {
+        const unsigned int value = pixels[i];
+        if ((value & 0x00ffffffu) != 0) {
+            pixels[i] = (value & 0x00ffffffu) | 0xff000000u;
+        }
+    }
+
+    const bool uploaded = ensureOverlayResources(static_cast<const unsigned char*>(bits),
+                                                 stripWidth, stripHeight);
+
+    SelectObject(memory, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(memory);
+    ReleaseDC(nullptr, screen);
+
+    if (!uploaded || !overlayTextureView_ || !overlayBlend_ || !createSoftwarePipeline()) {
+        return;
+    }
+
+    ID3D11DeviceContext* immediate = context_->immediateContext();
+    ID3D11RenderTargetView* renderTarget = renderTargetView_.Get();
+    immediate->OMSetRenderTargets(1, &renderTarget, nullptr);
+    D3D11_VIEWPORT viewport{};
+    viewport.Width = static_cast<float>(stripWidth);
+    viewport.Height = static_cast<float>(stripHeight);
+    viewport.MaxDepth = 1.0f;
+    immediate->RSSetViewports(1, &viewport);
+    immediate->VSSetShader(vertexShader_.Get(), nullptr, 0);
+    immediate->PSSetShader(pixelShader_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* resource = overlayTextureView_.Get();
+    immediate->PSSetShaderResources(0, 1, &resource);
+    ID3D11SamplerState* sampler = sampler_.Get();
+    immediate->PSSetSamplers(0, 1, &sampler);
+    const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    immediate->OMSetBlendState(overlayBlend_.Get(), blendFactor, 0xffffffffu);
+    immediate->Draw(3, 0);
+    immediate->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+    ID3D11ShaderResourceView* nullView = nullptr;
+    immediate->PSSetShaderResources(0, 1, &nullView);
+
+    D3D11_VIEWPORT fullViewport{};
+    fullViewport.Width = static_cast<float>(qMax(1, boxWidth));
+    fullViewport.Height = static_cast<float>(qMax(1, boxHeight));
+    fullViewport.MaxDepth = 1.0f;
+    immediate->RSSetViewports(1, &fullViewport);
+}
+
 bool D3D11VideoWidget::renderSoftwareImage(const QImage& sourceImage, bool applyViewTransform)
 {
     if (sourceImage.isNull() || !createSoftwarePipeline()) {
@@ -507,6 +693,8 @@ bool D3D11VideoWidget::renderSoftwareImage(const QImage& sourceImage, bool apply
     context_->immediateContext()->Draw(3, 0);
     ID3D11ShaderResourceView* nullView = nullptr;
     context_->immediateContext()->PSSetShaderResources(0, 1, &nullView);
+
+    drawOverlay();
 
     const HRESULT presentResult = swapChain_->Present(1, 0);
     if (FAILED(presentResult)) {
@@ -725,6 +913,8 @@ bool D3D11VideoWidget::renderHardwareFrame(const AVFrame* frame)
         setRenderError(QStringLiteral("VideoProcessorBlt failed: %1").arg(hresultText(result)));
         return false;
     }
+
+    drawOverlay();
 
     result = swapChain_->Present(1, 0);
     if (FAILED(result)) {
