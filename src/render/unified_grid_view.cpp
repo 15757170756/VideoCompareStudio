@@ -3,6 +3,7 @@
 #include "render/d3d11_context.h"
 
 #include <QColor>
+#include <QFont>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
@@ -69,6 +70,20 @@ void UnifiedGridView::clearTile(int slot)
     views_[slot].Reset();
     textureWidths_[slot] = 0;
     textureHeights_[slot] = 0;
+    update();
+}
+
+void UnifiedGridView::setTileLabel(int slot, const QString& text)
+{
+    if (slot < 0 || slot >= static_cast<int>(labels_.size())) {
+        return;
+    }
+    labels_[slot] = text;
+    labelImages_[slot] = {};
+    labelTextures_[slot].Reset();
+    labelViews_[slot].Reset();
+    labelWidths_[slot] = 0;
+    labelHeights_[slot] = 0;
     update();
 }
 
@@ -319,6 +334,67 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
     context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), clear);
     compositor_.composeGrid(context_->immediateContext(), tiles, columns, rows,
                             renderTargetView_.Get(), width(), height());
+
+    // HUD labels: rendered with QPainter into an RGBA image, uploaded and drawn
+    // as an alpha-blended quad at the top of each cell.
+    const int cellWidth = qMax(1, width() / columns);
+    const int cellHeight = qMax(1, height() / rows);
+    for (int slot = 0; slot < tileCount_; ++slot) {
+        if (labels_[slot].isEmpty()) {
+            continue;
+        }
+        if (labelImages_[slot].isNull()) {
+            QImage label(360, 26, QImage::Format_ARGB32);
+            label.fill(Qt::transparent);
+            QPainter painter(&label);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setBrush(QColor(0, 0, 0, 160));
+            painter.setPen(Qt::NoPen);
+            painter.drawRoundedRect(label.rect().adjusted(0, 0, -1, -1), 6, 6);
+            painter.setPen(QColor(235, 240, 248));
+            QFont font = painter.font();
+            font.setPixelSize(13);
+            painter.setFont(font);
+            painter.drawText(label.rect().adjusted(8, 0, -6, 0),
+                             Qt::AlignVCenter | Qt::AlignLeft, labels_[slot]);
+            painter.end();
+            labelImages_[slot] = label;
+        }
+        if (!labelTextures_[slot]) {
+            D3D11_TEXTURE2D_DESC description{};
+            description.Width = static_cast<UINT>(labelImages_[slot].width());
+            description.Height = static_cast<UINT>(labelImages_[slot].height());
+            description.MipLevels = 1;
+            description.ArraySize = 1;
+            description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            description.SampleDesc.Count = 1;
+            description.Usage = D3D11_USAGE_DEFAULT;
+            description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (SUCCEEDED(context_->device()->CreateTexture2D(
+                    &description, nullptr, labelTextures_[slot].GetAddressOf()))
+                && SUCCEEDED(context_->device()->CreateShaderResourceView(
+                    labelTextures_[slot].Get(), nullptr,
+                    labelViews_[slot].GetAddressOf()))) {
+                labelWidths_[slot] = labelImages_[slot].width();
+                labelHeights_[slot] = labelImages_[slot].height();
+            }
+        }
+        if (!labelTextures_[slot]) {
+            continue;
+        }
+        context_->immediateContext()->UpdateSubresource(
+            labelTextures_[slot].Get(), 0, nullptr, labelImages_[slot].constBits(),
+            static_cast<UINT>(labelImages_[slot].bytesPerLine()), 0);
+        const int column = slot % columns;
+        const int row = slot / columns;
+        const int labelX = column * cellWidth
+            + qMax(2, (cellWidth - labelWidths_[slot]) / 2);
+        const int labelY = row * cellHeight + 4;
+        compositor_.drawOverlay(context_->immediateContext(), labelViews_[slot].Get(),
+                                renderTargetView_.Get(), labelX, labelY,
+                                labelWidths_[slot], labelHeights_[slot]);
+    }
+
     swapChain_->Present(1, 0);
     status_ = QStringLiteral("Unified grid: %1 tiles, %2x%3").arg(tileCount_).arg(columns).arg(rows);
 }

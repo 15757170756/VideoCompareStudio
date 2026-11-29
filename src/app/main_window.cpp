@@ -1211,6 +1211,19 @@ void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame)
     if (!frame->softwarePreview.isNull()) {
         unifiedGrid_->setTileImage(slot, frame->softwarePreview);
     }
+    if (slot >= 0 && slot < activeSlotCount_ && slotLoaded_[slot]) {
+        const MediaMetadata& media = slotMedia_[slot];
+        const QString label = QStringLiteral("%1 · %2×%3 · %4 fps")
+            .arg(QChar(QLatin1Char('A' + slot)))
+            .arg(media.width)
+            .arg(media.height)
+            .arg(media.nominalFrameRate > 0.0 ? media.nominalFrameRate : media.frameRate,
+                 0, 'f', 2);
+        if (unifiedLabels_[slot] != label) {
+            unifiedLabels_[slot] = label;
+            unifiedGrid_->setTileLabel(slot, label);
+        }
+    }
 }
 
 void MainWindow::updateTimeline()

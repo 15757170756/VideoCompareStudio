@@ -30,6 +30,7 @@ int main(int argc, char** argv)
         image.fill(colors[i]);
         grid.setTileImage(i, image);
     }
+    grid.setTileLabel(0, QStringLiteral("A 1280x720"));
     grid.show();
 
     QElapsedTimer timer;
@@ -91,9 +92,17 @@ int main(int argc, char** argv)
     QMouseEvent rightClick(QEvent::MouseButtonPress, topLeft, grid.mapToGlobal(topLeft),
                            Qt::RightButton, Qt::RightButton, Qt::NoModifier);
     QApplication::sendEvent(&grid, &rightClick);
+    bool hudFound = false;
+    for (int y = 4; y < 30 && !hudFound; ++y) {
+        for (int x = 0; x < 160; ++x) {
+            const QColor c = captured.pixelColor(x, y);
+            if (c.blue() > 150 && c.red() > 150) { hudFound = true; break; }
+        }
+    }
+    check(hudFound, "HUD label is drawn on the first tile");
     check(grid.viewTransform(0).scale == 1.0 && grid.viewTransform(0).panX == 0.0,
           "right-click resets the tile view");
-    std::printf("\nUnified grid checks: %d/8 passed · %s\n", 8 - failures,
+    std::printf("\nUnified grid checks: %d/9 passed · %s\n", 9 - failures,
                 grid.status().toUtf8().constData());
     grid.close();
     return failures == 0 ? 0 : 1;

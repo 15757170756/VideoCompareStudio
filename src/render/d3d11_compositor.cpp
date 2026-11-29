@@ -84,6 +84,10 @@ VSOutput VSMain(uint vertexId : SV_VertexID) {
     return output;
 }
 
+float4 PSOverlay(VSOutput input) : SV_TARGET {
+    return referenceTexture.Sample(linearSampler, input.uv);
+}
+
 float4 PSWipe(VSOutput input) : SV_TARGET {
     if (input.uv.x < splitPosition) {
         return referenceTexture.Sample(linearSampler, input.uv);
@@ -181,6 +185,35 @@ bool D3D11Compositor::createShaders(QString* error)
         return false;
     }
 
+    Microsoft::WRL::ComPtr<ID3DBlob> overlayByteCode;
+    errors.Reset();
+    result = D3DCompile(
+        kCompositorShader, sizeof(kCompositorShader) - 1, "Composite.hlsl", nullptr, nullptr,
+        "PSOverlay", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        overlayByteCode.GetAddressOf(), errors.GetAddressOf());
+    if (FAILED(result)
+        || FAILED(device_->CreatePixelShader(
+            overlayByteCode->GetBufferPointer(), overlayByteCode->GetBufferSize(),
+            nullptr, overlayShader_.GetAddressOf()))) {
+        if (error) *error = QStringLiteral("Create overlay shader failed");
+        return false;
+    }
+    D3D11_BLEND_DESC blendDescription{};
+    auto& blendTarget = blendDescription.RenderTarget[0];
+    blendTarget.BlendEnable = TRUE;
+    blendTarget.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    blendTarget.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    blendTarget.BlendOp = D3D11_BLEND_OP_ADD;
+    blendTarget.SrcBlendAlpha = D3D11_BLEND_ONE;
+    blendTarget.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    blendTarget.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blendTarget.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(device_->CreateBlendState(
+            &blendDescription, overlayBlendState_.GetAddressOf()))) {
+        if (error) *error = QStringLiteral("Create overlay blend state failed");
+        return false;
+    }
+
     D3D11_SAMPLER_DESC samplerDescription{};
     samplerDescription.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     samplerDescription.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -205,6 +238,43 @@ bool D3D11Compositor::createShaders(QString* error)
     gridDescription.ByteWidth = 16;
     return SUCCEEDED(device_->CreateBuffer(
         &gridDescription, nullptr, gridConstants_.GetAddressOf()));
+}
+
+bool D3D11Compositor::drawOverlay(
+    ID3D11DeviceContext* context,
+    ID3D11ShaderResourceView* texture,
+    ID3D11RenderTargetView* target,
+    int x,
+    int y,
+    int width,
+    int height)
+{
+    if (!context || !texture || !target || !overlayShader_ || !overlayBlendState_
+        || width <= 0 || height <= 0) {
+        return false;
+    }
+    D3D11_VIEWPORT viewport{};
+    viewport.TopLeftX = static_cast<float>(x);
+    viewport.TopLeftY = static_cast<float>(y);
+    viewport.Width = static_cast<float>(width);
+    viewport.Height = static_cast<float>(height);
+    viewport.MaxDepth = 1.0f;
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->OMSetRenderTargets(1, &target, nullptr);
+    const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    context->OMSetBlendState(overlayBlendState_.Get(), blendFactor, 0xFFFFFFFF);
+    context->VSSetShader(vertexShader_.Get(), nullptr, 0);
+    context->PSSetShader(overlayShader_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* view = texture;
+    context->PSSetShaderResources(0, 1, &view);
+    ID3D11SamplerState* sampler = sampler_.Get();
+    context->PSSetSamplers(0, 1, &sampler);
+    context->Draw(3, 0);
+    context->OMSetBlendState(nullptr, blendFactor, 0xFFFFFFFF);
+    ID3D11ShaderResourceView* nullView = nullptr;
+    context->PSSetShaderResources(0, 1, &nullView);
+    return true;
 }
 
 bool D3D11Compositor::composeGrid(

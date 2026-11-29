@@ -28,6 +28,7 @@ public:
     void setTileCount(int count);
     void setTileImage(int slot, const QImage& image);
     void clearTile(int slot);
+    void setTileLabel(int slot, const QString& text);
 
     // Reads the last presented frame back into `image` (test/verification only).
     bool readBackBuffer(QImage& image);
@@ -64,6 +65,12 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 8> views_;
     std::array<int, 8> textureWidths_{};
     std::array<int, 8> textureHeights_{};
+    std::array<QImage, 8> labelImages_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 8> labelTextures_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 8> labelViews_;
+    std::array<QString, 8> labels_;
+    std::array<int, 8> labelWidths_{};
+    std::array<int, 8> labelHeights_{};
     int tileCount_ = 2;
     std::array<ViewTransform, 8> viewTransforms_;
     bool dragging_ = false;

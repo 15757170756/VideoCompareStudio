@@ -51,14 +51,22 @@ public:
 
     // Unified-surface building block: draws each tile into its own aspect-fit
     // cell of a single render target (row-major, `columns` x `rows`).
-    bool composeGrid(
-        ID3D11DeviceContext* context,
+    bool composeGrid(        ID3D11DeviceContext* context,
         const std::vector<TileInput>& tiles,
         int columns,
         int rows,
         ID3D11RenderTargetView* target,
         int targetWidth,
         int targetHeight);
+
+    bool drawOverlay(
+        ID3D11DeviceContext* context,
+        ID3D11ShaderResourceView* texture,
+        ID3D11RenderTargetView* target,
+        int x,
+        int y,
+        int width,
+        int height);
 
     bool compose(
         ID3D11DeviceContext* context,
@@ -78,6 +86,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> wipeShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> gridShader_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> overlayShader_;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> overlayBlendState_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> gridConstants_;
