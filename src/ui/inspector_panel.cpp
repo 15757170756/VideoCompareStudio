@@ -181,6 +181,11 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     colorSourceTable_->horizontalHeader()->setStretchLastSection(true);
     colorSourceTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     colorSourceTable_->setSelectionMode(QAbstractItemView::NoSelection);
+    // Scroll by pixel: the old item-based mode jumped a whole row/column and
+    // made the horizontal scrollbar feel like a coarse left/right toggle.
+    colorSourceTable_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    colorSourceTable_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    colorSourceTable_->setWordWrap(false);
     colorSourceTable_->setMaximumHeight(230);
     colorLayout->addWidget(colorSourceTable_);
     hdrStatusLabel_ = new QLabel(
@@ -261,7 +266,24 @@ void InspectorPanel::setSlotMedia(
         const MediaMetadata& item = media[static_cast<std::size_t>(row)];
         startFrameSpins_[row]->setToolTip(item.fileName);
         const QString slot = QString(QChar(static_cast<ushort>('A' + row)));
-        const QString signal = item.isHdr ? QStringLiteral("HDR") : QStringLiteral("SDR/Unknown");
+        QString signal;
+        QString signalTip;
+        if (item.isHdr) {
+            signal = QStringLiteral("HDR");
+            signalTip = QStringLiteral("HDR transfer function detected in the stream.");
+        } else if (item.colorTransfer == AVCOL_TRC_BT709
+                   || item.colorTransfer == AVCOL_TRC_IEC61966_2_1) {
+            signal = QStringLiteral("SDR · BT.709");
+            signalTip = QStringLiteral("Standard dynamic range with a BT.709/sRGB transfer tag.");
+        } else if (item.colorTransfer == AVCOL_TRC_UNSPECIFIED) {
+            signal = QStringLiteral("SDR · tag missing");
+            signalTip = QStringLiteral(
+                "No colour-transfer tag in the stream; treated as SDR. "
+                "This is not an error, just missing metadata.");
+        } else {
+            signal = QStringLiteral("SDR");
+            signalTip = QStringLiteral("Standard dynamic range.");
+        }
         QString trc = QStringLiteral("TRC #%1").arg(item.colorTransfer);
         switch (static_cast<AVColorTransferCharacteristic>(item.colorTransfer)) {
         case AVCOL_TRC_BT709: trc = QStringLiteral("BT.709"); break;
@@ -283,8 +305,11 @@ void InspectorPanel::setSlotMedia(
         const QString values[] = {slot, signal, trc, primaries, format};
         for (int column = 0; column < 5; ++column) {
             auto* cell = new QTableWidgetItem(values[column]);
-            if (column == 1 && item.isHdr) {
-                cell->setForeground(QColor("#8fc7ff"));
+            if (column == 1) {
+                cell->setToolTip(signalTip);
+                if (item.isHdr) {
+                    cell->setForeground(QColor("#8fc7ff"));
+                }
             }
             colorSourceTable_->setItem(row, column, cell);
         }
