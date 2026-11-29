@@ -6,7 +6,7 @@
 
 ## 1. Executive status
 
-This repository builds and runs on the target Windows machine as of 2026-11-28. The 0.3.1 Phase 3 source tree was configured, compiled, tested (6/6 CTest) and exercised with two real H.264 clips: both tiles decoded through D3D11VA and played in sync under the master clock.
+This repository builds and runs on the target Windows machine as of 2026-11-29. The 0.3.1 Phase 3 source tree was configured, compiled, tested (7/7 CTest) and exercised with two real H.264 clips: both tiles decoded through D3D11VA and played in sync under the master clock. On 2026-11-29 the HDR preview path was extended with a real libplacebo SDR BT.709 tone map and verified against the DJI Dolby Vision Profile 8 (HLG base) sample.
 
 It is still **not a release-verified application**: 8-source load, VFR/mixed-FPS matrices, Canon HEVC 10-bit 4:2:2, HDR displays, portable packaging and the full A/B checklist remain unverified.
 
@@ -22,7 +22,7 @@ It is still **not a release-verified application**: 8-source load, VFR/mixed-FPS
 | Windows SDK | 10.0.26100.0 |
 | CMake | 4.5.1 |
 | Qt | 6.8.3 msvc2022_64 |
-| FFmpeg | 9.1 shared full build (libavcodec 63, libavformat 63, libavutil 61) |
+| FFmpeg | 9.1 shared full build (libavcodec 63, libavformat 63, libavutil 61, libavfilter 12 with `libplacebo`) |
 | Generator | Ninja 1.12.1 + MSVC x64 (Release) |
 
 The Visual Studio instance was in an incomplete state after an interrupted installer operation; the MSVC toolset and SDK were restored with the Visual Studio Installer. `scripts/build_ninja.cmd` is the reproducible local build entry point for this machine (Ninja is used because the VS "CMake tools" component is not installed).
@@ -59,10 +59,10 @@ Status vocabulary:
 | Software decode fallback | Partial | Initial fallback exists; codec/profile/pixel-format matrix needs validation |
 | 4:2:2 10-bit PQ playback | Partial | Synthetic HEVC Rext 4:2:2 10-bit verified on the software path; real Canon R6 PQ sample still pending |
 | Proxy generation | Partial | `scripts/generate_proxy.ps1` is a manual helper, not a complete adaptive proxy manager |
-| HDR inspector | Partial | UI and static signal summary exist; controls do not yet transform rendered pixels |
-| HDR10 / HLG color management | Not implemented end-to-end | See `docs/hdr_pipeline.md` and `docs/hdr_color_pipeline.md` |
+| HDR inspector | Partial | UI and static signal summary exist; the output/target/tone-map controls are preferences only and do not transform pixels |
+| HDR10 / HLG color management | Partial (SDR tone map verified) | PQ/HLG sources (including a DV P8 HLG base layer) are tone-mapped to SDR BT.709 with FFmpeg **libplacebo** (`tonemapping=bt.2390`). HDR/scRGB output and reference-grade HDR display validation are still absent. See `docs/hdr_pipeline.md` |
 | HDR10+ dynamic metadata | Not implemented end-to-end | Per-frame metadata retention and rendering must be implemented and tested |
-| Dolby Vision profile-aware rendering | Partial | DOVI Profile 8 (HLG base) file decodes via D3D11VA, but DV RPU and HLG tone mapping are **not** applied; colours are not reference-correct. See `docs/dolby_vision_playback.md` |
+| Dolby Vision profile-aware rendering | Partial (HLG base tone map verified) | DOVI Profile 8 (HLG base, RPU present) is tone-mapped from the **base layer**; the application does not parse RPUs and does not claim DV rendering. `apply_dolbyvision=false` in the filter graph makes the limitation explicit. See `docs/dolby_vision_playback.md` |
 | HDR Vivid / CUVA 005.1 | Not implemented end-to-end | Requires actual metadata parsing and validated processing path |
 | Full-resolution software ROI | Not implemented | CPU preview is capped at 1280×720 |
 | Central D3D11 compositor | Not implemented | Current renderer uses per-tile swap chains |
@@ -102,7 +102,7 @@ This is source-level behavior only until the Windows manual validation cases in 
 | Standalone `ViewTransform` test in authoring environment | Passed previously |
 | Full CMake configure on Windows | **Passed** 2026-11-28 (Ninja, MSVC 19.44.35230, SDK 10.0.26100) |
 | MSVC Release build | **Passed** 2026-11-28, 0 warnings of C4xxx/C5xxx level |
-| CTest on Windows | **Passed** 2026-11-28, 6/6 tests |
+| CTest on Windows | **Passed** 2026-11-29, 7/7 tests |
 | Two-source real-video playback | **Passed** 2026-11-28: clipA 1280×720@30 H.264, clipB 1920×1080@25 H.264; D3D11VA on both; timeline advanced 3.520 s → 5.689 s in 2 s |
 | Four-source mixed-codec hardware decode | **Passed** 2026-11-28: H.264 8-bit ×2 + HEVC Main10 4:2:0 → `GPU decode · D3D11VA`; HEVC Rext 4:2:2 10-bit → `CPU decode · software` |
 | Automated UI smoke test | **Passed** 2026-11-28: `scripts/validate_ui_smoke.ps1`, 11/11 checks (play, pause, frame step ±, timeline drag seek, Shift A/B, clean close) |
@@ -114,7 +114,9 @@ This is source-level behavior only until the Windows manual validation cases in 
 | Adaptive source layout and drag & drop | **Passed** 2026-11-28: count 2→4→8 re-layout, 2→1→2 restores the hidden source, `--slot` targeted loading, CTest `video_tile_drop` (synthetic drop event) |
 | Independent zoom/pan and link toggle | **Passed** 2026-11-29: unchecking `Link zoom/pan` zooms tile A only (1.15×) while B stays 1.00×; media-panel and Inspector checkboxes stay in sync |
 | UI polish: transport, panels, fullscreen | **Passed** 2026-11-29: system-icon transport buttons, Media/Inspector/Timeline collapse, F11 fullscreen and Esc restore; CTest 7/7 and all five UI suites still pass |
-| Dolby Vision Profile 8 playback | **Decode verified, tone mapping failed** 2026-11-29: DJI 4K60 Profile 8 file decodes on D3D11VA; output differs from a libplacebo BT.2390 reference. See `docs/dolby_vision_playback.md` |
+| Dolby Vision Profile 8 playback | **Verified: HLG base → SDR BT.709 tone map** 2026-11-29: DJI 4K60 Profile 8 file uses software decode + libplacebo BT.2390; app screenshot mean RGB `[136.70, 145.11, 133.06]` matches the libplacebo CLI reference `[136.73, 145.11, 133.01]`. DV RPUs are still not processed. See `docs/dolby_vision_playback.md` |
+| HDR preview automated validation | **Passed** 2026-11-29: `scripts/validate_hdr_tonemap.ps1`, 12/12 checks × 3 runs (HDR→SDR marker, playback, pause, seek, forward/backward step, memory, clean close) |
+| HDR startup stability | **Passed** 2026-11-29: 68 HDR-sample launches after a clean rebuild (quick launch stress + automated validation runs), no crash |
 | Canon R6 HEVC 10-bit 4:2:2 PQ sample | Not run |
 | HDR display validation on HDR and SDR monitors | Not run |
 | Portable folder on clean Windows machine | Not run |
@@ -136,12 +138,25 @@ Two build-blocking FFmpeg 9.1 API differences were fixed:
 
 Additional compile fixes: `slots` is a Qt keyword (renamed local in `main_window.cpp`), `qBound<LONG>` overload ambiguity in `d3d11_video_widget.cpp`, and `std::mutex` const-correctness in `decoder_session.h`.
 
+### HDR tone-map evidence (2026-11-29)
+
+- Dependency: CMake now finds and links `avfilter`; the POST_BUILD step copies `avfilter-12.dll` beside the executable. The FFmpeg build exposes `libplacebo` (`ffmpeg -filters` → `libplacebo N->V`).
+- Implementation: `src/media/hdr_tonemapper.*` builds `buffer → libplacebo → buffersink` with
+  `tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:apply_dolbyvision=false:format=bgra`.
+  `apply_dolbyvision=false` is deliberate: only the base layer is tone-mapped and no DV RPU claim is made.
+- Decode policy: HDR sources plan software decode (`DecodePlan::hdrToneMapRequiresSoftware`); the tile shows `CPU decode · software · HDR→SDR` and the full status reads `HDR→SDR BT.709 tone map (libplacebo) · DV RPU not processed`.
+- Tone-mapped 1280×720 preview (captured through a temporary hook, removed afterwards): mean RGB `[136.70, 145.19, 133.09]` vs the libplacebo CLI reference `[136.71, 145.17, 133.08]`, MAE 2.08, PSNR 36.13 dB.
+- Final-build window screenshot at t=0 (`build/hdr_final_t0.png`, copied to `docs/images/dv_app_sdr.png`): preview mean `[136.70, 145.11, 133.06]` vs CLI reference `[136.73, 145.11, 133.01]`. The previous non-tone-mapped software path measured mean `[72.8, 75.9, 79.6]`, MAE 122.9 versus the same reference.
+- `scripts/validate_hdr_tonemap.ps1`: 36/36 checks over 3 runs (marker, playback, pause, seek, forward/backward step, memory bound, clean close); 68 HDR-sample launches after a clean rebuild (quick stress and validation runs) without a crash.
+- `ffmpeg` throughput reference on the RTX 4060 Ti for the 4K60 HLG sample: decode only 95 fps, +720p scale 83 fps, +libplacebo 4K BT.2390 + BGRA 45 fps (0.755× real time). HDR preview therefore falls behind real time; this is a preview-only limitation.
+
 ## 6. Immediate next action
 
 P0.1–P0.5 are verified. Next:
 1. P1.1/P1.2 remainder — explicit start-PTS offsets, B-frame-heavy sources, 8×1080p uniform load, repeated seek/step cycles and the 30-minute soak with GPU/VRAM counters.
 2. P3.1/P3.2 — AV1 10-bit and real Canon R6 HEVC 10-bit 4:2:2 PQ samples.
-3. P2 — full-resolution ROI and a defined comparison domain before any Difference/PSNR work.
+3. HDR follow-up (P4) — preview-resolution libplacebo output and/or a faster HDR decode path so 4K60 HLG preview is not limited to ~25 fps; DV RPU + HDR10+ metadata; libplacebo D3D11 (zero-copy) integration; HDR display output.
+4. P2 — full-resolution ROI and a defined comparison domain before any Difference/PSNR work.
 
 Use `build/testmedia/clipA…clipE` (30 s H.264, HEVC 10-bit and VFR clips) and the five `scripts/validate_*.ps1` harnesses for repeatable checks.
 

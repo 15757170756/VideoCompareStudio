@@ -63,6 +63,9 @@ struct DecodePlan {
     DecodeMode mode = DecodeMode::Software;
     bool proxyRecommended = false;
     bool hardwareRejectedForFormat = false;
+    // HDR (PQ/HLG) preview uses the libplacebo SDR tone-map filter graph on
+    // system-memory frames, so the planner selects software decode for it.
+    bool hdrToneMapRequiresSoftware = false;
     QString reason;
 };
 

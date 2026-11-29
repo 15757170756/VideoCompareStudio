@@ -4,6 +4,15 @@ Status: **V1.0 P0 requirement**
 Applies to: Windows 10/11 x64, C++20, Qt 6, FFmpeg, Direct3D 11  
 Primary GPU color engine: **libplacebo with its D3D11 backend**, plus a dedicated CUVA/HDR Vivid processing path.
 
+> **Implementation status (2026-11-29):** this document is the target design,
+> not a description of current behavior. The only implemented HDR path is the
+> light-weight SDR preview tone map in `src/media/hdr_tonemapper.*` (FFmpeg
+> `libplacebo` filter, BT.2390, SDR BT.709 output, system-memory frames). It
+> covers PQ/HLG and the HLG base layer of Dolby Vision Profile 8, but not RPU
+> processing, HDR10+, CUVA, HDR output, or libplacebo-on-D3D11 zero-copy. See
+> `docs/hdr_pipeline.md` and `docs/dolby_vision_playback.md` for the verified
+> scope.
+
 ## 1. Product requirement
 
 VideoCompare Studio must correctly decode, interpret, transform, compare, and display SDR/HDR video. “The video plays” is not sufficient. The application must not silently treat PQ as SDR gamma, BT.2020 as BT.709, or Dolby Vision IPT-PQ-C2 as ordinary YUV.

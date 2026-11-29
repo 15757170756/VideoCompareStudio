@@ -90,7 +90,8 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     auto* compareNote = new QLabel(
         "Wipe / Overlay / Blink / Difference compare the selected candidate against "
         "the reference. Difference is currently a display-preview difference, not a "
-        "linear-light HDR measurement. HDR input colors are not yet reference-managed.",
+        "linear-light HDR measurement. HDR input is tone-mapped to SDR BT.709 for "
+        "this preview, so compare results are display-space only.",
         compareTab);
     compareNote->setWordWrap(true);
     compareNote->setStyleSheet("color: #8491a3; font-size: 10px;");
@@ -154,8 +155,10 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     viewLayout->addStretch(1);
     tabs->addTab(viewTab, "View");
 
-    // HDR / color control panel. The settings model is wired to the application;
-    // the actual libplacebo + CUVA processing backend is a separate implementation milestone.
+    // HDR / color control panel. HDR PQ/HLG preview is tone-mapped to SDR BT.709
+    // by the media layer (FFmpeg libplacebo). The controls below are preferences
+    // only: HDR output, target peak and Dolby Vision / CUVA processing are not
+    // implemented yet.
     auto* colorTab = new QWidget(tabs);
     auto* colorLayout = new QVBoxLayout(colorTab);
     auto* colorForm = new QFormLayout();
@@ -189,9 +192,10 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     colorSourceTable_->setMaximumHeight(230);
     colorLayout->addWidget(colorSourceTable_);
     hdrStatusLabel_ = new QLabel(
-        "HDR controls are available. Color-engine application requires the validated "
-        "libplacebo / Dolby Vision / CUVA backend; unsupported dynamic metadata must "
-        "be reported as fallback, never silently ignored.",
+        "HDR (PQ/HLG) sources are tone-mapped to SDR BT.709 for preview with the "
+        "FFmpeg libplacebo filter (BT.2390). The controls above are preferences only: "
+        "HDR output modes, target peak and Dolby Vision RPU / CUVA processing are not "
+        "applied, so do not treat this preview as reference-grade HDR.",
         colorTab);
     hdrStatusLabel_->setWordWrap(true);
     hdrStatusLabel_->setStyleSheet("color: #e0b66b; font-size: 10px;");

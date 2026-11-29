@@ -55,7 +55,13 @@ Hardware capability is not inferred from codec name alone. The decoder must adve
 
 ## Important distinction: decode vs display color
 
-D3D11VA only accelerates decompression. The current renderer uses D3D11 Video Processor and currently outputs to an SDR BGRA8 swap-chain surface. It signals some BT.709 / BT.2020 / PQ / HLG input tags, but this is **not** a reference-grade HDR tone-mapping pipeline. HDR10+, Dolby Vision dynamic metadata and HDR Vivid CUVA rendering remain separate work items.
+D3D11VA only accelerates decompression. The current renderer uses D3D11 Video
+Processor and currently outputs to an SDR BGRA8 swap-chain surface. It signals
+some BT.709 / BT.2020 / PQ / HLG input tags. HDR sources are planned as software
+decode and tone-mapped to SDR BT.709 with the FFmpeg libplacebo filter (BT.2390);
+this is a verified SDR preview, but not a reference-grade HDR pipeline. HDR10+,
+Dolby Vision RPU and HDR Vivid CUVA rendering remain separate work items, and
+libplacebo D3D11 zero-copy/interop is not implemented.
 
 ## Build requirements
 

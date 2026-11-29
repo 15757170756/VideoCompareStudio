@@ -15,8 +15,10 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/error.h>
+#include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/mathematics.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
 #include <libswscale/swscale.h>
 }
@@ -71,6 +73,15 @@ bool DecoderSession::start(
     hasTimestampOrigin_ = false;
     demuxEof_ = false;
     decoderEofSent_ = false;
+    if (toneMapper_) {
+        toneMapper_->reset();
+        toneMapper_.reset();
+    }
+    toneMapActive_ = false;
+    toneMapDisabled_ = false;
+    toneMapDrained_ = false;
+    doviMetadataFrameCount_ = 0;
+    toneMapFailure_.clear();
     decodedPending_.clear();
     clearFrames();
     {
@@ -112,6 +123,11 @@ void DecoderSession::stop()
     }
     videoStream_ = nullptr;
     videoStreamIndex_ = -1;
+    if (toneMapper_) {
+        toneMapper_->reset();
+        toneMapper_.reset();
+    }
+    toneMapActive_ = false;
     ready_.store(false);
     terminal_.store(true);
     clearFrames();
@@ -300,6 +316,14 @@ bool DecoderSession::openInput()
 bool DecoderSession::openDecoder(bool hardware)
 {
     closeDecoder();
+    // A decoder reopen (hardware -> software fallback) can change the emitted
+    // pixel format, so the filter graph is rebuilt on the next HDR frame.
+    if (toneMapper_) {
+        toneMapper_->reset();
+        toneMapper_.reset();
+    }
+    toneMapActive_ = false;
+    toneMapDrained_ = false;
     const AVCodecParameters* parameters = videoStream_->codecpar;
     const AVCodec* decoder = avcodec_find_decoder(parameters->codec_id);
     if (!decoder) {
@@ -381,6 +405,13 @@ bool DecoderSession::seekTo(qint64 timelinePtsUs)
     avformat_flush(formatContext_);
     av_packet_unref(packet_);
     decodedPending_.clear();
+    // A backward seek invalidates libplacebo's timestamp queue; the tone mapper
+    // rebuilds its graph on the next frame. Forward seeks only drop in-flight
+    // inputs.
+    if (toneMapper_) {
+        toneMapper_->prepareForSeek(targetPts);
+    }
+    toneMapDrained_ = false;
     demuxEof_ = false;
     decoderEofSent_ = false;
     return true;
@@ -397,22 +428,25 @@ AVPixelFormat DecoderSession::chooseHardwarePixelFormat(
     return AV_PIX_FMT_NONE;
 }
 
-DecodedFramePtr DecoderSession::makeDecodedFrame(AVFrame* rawFrame, QString& error)
+DecodedFramePtr DecoderSession::makeDecodedFrame(
+    std::shared_ptr<AVFrame> rawFrame, QString& error, bool toneMapped)
 {
     if (!rawFrame) {
         return {};
     }
+    AVFrame* frame = rawFrame.get();
 
     auto result = std::make_shared<DecodedFrame>();
-    result->nativeFrame = ownFrame(rawFrame);
-    result->width = rawFrame->width;
-    result->height = rawFrame->height;
-    result->pixelFormat = rawFrame->format;
-    result->hardwareFrame = rawFrame->format == AV_PIX_FMT_D3D11;
+    result->nativeFrame = std::move(rawFrame);
+    result->width = frame->width;
+    result->height = frame->height;
+    result->pixelFormat = frame->format;
+    result->hardwareFrame = frame->format == AV_PIX_FMT_D3D11;
+    result->toneMapped = toneMapped;
 
-    qint64 sourcePts = rawFrame->best_effort_timestamp;
+    qint64 sourcePts = frame->best_effort_timestamp;
     if (sourcePts == AV_NOPTS_VALUE) {
-        sourcePts = rawFrame->pts;
+        sourcePts = frame->pts;
     }
     if (sourcePts == AV_NOPTS_VALUE) {
         result->synthesizedTimestamp = true;
@@ -445,11 +479,11 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(AVFrame* rawFrame, QString& err
 
     if (!result->hardwareFrame || previewRequired_.load()) {
         AVFrame* transferredFrame = nullptr;
-        const AVFrame* previewSource = rawFrame;
+        const AVFrame* previewSource = frame;
         if (result->hardwareFrame) {
             transferredFrame = av_frame_alloc();
             if (!transferredFrame
-                || av_hwframe_transfer_data(transferredFrame, rawFrame, 0) < 0) {
+                || av_hwframe_transfer_data(transferredFrame, frame, 0) < 0) {
                 if (transferredFrame) {
                     av_frame_free(&transferredFrame);
                 }
@@ -490,7 +524,14 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(AVFrame* rawFrame, QString& err
                 swsColorSpace = SWS_CS_BT2020;
             }
             const int* coefficients = sws_getCoefficients(swsColorSpace);
-            const int sourceRange = previewSource->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
+            // libplacebo emits full-range RGB even though the SDR output is
+            // tagged tv/limited. Treating RGB as limited here would stretch the
+            // tone-mapped preview and wash out the image.
+            const AVPixFmtDescriptor* sourceDescriptor = av_pix_fmt_desc_get(sourceFormat);
+            const bool sourceIsRgb = sourceDescriptor
+                && (sourceDescriptor->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+            const int sourceRange =
+                (sourceIsRgb || previewSource->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
             sws_setColorspaceDetails(
                 swsContext_, coefficients, sourceRange, coefficients, 1,
                 0, 1 << 16, 1 << 16);
@@ -520,8 +561,196 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(AVFrame* rawFrame, QString& err
         }
     }
 
+    // A tone-mapped frame is presented from its SDR preview. Keeping the 4K BGRA
+    // filter output in the bounded frame queue would only waste memory.
+    if (toneMapped && !result->softwarePreview.isNull()) {
+        result->nativeFrame.reset();
+    }
+
     decodedFrameCount_.fetch_add(1);
     return result;
+}
+
+bool DecoderSession::frameNeedsToneMapping(const AVFrame* frame) const
+{
+    if (!frame) {
+        return false;
+    }
+    if (HdrToneMapper::isHdrTransfer(frame->color_trc)) {
+        return true;
+    }
+    if (!metadata_.isHdr) {
+        return false;
+    }
+    // The stream advertises PQ/HLG but this frame has no explicit transfer.
+    // Treat only missing/unspecified tags as HDR; an explicit SDR tag wins so an
+    // SDR source is never routed through the filter by accident.
+    return frame->color_trc == AVCOL_TRC_UNSPECIFIED
+        || frame->color_trc == AVCOL_TRC_RESERVED0;
+}
+
+HdrSourceFormat DecoderSession::resolveHdrFormat(const AVFrame* frame) const
+{
+    HdrSourceFormat format;
+    format.width = frame->width;
+    format.height = frame->height;
+    format.pixelFormat = frame->format;
+    if (videoStream_) {
+        format.timeBaseNum = videoStream_->time_base.num;
+        format.timeBaseDen = videoStream_->time_base.den;
+    }
+    if (format.timeBaseDen <= 0) {
+        format.timeBaseNum = 1;
+        format.timeBaseDen = 1000000;
+    }
+
+    format.colorTransfer = HdrToneMapper::isHdrTransfer(frame->color_trc)
+        ? frame->color_trc : metadata_.colorTransfer;
+    const int primaries = frame->color_primaries != AVCOL_PRI_UNSPECIFIED
+        ? frame->color_primaries : metadata_.colorPrimaries;
+    // PQ/HLG streams are BT.2020 in practice; default to it only when the
+    // container and the frame both leave the primaries unspecified.
+    format.colorPrimaries = primaries != AVCOL_PRI_UNSPECIFIED
+        ? primaries : AVCOL_PRI_BT2020;
+    const int colorSpace = frame->colorspace != AVCOL_SPC_UNSPECIFIED
+        ? frame->colorspace : metadata_.colorSpace;
+    format.colorSpace = colorSpace != AVCOL_SPC_UNSPECIFIED
+        ? colorSpace : AVCOL_SPC_BT2020_NCL;
+    const int colorRange = frame->color_range != AVCOL_RANGE_UNSPECIFIED
+        ? frame->color_range : metadata_.colorRange;
+    format.colorRange = colorRange != AVCOL_RANGE_UNSPECIFIED
+        ? colorRange : AVCOL_RANGE_MPEG;
+    format.chromaLocation = frame->chroma_location != AVCHROMA_LOC_UNSPECIFIED
+        ? frame->chroma_location : -1;
+    return format;
+}
+
+bool DecoderSession::drainToneMapper(QString& error)
+{
+    if (toneMapDrained_ || !toneMapper_) {
+        return true;
+    }
+    toneMapDrained_ = true;
+    if (!toneMapper_->isConfigured()) {
+        return true;
+    }
+
+    std::vector<AVFrame*> sdrFrames;
+    QString filterError;
+    if (!toneMapper_->flush(sdrFrames, filterError)) {
+        toneMapFailure_ = filterError;
+        toneMapDisabled_ = true;
+        toneMapActive_ = false;
+        for (AVFrame* frame : sdrFrames) {
+            av_frame_free(&frame);
+        }
+        return true; // keep the decoder alive; the queue simply ends earlier
+    }
+    for (AVFrame* toneMapped : sdrFrames) {
+        auto decoded = makeDecodedFrame(ownFrame(toneMapped), error, true);
+        if (!decoded) {
+            return false;
+        }
+        decodedPending_.push_back(std::move(decoded));
+    }
+    return true;
+}
+
+bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
+{
+    auto ownedFrame = ownFrame(rawFrame);
+    if (!ownedFrame) {
+        return true;
+    }
+    if (av_frame_get_side_data(rawFrame, AV_FRAME_DATA_DOVI_METADATA)) {
+        ++doviMetadataFrameCount_;
+    }
+
+    if (toneMapDisabled_ || !frameNeedsToneMapping(rawFrame)) {
+        auto decoded = makeDecodedFrame(std::move(ownedFrame), error, false);
+        if (!decoded) {
+            return false;
+        }
+        decodedPending_.push_back(std::move(decoded));
+        return true;
+    }
+
+    // libplacebo filter graphs consume system-memory frames. D3D11VA surfaces
+    // are downloaded first; the HDR preview is software either way, which the
+    // decode planner also selects for HDR sources up front.
+    std::shared_ptr<AVFrame> toneInput = ownedFrame;
+    if (rawFrame->format == AV_PIX_FMT_D3D11) {
+        AVFrame* transferred = av_frame_alloc();
+        if (!transferred || av_hwframe_transfer_data(transferred, rawFrame, 0) < 0) {
+            if (transferred) {
+                av_frame_free(&transferred);
+            }
+            toneMapFailure_ = QStringLiteral(
+                "A D3D11VA HDR frame could not be transferred to system memory for "
+                "tone mapping.");
+            toneMapDisabled_ = true;
+            auto decoded = makeDecodedFrame(std::move(ownedFrame), error, false);
+            if (!decoded) {
+                return false;
+            }
+            decodedPending_.push_back(std::move(decoded));
+            return true;
+        }
+        toneInput = ownFrame(transferred);
+    }
+
+    const HdrSourceFormat format = resolveHdrFormat(toneInput.get());
+    if (!toneMapper_) {
+        toneMapper_ = std::make_unique<HdrToneMapper>();
+    }
+    if (!toneMapper_->isConfigured() || !toneMapper_->matches(format)) {
+        QString configureError;
+        if (!toneMapper_->configure(format, configureError)) {
+            toneMapFailure_ = configureError;
+            toneMapDisabled_ = true;
+            toneMapActive_ = false;
+            auto decoded = makeDecodedFrame(std::move(ownedFrame), error, false);
+            if (!decoded) {
+                return false;
+            }
+            decodedPending_.push_back(std::move(decoded));
+            return true;
+        }
+        toneMapDrained_ = false;
+    }
+
+    // A new input frame means the previous end-of-stream drain (if any) is over.
+    toneMapDrained_ = false;
+    std::vector<AVFrame*> sdrFrames;
+    QString filterError;
+    if (!toneMapper_->process(toneInput.get(), sdrFrames, filterError)) {
+        for (AVFrame* frame : sdrFrames) {
+            av_frame_free(&frame);
+        }
+        toneMapFailure_ = filterError;
+        toneMapDisabled_ = true;
+        toneMapActive_ = false;
+        // Filter failure must not kill playback: fall back to the previous direct
+        // preview path (colours will be wrong, and the status says so).
+        auto decoded = makeDecodedFrame(std::move(ownedFrame), error, false);
+        if (!decoded) {
+            return false;
+        }
+        decodedPending_.push_back(std::move(decoded));
+        return true;
+    }
+
+    if (!sdrFrames.empty()) {
+        toneMapActive_ = true;
+    }
+    for (AVFrame* toneMapped : sdrFrames) {
+        auto decoded = makeDecodedFrame(ownFrame(toneMapped), error, true);
+        if (!decoded) {
+            return false;
+        }
+        decodedPending_.push_back(std::move(decoded));
+    }
+    return true;
 }
 
 bool DecoderSession::receiveAvailableFrames(QString& error)
@@ -536,6 +765,9 @@ bool DecoderSession::receiveAvailableFrames(QString& error)
         const int result = avcodec_receive_frame(codecContext_, rawFrame);
         if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) {
             av_frame_free(&rawFrame);
+            if (decoderEofSent_) {
+                return drainToneMapper(error);
+            }
             return true;
         }
         if (result < 0) {
@@ -544,12 +776,10 @@ bool DecoderSession::receiveAvailableFrames(QString& error)
             return false;
         }
 
-        auto decoded = makeDecodedFrame(rawFrame, error);
-        if (!decoded) {
-            // makeDecodedFrame takes ownership of rawFrame as soon as it is called.
+        if (!processDecodedFrame(rawFrame, error)) {
+            // processDecodedFrame takes ownership of rawFrame.
             return false;
         }
-        decodedPending_.push_back(std::move(decoded));
     }
 }
 
@@ -850,6 +1080,19 @@ void DecoderSession::workerMain()
     }
     if (proxyRecommended_.load()) {
         activeText += QStringLiteral(" · proxy recommended for multi-stream preview");
+    }
+    // The tone-map graph is configured on the first HDR frame. Report only what
+    // is true: a base-layer SDR tone map is applied, Dolby Vision RPUs are not.
+    if (toneMapper_ && toneMapper_->isConfigured()) {
+        activeText += QStringLiteral(" · HDR→SDR BT.709 tone map (libplacebo)");
+        if (doviMetadataFrameCount_ > 0) {
+            activeText += QStringLiteral(" · DV RPU not processed");
+        }
+    } else if (metadata_.isHdr) {
+        activeText += QStringLiteral(" · HDR tone map unavailable");
+        if (!toneMapFailure_.isEmpty()) {
+            activeText += QStringLiteral(" (%1)").arg(toneMapFailure_);
+        }
     }
     setStatus(activeText);
     pushFrame(firstFrame);

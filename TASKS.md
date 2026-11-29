@@ -102,25 +102,30 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
 
 ## P4 — HDR and color management (release blocker)
 
-- [ ] **P4.1 — Metadata inventory**
-  - Capture stream-level color tags and frame-level dynamic metadata after decode/reordering.
-  - Include transfer, primaries, matrix, range, chroma location, bit depth, mastering metadata and MaxCLL/MaxFALL.
+- [x] **P4.1 — Metadata inventory** *(partial)*
+  - Stream-level color tags are captured in `MediaMetadata`; per-frame tags and DOVI side-data presence are read in the decoder.
+  - 2026-11-29: the tone mapper stamps the resolved primaries/transfer/matrix/range/chroma-location onto every frame entering the filter. Displays of static mastering metadata and MaxCLL/MaxFALL are still absent.
 - [ ] **P4.2 — libplacebo D3D11 integration spike**
-  - Pin a known libplacebo version/build and validate a minimal SDR/PQ/HLG path before broad integration.
-  - Confirm D3D11 device/context ownership and synchronization.
-- [ ] **P4.3 — HDR10 and HLG**
-  - Validate HDR output and SDR tone mapping against reference clips and known display targets.
+  - 2026-11-29: an FFmpeg `libplacebo` **Vulkan** filter graph is integrated for SDR preview tone mapping (`buffer → libplacebo → buffersink`), but it consumes system-memory frames only.
+  - Remaining: pin a libplacebo build with the D3D11 backend, share the existing `ID3D11Device`, and avoid the per-frame GPU→CPU download.
+- [x] **P4.3 — HDR10 and HLG** *(SDR preview tone map)*
+  - 2026-11-29: PQ/HLG frames are tone-mapped to SDR BT.709 with `tonemapping=bt.2390`; verified against a libplacebo CLI reference for the DJI 4K60 HLG sample (PSNR 36.1 dB on the 720p preview).
+  - Remaining: HDR display output (scRGB/PQ), target-peak control, and validation on HDR/SDR monitors.
 - [ ] **P4.4 — HDR10+**
   - Preserve ST 2094-40 metadata per decoded frame and verify metadata changes after seek and B-frame reordering.
 - [-] **P4.5 — Dolby Vision**
   - Identify profiles and base-layer compatibility. Explicitly document P5, P8.1, P8.4, P7 MEL/FEL support and fallback states.
   - Never label a generic PQ/HLG fallback as full Dolby Vision rendering.
-  - 2026-11-29: a real DJI **Profile 8** (HLG base, 4K60) file was probed and decoded through D3D11VA. The application does **not** apply the DV RPU or an HLG tone map, so colours are wrong versus a libplacebo BT.2390 reference (`docs/dolby_vision_playback.md`). Remaining: libplacebo D3D11 integration, RPU handling and display validation.
+  - 2026-11-29: a real DJI **Profile 8** (HLG base, 4K60) file was probed and tone-mapped from its HLG base layer with the libplacebo BT.2390 graph. The graph sets `apply_dolbyvision=false`; RPUs are **not** parsed by the application and DV rendering is not claimed. Remaining: RPU-aware processing, DV profile matrix (P5/P8.1/P8.4/P7), libplacebo D3D11 zero-copy and display validation.
 - [ ] **P4.6 — HDR Vivid / CUVA 005.1**
   - Verify the selected FFmpeg build exposes the required side data or add a justified parser.
   - Implement and validate the actual CUVA processing path; metadata detection alone is not support.
 - [ ] **P4.7 — HDR comparison correctness**
   - Provide display comparison and technical linear-light/perceptual comparison as separate modes.
+- [ ] **P4.8 — HDR preview throughput**
+  - 2026-11-29: 4K60 HLG preview is slower than real time because the complete chain (software HEVC decode + libplacebo 4K BT.2390 + full-resolution BGRA readback + 720p sws) runs at ~0.4× in the app (FFmpeg reference: 45 fps for decode + tone map alone).
+  - Options: let libplacebo output at the 1280×720 preview size, move the 720p conversion into the GPU filter, or add a zero-copy libplacebo D3D11 path.
+  - Do not compromise the SDR BT.709 correctness of the current fallback.
 
 ## P5 — Export and project workflow
 
@@ -139,10 +144,11 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
 
 - [-] **P6.1 — Performance matrix**: 8×1080p60, mixed 4K, HEVC 10-bit 4:2:2, HDR clips.
   - 2026-11-28: 8 × 4K60 H.264 and 8 × 4K60 HEVC Main10 measured real-time on RTX 4060 Ti (`docs/performance_4k60.md`). Remaining: 8 × 1080p60, HEVC 4:2:2, HDR sources.
+  - 2026-11-29: a single 4K60 HLG source through software decode + libplacebo SDR tone map is below real time (~0.4× in the app); multi-stream HDR performance is not validated.
 - [ ] **P6.2 — Long-run soak**: at least 60 minutes of playback and repeated load/close/seek cycles.
 - [ ] **P6.3 — Crash/resource audit**: FFmpeg references, D3D11 surfaces, COM lifetimes, threads, cancellation and shutdown.
 - [ ] **P6.4 — User documentation**: quick start, supported formats, decoder status, known limitations and troubleshooting.
 
 ## Current active task
 
-**P0.4 — finish the GUI smoke test, then P0.5 A/B Flicker validation.** Two-source D3D11VA playback is now verified; pause/seek/step/start-frame/close, then the A/B checklist, are the next checks.
+**P4 — HDR preview.** The SDR BT.709 tone map (libplacebo/BT.2390) is implemented and validated against the DJI DOVI P8 HLG sample; P4.4 (HDR10+), P4.5 RPU handling, P4.8 HDR throughput and libplacebo D3D11 zero-copy remain. P1.1/P1.2 sync matrices and P3.1/P3.2 real camera samples are still open.

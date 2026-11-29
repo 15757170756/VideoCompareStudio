@@ -59,7 +59,10 @@ The Color tab now exposes:
 - target peak luminance
 - per-source static input signal summary: HDR/SDR flag, transfer characteristic, primaries, bit depth and chroma subsampling
 
-These controls are UI/settings hooks only in this milestone. They do not yet apply a libplacebo or CUVA transform to rendered pixels. The separate `docs/hdr_color_pipeline.md` requirement remains authoritative.
+These controls are UI/settings hooks only. The preview applies a fixed libplacebo
+BT.2390 SDR BT.709 tone map for PQ/HLG sources, but the controls do not change
+it, and Dolby Vision RPU / HDR10+ / CUVA metadata is not processed. The separate
+`docs/hdr_color_pipeline.md` requirement remains authoritative.
 
 ## Current performance architecture and limits
 

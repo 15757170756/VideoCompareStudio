@@ -881,7 +881,8 @@ void MainWindow::onHdrSettingsChanged(int outputMode, int targetPeakNits, int to
     hdrToneMapMode_ = toneMapMode;
     statusBar()->showMessage(
         QStringLiteral("Color preferences stored · output %1 · target %2 nits · tone map %3. "
-                       "Pixel transforms remain pending libplacebo / Dolby Vision / CUVA integration.")
+                       "Preview uses a fixed libplacebo BT.2390 SDR BT.709 tone map; these "
+                       "controls do not change pixels yet, and Dolby Vision RPUs are not processed.")
             .arg(hdrOutputMode_)
             .arg(hdrTargetPeakNits_)
             .arg(hdrToneMapMode_),

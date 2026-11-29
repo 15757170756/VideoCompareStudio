@@ -6,7 +6,7 @@
 
 | ID | Severity | Area | Current limitation | Required action |
 |---|---|---|---|---|
-| LIM-001 | Release blocker | HDR | Inspector controls store preferences but do not yet apply a validated pixel transform | Implement and validate the HDR pipeline |
+| LIM-001 | Release blocker | HDR | The inspector Output mode / Target peak / Tone mapping controls store preferences only. The preview always uses a fixed libplacebo BT.2390 SDR BT.709 tone map; HDR/scRGB output is not implemented | Drive output/peak from validated settings or mark the controls read-only for preview |
 | LIM-002 | High | Difference | Current Difference is 8-bit BGRA preview-space subtraction | Implement high-precision, domain-defined comparison |
 | LIM-003 | High | ROI | Software preview path is capped at 1280×720 | Add on-demand full-resolution ROI |
 | LIM-004 | Medium | Rendering | Eight separate tile swap chains are used | Profile, then consider a centralized compositor |
@@ -16,8 +16,10 @@
 | LIM-008 | Medium | Audio | Audio playback, synchronization and mixing are not implemented | Define whether audio is required; implement if needed |
 | LIM-009 | High | Decode | 8-way 4K60 HEVC 4:2:2 software real-time playback is not guaranteed | Profile and provide preview proxy workflow |
 | LIM-010 | Medium | Proxy | Proxy generation exists as a script, not a complete automatic source manager | Add explicit proxy mapping and preview-only guardrails |
-| LIM-011 | Release blocker | HDR / Dolby Vision | A DOVI Profile 8 (HLG base) file decodes but receives no RPU processing or HLG/PQ tone mapping; colours are not reference-correct | Integrate libplacebo and validate against `docs/dolby_vision_playback.md` |
+| LIM-011 | Release blocker | HDR / Dolby Vision | A DOVI Profile 8 (HLG base) file is now tone-mapped from its HLG base layer to SDR BT.709 (libplacebo BT.2390), but Dolby Vision RPUs are not parsed/applied (`apply_dolbyvision=false`), HDR10+/CUVA metadata is not processed, and HDR/scRGB output does not exist. Do not call the preview "Dolby Vision" or reference-grade HDR | Implement RPU-aware processing where the profile is validated, plus HDR output and display validation. See `docs/dolby_vision_playback.md` |
 | LIM-012 | High | UI / tile overlay | A live per-tile resolution/zoom readout cannot use a QLabel or tooltip: changing text or tooltips inside a tile that hosts a native D3D child intermittently crashed Qt 6.8 (`0xC0000005`, QtCore/Gui/Widgets). Even a static extra label reproduced it. A D3D texture text-overlay attempt also crashed (`0xC0000409`) and was reverted. | Render the readout with native DirectWrite/GDI inside the D3D pass, without Qt text/QLabel updates while the swap chain is live |
+| LIM-013 | High | HDR preview performance | HDR preview needs software decode plus a CPU-side libplacebo graph. On the RTX 4060 Ti the FFmpeg reference chain for the 4K60 HLG sample runs at 45 fps (0.755× real time) and the app preview is slower (~0.4×); the working set for one 4K HDR source is ~1.4 GB. Playback therefore falls behind the master clock and 8 simultaneous HDR sources are not practical | Move the 720p output into the GPU filter (`w=1280:h=720`) and/or add the libplacebo D3D11 zero-copy path (TASKS P4.8) |
+| LIM-014 | Medium | HDR filters | The FFmpeg `libplacebo` filter requires a working Vulkan device. If graph creation fails, the app reports `HDR tone map unavailable` and shows the old unconverted preview rather than crashing | Add an explicit non-Vulkan SDR fallback tone map or require the dependency in packaging |
 
 ## B. Not yet verified on target Windows environment
 
@@ -28,7 +30,7 @@
 | UNV-003 | High | 8-way sync | Mixed FPS/VFR/unequal start PTS under load | Run P1.1/P1.2 matrix and log displayed PTS |
 | UNV-004 | High | A/B | Shift press/release, focus loss, pair change and ROI restoration | Run A/B checklist in `docs/phase3_validation_prompt.md` |
 | UNV-005 | High | R6 media | HEVC 10-bit 4:2:2 PQ playback and fallback path | Test original Canon R6 clips |
-| UNV-006 | Critical | HDR | No display-reference validation on HDR/SDR monitors | Complete P4 acceptance matrix |
+| UNV-006 | Critical | HDR | No display-reference validation on HDR/SDR monitors. The SDR BT.709 tone-mapped preview now matches the libplacebo CLI reference numerically, but only on one HLG sample and one SDR desktop | Complete the P4 acceptance matrix (HLG/PQ, HDR10+, P8.1/P8.4, SDR and HDR displays) |
 | UNV-007 | Medium | Packaging | Portable folder not tested on clean Windows | Run portable packaging and clean-machine test |
 
 ## B2. Fixed during the 2026-11-28 baseline build
@@ -42,6 +44,8 @@
 | FIX-005 | Build | `slots` local variable collided with the Qt keyword; `qBound<LONG>` overload ambiguity; `std::mutex` locked from a const method | Renamed local, explicit `LONG` casts, `mutable` frame mutex |
 | FIX-006 | UI / Qt | Calling `QLabel::setStyleSheet` from `VideoTile::setPlaybackStatus` on the 8 ms status path crashed Qt 6.8.3 (0xC0000005 in Qt6Widgets) once a source was loaded | The decode-path label keeps the style set in its constructor and only changes its text; mode colors were dropped |
 | FIX-007 | UI / Timeline | Seeking by clicking/dragging the timeline while paused did nothing: the 8 ms UI timer reset the slider value before `sliderReleased`, so the seek used the old position | `TimelineWidget` ignores `setCurrentTime` slider updates while the user holds the handle (`sliderHeld_`); groove page step increased to 5% |
+| FIX-008 | HDR / frame step | Backward frame stepping on an HDR source produced no new frame. libplacebo's frame queue silently discards inputs whose PTS goes backwards until the timeline catches up, so after a backward seek only frames at/after the old position were emitted | `HdrToneMapper` now PTS-matches filter outputs to the inputs actually submitted, drops stale completions, and rebuilds the filter graph for a backward seek (`prepareForSeek`). `scripts/validate_hdr_tonemap.ps1` covers forward and backward stepping |
+| FIX-009 | Build / verification | Intermittent `0xC0000409` startup crashes during this HDR task were traced to a mixed Release build: an earlier link failed with `LNK1104` because a probe app instance still held `VideoCompareStudio.exe`, leaving inconsistent objects | Close running instances before linking; `cmake --build build --target clean` followed by a full rebuild eliminated the crashes (68 HDR-sample launches after the clean rebuild passed). Always rebuild cleanly after a failed link |
 
 FIX-006 reproduction: take the 0.3.2 `video_tile.cpp` (which re-applies a stylesheet per status branch) and load one H.264 clip. The process exits within a few seconds with APPCRASH in Qt6Widgets. Text-only updates, constant text, and removing the status call all run stably, which isolates the failure to the repeated stylesheet application. The full root cause inside Qt was not determined; the workaround is intentionally minimal.
 

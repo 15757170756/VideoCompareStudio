@@ -167,7 +167,11 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
     }
 
     if (currentFrame_) {
-        if (currentFrame_->hardwareFrame && currentFrame_->nativeFrame) {
+        // A tone-mapped HDR frame is an SDR BT.709 preview image. Its native
+        // frame is still HDR, so it must never be fed to the SDR video processor.
+        if (currentFrame_->toneMapped && !currentFrame_->softwarePreview.isNull()) {
+            renderSoftwareImage(currentFrame_->softwarePreview);
+        } else if (currentFrame_->hardwareFrame && currentFrame_->nativeFrame) {
             if (!renderHardwareFrame(currentFrame_->nativeFrame.get())) {
                 // A hardware surface that cannot be consumed by the video processor
                 // is transferred to system memory only as a last-resort preview path.

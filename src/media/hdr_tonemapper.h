@@ -1,0 +1,106 @@
+#pragma once
+
+#include <QString>
+
+#include <deque>
+#include <vector>
+
+struct AVFrame;
+struct AVFilterGraph;
+struct AVFilterContext;
+
+namespace vcs {
+
+// Describes one decoded HDR source format. Colour fields use the FFmpeg
+// AVColor* enums so this module stays close to the decoder boundary.
+struct HdrSourceFormat {
+    int width = 0;
+    int height = 0;
+    int pixelFormat = -1;   // AVPixelFormat of the decoded (system memory) frame
+    int colorSpace = -1;    // AVColorSpace
+    int colorPrimaries = -1;
+    int colorTransfer = -1;
+    int colorRange = -1;
+    int chromaLocation = -1;  // AVChromaLocation; -1 leaves it unspecified
+    int timeBaseNum = 0;    // stream time base: preserved through the graph
+    int timeBaseDen = 1;
+
+    bool isValid() const
+    {
+        return width > 0 && height > 0 && pixelFormat >= 0 && timeBaseDen > 0;
+    }
+};
+
+// Wraps a small FFmpeg filter graph: buffer -> libplacebo -> buffersink.
+//
+// The graph converts an HDR (PQ / HLG, including a Dolby Vision Profile 8 HLG
+// base layer) decoded frame to an SDR BT.709 BGRA frame using libplacebo's
+// BT.2390 tone mapping. The application does not parse Dolby Vision RPUs; any
+// DV side data present on the decoded frame is deliberately ignored so the
+// preview is a plain base-layer tone map and never claims DV rendering.
+//
+// One instance belongs to exactly one decoder session and is only touched from
+// that session's worker thread. Frame PTS are carried by the filter graph, so
+// every output frame is stamped with the PTS of its input frame; a buffering
+// filter (outputs lagging inputs) is handled by the caller draining at EOS.
+class HdrToneMapper {
+public:
+    HdrToneMapper();
+    ~HdrToneMapper();
+
+    HdrToneMapper(const HdrToneMapper&) = delete;
+    HdrToneMapper& operator=(const HdrToneMapper&) = delete;
+
+    // PQ (SMPTE ST 2084) and HLG (ARIB STD-B67) are the transfers that need a
+    // display-referred SDR tone map. SDR BT.709 / BT.601 must not use this.
+    static bool isHdrTransfer(int colorTransfer);
+
+    bool configure(const HdrSourceFormat& format, QString& error);
+    bool isConfigured() const;
+    bool matches(const HdrSourceFormat& format) const;
+
+    // Sends one decoded frame through the graph and collects everything the
+    // filter emits. `outputs` receives caller-owned frames (av_frame_free).
+    // An empty output list is not an error: libplacebo is frame-synchronous in
+    // practice, but a buffering filter is still drained correctly at EOS.
+    bool process(const AVFrame* input, std::vector<AVFrame*>& outputs, QString& error);
+
+    // Signals end-of-stream, drains remaining frames, then releases the graph.
+    // The next process() call rebuilds the graph from the retained format.
+    bool flush(std::vector<AVFrame*>& outputs, QString& error);
+
+    // Prepares for a decoder seek. libplacebo's frame queue assumes increasing
+    // timestamps, so a backward seek requires a fresh graph; a forward seek just
+    // forgets inputs that are still in flight.
+    void prepareForSeek(qint64 targetPts);
+
+    // Releases the graph and forgets the configured format.
+    void reset();
+
+    QString failureReason() const { return failureReason_; }
+    qint64 discardedOutputCount() const { return discardedOutputCount_; }
+
+private:
+    bool buildGraph(QString& error);
+    bool drain(std::vector<AVFrame*>& outputs, QString& error);
+    void retainMatchedOutputs(std::vector<AVFrame*>& outputs);
+    void destroyGraph();
+
+    HdrSourceFormat format_;
+    bool hasFormat_ = false;
+    AVFilterGraph* graph_ = nullptr;
+    AVFilterContext* source_ = nullptr;
+    AVFilterContext* sink_ = nullptr;
+    // PTS of frames added to the graph whose output has not been claimed yet.
+    // libplacebo completes on the GPU asynchronously, so output lags input.
+    std::deque<qint64> pendingInputPts_;
+    qint64 lastInputPts_ = 0;
+    bool hasLastInputPts_ = false;
+    // Set once an output PTS matched an input PTS. Until then, outputs are paired
+    // in FIFO order: a filter that rewrites timestamps must not freeze the preview.
+    bool ptsMatchingVerified_ = false;
+    qint64 discardedOutputCount_ = 0;
+    QString failureReason_;
+};
+
+} // namespace vcs

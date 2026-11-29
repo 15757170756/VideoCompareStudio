@@ -37,15 +37,17 @@ The source tree contains:
 - Shift-held A/B Flicker: select Reference and Candidate, hold Shift to temporarily show Candidate in the Reference tile, release to restore Reference.
 - D3D11 video presentation and an initial software fallback/preview path.
 - Per-tile decoder-path indicator: `GPU decode · D3D11VA`, `CPU decode · software` or `Proxy preview`.
-- HDR inspector controls and static input signal summary.
+- HDR (PQ/HLG, including a Dolby Vision Profile 8 HLG base layer) is tone-mapped to SDR BT.709 for the preview through an FFmpeg `libplacebo` filter graph (BT.2390), with `AVFilter` added to the runtime dependencies. HDR sources use software decode and report `CPU decode · software · HDR→SDR`.
+- HDR inspector controls and static input signal summary (preferences only; they do not drive the fixed SDR tone map yet).
 
 **This is a source implementation snapshot, not a Windows-verified release.** See `PROJECT_STATUS.md` and `BUGS.md` for the exact status.
 
 ## Important limitations
 
 - The Windows/MSVC/Qt/FFmpeg build and real 8-source playback must be verified on the target PC.
-- HDR inspector values do not yet drive a validated HDR pixel-processing pipeline.
-- Dolby Vision Profile 8 decodes but is not tone-mapped; see [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md).
+- HDR preview is an SDR BT.709 tone map only. Dolby Vision RPUs are not parsed or validated, HDR10+/CUVA metadata is not applied, and HDR/scRGB output modes are not implemented; the inspector output/target controls remain preferences.
+- The HDR tone map runs on decoded system-memory frames, so HDR sources use software decode. On the verified RTX 4060 Ti, a 4K60 HLG source tone-maps slower than real time (`ffmpeg` reference: ~45 fps for the complete decode + BT.2390 + BGRA output chain, 2026-11-29), so single-source HDR playback falls behind the master clock. This is a preview only; it is not a proxy for reference-grade HDR review.
+- DV Profile 8 decodes and its HLG base layer is tone-mapped; see [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md).
 - A live per-tile resolution/zoom readout is not implemented: updating QLabel text or tooltips inside a tile that hosts a native D3D child intermittently crashed Qt 6.8 in this environment. It needs a native DirectWrite/GDI text pass; see `BUGS.md` LIM-012.
 - Per-source drag-seek bars are not implemented yet; alignment currently uses per-source start frames in the Sync tab.
 - Black bars around a video are normal aspect-fit letterboxing; the renderer never stretches the source.
@@ -64,6 +66,7 @@ The source tree contains:
 - CMake 3.24 or newer.
 - Qt 6 MSVC 2022 x64, including Widgets and Concurrent.
 - FFmpeg x64 development package containing `include`, `lib` and `bin`.
+- The FFmpeg build must include `avfilter` and the `libplacebo` filter with a working Vulkan device for HDR preview (verified with FFmpeg 9.1 full build shared; `ffmpeg -filters` shows `libplacebo`).
 - Qt and FFmpeg must use compatible architecture/toolchain/runtime builds.
 
 Set environment variables:
@@ -137,7 +140,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_view_transf
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_vfr_sync.ps1         #  7 checks: VFR detection, duration, seek, step
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_eight_sources.ps1    #  7 checks: 8 sources, pause, memory, close
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stress_eight_4k60.ps1        # 7 checks: 8 x 4K60, GPU/VRAM sampling, clock tracking
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_hdr_tonemap.ps1     # 12 checks x 3 runs: HDR tone map, play/seek/step, close
 ```
+
+`validate_hdr_tonemap.ps1` needs a real HDR clip (default: the DJI Dolby Vision
+Profile 8 HLG sample) and verifies the per-tile `HDR→SDR` marker, playback, seek,
+frame stepping and a clean close, saving a window screenshot per run.
 
 They bring the application window to the foreground while running and report PASS/FAIL plus an exit code.
 
@@ -171,7 +179,7 @@ Test the resulting `portable\VideoCompareStudio` folder on a clean Windows machi
 - [`docs/hdr_color_pipeline.md`](docs/hdr_color_pipeline.md) — detailed HDR requirements and acceptance matrix
 - [`docs/phase3_multi_source.md`](docs/phase3_multi_source.md)
 - [`docs/performance_4k60.md`](docs/performance_4k60.md) — 8 × 4K60 H.264 / HEVC Main10 stress results
-- [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md) — DOVI Profile 8 test and why tone mapping is not ready
+- [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md) — DOVI Profile 8 test: HLG base-layer SDR tone map verified, RPU handling still absent
 - [`docs/gpu_hardware_decode_4060ti.md`](docs/gpu_hardware_decode_4060ti.md) — D3D11VA path, expected decode policy and diagnostics
 - [`docs/phase3_validation_prompt.md`](docs/phase3_validation_prompt.md)
 - [`docs/harness_workflow.md`](docs/harness_workflow.md)

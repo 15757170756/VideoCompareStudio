@@ -1,6 +1,7 @@
 #pragma once
 
 #include "media/decoded_frame.h"
+#include "media/hdr_tonemapper.h"
 #include "media/media_types.h"
 #include "sync/pts_mapper.h"
 
@@ -70,7 +71,12 @@ private:
     bool seekTo(qint64 timelinePtsUs);
     ReadResult decodeNextFrame(DecodedFramePtr& frame, QString& error);
     bool receiveAvailableFrames(QString& error);
-    DecodedFramePtr makeDecodedFrame(AVFrame* rawFrame, QString& error);
+    bool processDecodedFrame(AVFrame* rawFrame, QString& error);
+    bool drainToneMapper(QString& error);
+    bool frameNeedsToneMapping(const AVFrame* frame) const;
+    HdrSourceFormat resolveHdrFormat(const AVFrame* frame) const;
+    DecodedFramePtr makeDecodedFrame(
+        std::shared_ptr<AVFrame> rawFrame, QString& error, bool toneMapped = false);
     bool fallbackToSoftware(qint64 resumeAtPtsUs, QString& error);
     void pushFrame(const DecodedFramePtr& frame);
     void clearFrames();
@@ -129,6 +135,15 @@ private:
     bool demuxEof_ = false;
     bool decoderEofSent_ = false;
     std::deque<DecodedFramePtr> decodedPending_;
+
+    // HDR PQ/HLG -> SDR BT.709 preview tone mapping. One graph per session, used
+    // only on the worker thread. SDR sources never construct one.
+    std::unique_ptr<HdrToneMapper> toneMapper_;
+    bool toneMapActive_ = false;
+    bool toneMapDisabled_ = false;
+    bool toneMapDrained_ = false;
+    qint64 doviMetadataFrameCount_ = 0;
+    QString toneMapFailure_;
 };
 
 } // namespace vcs

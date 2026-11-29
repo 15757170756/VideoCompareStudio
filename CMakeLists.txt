@@ -40,7 +40,7 @@ find_path(FFMPEG_INCLUDE_DIR
 )
 
 set(FFMPEG_LIBRARIES)
-foreach(component avformat avcodec avutil swscale swresample)
+foreach(component avformat avcodec avutil swscale swresample avfilter)
     string(TOUPPER "${component}" component_upper)
     set(_component_library_names ${component})
     foreach(version_suffix 62 61 60 59 58 9 8 7 6 5 4)
@@ -63,6 +63,7 @@ add_library(vcs_core STATIC
     src/media/ffmpeg_runtime.cpp
     src/media/media_probe.cpp
     src/media/decode_planner.cpp
+    src/media/hdr_tonemapper.cpp
     src/media/decoder_session.cpp
     src/render/d3d11_context.cpp
     src/sync/master_clock.cpp

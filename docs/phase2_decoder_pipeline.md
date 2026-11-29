@@ -39,7 +39,7 @@ The current single-source UI passes one active high-resolution stream to the pla
 - The source's pixel format, bit depth, chroma subsampling, profile, and color metadata are recorded by `MediaProbe`.
 - On the user's RTX 4060 Ti class of NVIDIA hardware, HEVC 10-bit 4:2:2 is not selected for NVDEC/D3D11VA. Software decode is the source-quality fallback.
 - `scripts/generate_proxy.ps1` creates a sibling `.vcsproxy.mp4`. It requires `ffprobe` to classify the transfer function safely. For PQ/HLG it requires an FFmpeg build with `libx265` and emits a 10-bit 4:2:0 HEVC Main10 proxy; SDR sources use H.264 8-bit 4:2:0.
-- The renderer signals BT.2020/PQ/HLG input color space through D3D11.1 where available. The current BGRA8 preview is not a reference-grade HDR monitor pipeline and does not guarantee correct HDR-to-SDR tone mapping.
+- The renderer signals BT.2020/PQ/HLG input color space through D3D11.1 where available. The current BGRA8 preview is not a reference-grade HDR monitor pipeline and does not guarantee correct HDR-to-SDR tone mapping. *(Superseded 2026-11-29 by the libplacebo SDR BT.709 tone-map preview; see `docs/hdr_pipeline.md`.)*
 - `sws_scale` preview conversion applies Y'CbCr matrix/range conversion, but does not perform PQ/HLG display-referred tone mapping.
 - The original decoded `AVFrame` remains retained so future analytical paths can preserve 10-bit 4:2:2 data.
 

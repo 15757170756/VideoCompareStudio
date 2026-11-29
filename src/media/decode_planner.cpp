@@ -51,6 +51,23 @@ DecodePlan DecodePlanner::makePlan(
         && !nvidiaHevc422TenBit
         && decoderAdvertisesD3D11VA(metadata.codecId);
 
+    // HDR PQ/HLG preview needs a display-referred SDR tone map. The libplacebo
+    // filter graph consumes system-memory frames, so software decode is the
+    // planned HDR path: a D3D11VA surface would have to be downloaded for every
+    // frame anyway, and the preview is CPU-side regardless. This is a preview
+    // policy only; it never changes the decoded source data itself.
+    if (metadata.isHdr) {
+        plan.mode = DecodeMode::Software;
+        plan.hdrToneMapRequiresSoftware = true;
+        plan.hardwareRejectedForFormat = nvidiaHevc422TenBit;
+        plan.proxyRecommended = preferences.allowProxy && highResolution;
+        plan.reason = QStringLiteral(
+            "HDR (PQ/HLG) source: software decode keeps decoded frames available for "
+            "the libplacebo BT.2390 SDR BT.709 tone map. Dolby Vision RPUs and "
+            "HDR10+ dynamic metadata are not processed.");
+        return plan;
+    }
+
     if (hardwareCandidate) {
         plan.mode = DecodeMode::HardwareD3D11VA;
         plan.reason = QStringLiteral(

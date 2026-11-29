@@ -1,4 +1,4 @@
-# Dolby Vision playback status (2026-11-29)
+# Dolby Vision playback status (updated 2026-11-29)
 
 ## Test source
 
@@ -14,65 +14,86 @@
 
 ## What the application does today
 
-The file loads and decodes:
+The file loads, decodes, and the tile shows a normal SDR picture:
 
-- FFmpeg reports the DOVI configuration record and keeps the RPU side data.
-- The decoder negotiates **D3D11VA** and the tile shows `GPU decode · D3D11VA`.
-- The tile also shows `HDR` because the stream transfer is HLG.
+- FFmpeg reports the DOVI configuration record and exports per-frame DOVI side
+  data (RPU + parsed Dolby Vision metadata); the application counts it but does
+  not parse or validate it.
+- HDR sources are planned as **software decode** so decoded frames are available
+  to the libplacebo filter graph. The tile reads
+  `CPU decode · software · HDR→SDR`.
+- Each source owns its own `buffer → libplacebo → buffersink` graph in
+  `src/media/hdr_tonemapper.*`:
+
+  ```
+  tonemapping=bt.2390
+  :colorspace=bt709
+  :color_primaries=bt709
+  :color_trc=bt709
+  :range=tv
+  :format=bgra
+  :apply_dolbyvision=false
+  ```
+
+  `apply_dolbyvision=false` is deliberate. This milestone tone-maps the **HLG
+  base layer** only; it does not claim Dolby Vision rendering.
+- The SDR BGRA frame still goes through the existing
+  `sws_scale → QImage (1280×720)` software-preview path and is presented by
+  `D3D11VideoWidget`. SDR sources never construct a tone-map graph.
+- The status line reports `HDR→SDR BT.709 tone map (libplacebo) · DV RPU not
+  processed`.
 
 ![Application output](images/dv_app_sdr.png)
 
-The renderer is **not** applying a Dolby Vision or HLG tone map. It only:
+## Verification against the libplacebo CLI reference
 
-1. converts the D3D11VA surface to BGRA for the preview texture, and
-2. tells the D3D11 video processor the YCbCr matrix (BT.2020) and range.
-
-There is no PQ/HLG EOTF inverse, no DV RPU processing, no mastering-display
-mapping and no target-display tone mapping. The result is visibly wrong: the sky
-and building are flat grey-green and the vegetation is over-saturated compared
-with a tone-mapped reference.
-
-## Reference rendering
-
-The same frame through `ffmpeg` + `libplacebo`:
+Reference command (the `apply_dolbyvision=false` matches the application; using
+the CLI default would also apply the DOVI metadata and produce a different
+image):
 
 ```
-ffmpeg -i input.MOV -frames:v 1 ^
-  -vf "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv" ^
+ffmpeg -ss 0 -i input.MOV -frames:v 1 ^
+  -vf "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:apply_dolbyvision=false,format=bgra" ^
   reference.png
 ```
 
 ![libplacebo tone-mapped reference](images/dv_libplacebo_reference.png)
 
-The reference is a normal SDR BT.709 image: neutral overcast sky, natural greens
-and readable building detail.
+Measured on 2026-11-29 with the final Release build:
+
+| Measurement | Result |
+|---|---|
+| Tone-mapped 1280×720 preview vs CLI reference | means `[136.70, 145.19, 133.09]` vs `[136.71, 145.17, 133.08]`, MAE 2.08, PSNR 36.13 dB |
+| On-screen preview (screenshot) vs CLI reference | means `[136.70, 145.11, 133.06]` vs `[136.73, 145.11, 133.01]`; MAE 12.85 comes from the existing 4K→1280×720→tile scaling, not from the tone map |
+| Previous non-tone-mapped preview (`docs/images/dv_app_sdr.png` before this change) | mean `[72.8, 75.9, 79.6]`, MAE 122.9 against the same reference — flat grey-green |
+
+`scripts/validate_hdr_tonemap.ps1` runs the file three times and checks the HDR
+marker, playback, pause, timeline seek, forward/backward frame steps, memory
+bound and clean close (36/36 checks). 68 HDR-sample launches after a clean rebuild
+(quick stress plus validation runs) did not crash.
+
+## What is still missing
+
+1. **Dolby Vision RPU handling.** The application neither parses nor validates
+   the RPU / DOVI metadata, and the graph explicitly disables libplacebo's
+   Dolby Vision path. Profile-specific behaviour for P5, P8.1, P8.4 and P7
+   MEL/FEL is **not** implemented or claimed.
+2. **HDR10+ / HDR Vivid (CUVA).** No dynamic-metadata processing.
+3. **HDR output.** The preview is fixed SDR BT.709. The inspector Output mode /
+   Target peak / Tone mapping controls are preferences only.
+4. **libplacebo D3D11 zero-copy.** The graph consumes system-memory frames, so a
+   hardware D3D11VA surface has to be downloaded (and HDR sources are planned as
+   software decode). No `pl_d3d11` sharing of the application device yet.
+5. **Performance.** For the 4K60 HLG sample the complete FFmpeg chain
+   (software decode + libplacebo 4K BT.2390 + BGRA output) runs at ~45 fps
+   (0.755× real time) on the RTX 4060 Ti; the app preview is slower (~0.4×) and
+   one HDR source uses ~1.4 GB. Playback falls behind the master clock, and
+   8 simultaneous HDR sources are not practical. See TASKS P4.8.
+6. **Display validation.** Colour was verified numerically against a libplacebo
+   reference, not against a calibrated HDR display or the P4 acceptance matrix.
 
 ## Conclusion
 
-**The application can decode a Dolby Vision Profile 8 file today, but it cannot
-play it correctly.** Colour and tone mapping are not reference-correct. Do not
-describe the current output as Dolby Vision playback or HDR-accurate preview.
-
-## What is required
-
-A validated HDR pipeline, in this order:
-
-1. **Metadata** — read the DOVI configuration record and per-frame RPU side data
-   from `AVFrame`, including profile, BL/EL compatibility, target display and
-   scene/frame metadata. Preserve it through seeking and frame reordering.
-2. **libplacebo integration** — `F:\GitHub_Repository\video_cmp\libplacebo` is
-   available as source. Build it with D3D11 support and share the application's
-   D3D11 device. Let libplacebo perform the YUV→RGB conversion, HLG/PQ EOTF,
-   Dolby Vision reshaping (where supported) and BT.2390 tone mapping to the
-   chosen output.
-3. **Display target** — SDR BT.709 now; HDR10 output only after a validated
-   swap-chain format and monitor capability check.
-4. **Truthful fallback** — if libplacebo or the DV profile cannot be handled,
-   show an explicit status such as `DV P8 · tone map unavailable` and fall back
-   to a generic HLG→SDR transform rather than silently showing the raw signal.
-5. **Validation** — compare against the libplacebo CLI reference above, then
-   against a known HDR display and the acceptance matrix in
-   `docs/hdr_color_pipeline.md`.
-
-Until then the HDR inspector controls remain preferences only and do not change
-rendered pixels.
+**The application can decode a Dolby Vision Profile 8 file and display its HLG
+base layer correctly tone-mapped to SDR BT.709.** It is not Dolby Vision
+playback: RPUs are not processed and no DV/HDR rendering claim is made.

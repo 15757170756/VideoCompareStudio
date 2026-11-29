@@ -168,6 +168,16 @@ void VideoTile::setPlaybackStatus(const QString& status)
     } else {
         decoderStatusLabel_->setText(status.left(72));
     }
+
+    // The decode status doubles as the only always-visible HDR state. Keep the
+    // compact marker here; the tooltip carries the full detail line.
+    if (status.contains(QStringLiteral("HDR→SDR"))) {
+        decoderStatusLabel_->setText(
+            decoderStatusLabel_->text() + QStringLiteral(" · HDR→SDR"));
+    } else if (status.contains(QStringLiteral("HDR tone map unavailable"))) {
+        decoderStatusLabel_->setText(
+            decoderStatusLabel_->text() + QStringLiteral(" · HDR unmapped"));
+    }
 }
 
 void VideoTile::setComparisonImage(const QImage& image)

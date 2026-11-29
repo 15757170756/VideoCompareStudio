@@ -21,6 +21,10 @@ struct DecodedFrame {
     int pixelFormat = -1;
     bool hardwareFrame = false;
     bool synthesizedTimestamp = false;
+    // True when softwarePreview holds a libplacebo BT.2390 SDR BT.709 tone map
+    // of an HDR (PQ/HLG) source frame. The renderer must present this preview
+    // instead of feeding the original HDR nativeFrame to the video processor.
+    bool toneMapped = false;
     QImage softwarePreview;
     std::shared_ptr<AVFrame> nativeFrame;
 };

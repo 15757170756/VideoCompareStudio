@@ -4,7 +4,7 @@
 - Product: VideoCompare Studio, Windows desktop application.
 - Language: C++20.
 - UI: Qt 6 Widgets.
-- Media: FFmpeg libraries (libavformat, libavcodec, libavutil, libswscale, libswresample).
+- Media: FFmpeg libraries (libavformat, libavcodec, libavutil, libswscale, libswresample, libavfilter for the HDR libplacebo preview graph).
 - Graphics: Direct3D 11.
 - Build: CMake + MSVC 2022 x64.
 - Default view: user-selectable 1–8 sources (default 2); layout expands with the selected count (1×1, 1×2, 1×3, 2×2, 2×3, 2×4), up to 8 sources.
@@ -34,7 +34,7 @@
 - A codec-level D3D11VA capability flag alone does not prove that a specific GPU supports a particular profile, bit depth, or chroma format.
 - Treat missing/invalid timestamps explicitly; do not silently invent frame timing. Any fallback timestamp synthesis must be marked on the decoded frame.
 - For HEVC 10-bit 4:2:2 on pre-Blackwell NVIDIA adapters, use software decode or a preview proxy; always retain the original source decode path for analysis.
-- The current SDR BGRA preview is not reference-grade PQ/HLG tone mapping. Do not claim HDR preview color accuracy until a validated color pipeline is implemented.
+- The HDR preview is a libplacebo BT.2390 SDR BT.709 tone map verified against the FFmpeg CLI reference on one HLG/DV-P8 sample. It is not reference-grade HDR rendering: Dolby Vision RPUs, HDR10+ and CUVA metadata are not processed, and HDR/scRGB output is not implemented. Do not claim otherwise.
 - Use RAII for FFmpeg and COM resources.
 
 ## C++ conventions
@@ -59,7 +59,7 @@
 - Phase 1 established the scaffold and UI shell.
 - Phase 2 implemented one asynchronous FFmpeg decode + D3D11 presentation vertical slice.
 - Phase 3 source code implements up to eight independent decoders, one MasterClock, per-source start-frame PTS offsets, linked/independent view transforms, selected-pair comparison modes and HDR inspector controls. Windows/MSVC runtime verification is still required.
-- HDR inspector controls do not yet apply a validated libplacebo/Dolby Vision/HDR10+/CUVA transform.
+- HDR inspector controls do not drive the fixed libplacebo BT.2390 SDR tone map; HDR output, Dolby Vision RPU, HDR10+ and CUVA processing are still not implemented.
 - The current Difference mode is preview-space only; the future centralized compositor and high-precision linear-light comparison engine remain planned.
 - Implement and verify one vertical slice at a time.
 - Keep the application buildable after each task.
@@ -75,7 +75,7 @@
 - Each tile owns an independent normalized ViewTransform. Linked mode broadcasts one transform; unlinked mode must preserve independent per-source pan/zoom.
 - Compare modes operate on an explicitly selected reference/candidate pair. Current CPU Difference is preview-only BGRA difference; never present it as linear-light/HDR/PSNR-grade analysis.
 - Only the selected compare pair may request optional CPU preview transfer from D3D11VA surfaces. Ordinary Grid mode must retain direct GPU presentation.
-- The HDR Color inspector exposes user preferences and detected static input tags. Do not claim these settings affect rendered pixels until the libplacebo + Dolby Vision + CUVA pipeline is integrated and validated.
+- The HDR Color inspector exposes user preferences and detected static input tags. The preview applies a fixed libplacebo BT.2390 SDR BT.709 tone map; these settings do not affect rendered pixels. The libplacebo + Dolby Vision + CUVA/HDR10+ pipeline is not integrated or validated.
 
 
 ## A/B Flicker comparison

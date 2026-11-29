@@ -31,14 +31,16 @@
 - Output preference, tone-map preference and target peak controls are present.
 - MainWindow stores the selected preferences.
 - The input table reports static HDR/SDR, transfer, primaries, bit depth and chroma summary.
+- 2026-11-29: the **preview** is now a fixed libplacebo BT.2390 SDR BT.709 tone map for PQ/HLG sources (`src/media/hdr_tonemapper.*`). The controls above remain preferences and do not change it.
 
 ## Not yet complete / must not be represented as complete
 - Windows/MSVC build and real 8-stream runtime validation have not been performed in this authoring environment.
-- The HDR controls do not yet apply any color transform to rendered pixels. libplacebo D3D11, Dolby Vision, HDR10+ and CUVA/HDR Vivid processing remain separate work described in `hdr_color_pipeline.md`.
+- The HDR inspector controls do not drive the fixed SDR tone map. Dolby Vision RPUs, HDR10+, CUVA/HDR Vivid, HDR/scRGB output and libplacebo D3D11 zero-copy remain open (`hdr_color_pipeline.md`, TASKS P4).
 - Current CPU Difference is an amplified 8-bit BGRA preview difference, not a high-precision source-domain / linear-light / HDR metric.
 - Software-decoded 4K ROI zoom currently uses the 1280×720 preview; it is not a full-resolution pixel inspector.
 - Per-tile D3D11 swapchains remain. A centralized D3D11 compositor is not yet implemented.
 - 8-way 4K60 HEVC 4:2:2 software decode is not guaranteed to be real-time. Use proxies for preview.
+- 4K60 HLG preview (software decode + libplacebo tone map) runs below real time (~0.4× in the app, FFmpeg reference 45 fps); see BUGS LIM-013.
 - Large frame-index selection scans from source origin. A cached frame-index/PTS index is a future optimization.
 - No audio synchronization/mixing is implemented.
 
@@ -50,4 +52,4 @@
 5. Test linked and independent zoom/pan, including face alignment in Wipe/Overlay.
 6. Test CPU preview readback in compare mode and confirm it is disabled in Grid mode.
 7. Profile 8×1080p60, 4×4K60 and mixed 4:2:2/HDR sessions.
-8. Validate HDR only after the dedicated color engine is integrated with known reference clips and both HDR and SDR displays.
+8. Validate HDR: the SDR tone map is checked against the libplacebo CLI reference; HDR display output and the full P4 acceptance matrix are still open.
