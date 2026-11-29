@@ -23,7 +23,7 @@
 - Do not block the GUI thread with probing, decoding, or export work.
 - The Phase 2 hardware path shares one D3D11 device/context between FFmpeg D3D11VA and the D3D11 video-processor renderer. All immediate-context access must use the shared recursive mutex / FFmpeg lock callbacks.
 - Keep each decoded-frame queue bounded (currently three frames per source) because queued D3D11VA frames pin decoder surfaces and software previews consume substantial memory.
-- Phase 3 currently uses per-tile D3D11 swapchains as an incremental implementation. A centralized D3D11 compositor is still required as a later performance optimization; do not assume per-tile swapchains are the final optimized design.
+- Per-tile D3D11 swapchains remain the default. A unified single-swapchain compositor exists as an opt-in mode (`VCS_UNIFIED_GRID=1`) with GPU NV12 hardware-frame conversion; it is not the default because UI Automation addresses per-tile widgets. A hybrid path (`D3D11VideoWidget::setCompositionView`) can present a region of a shared composition texture.
 
 ## Media correctness
 - Never assume all sources have the same frame rate or constant frame rate.
@@ -34,7 +34,7 @@
 - A codec-level D3D11VA capability flag alone does not prove that a specific GPU supports a particular profile, bit depth, or chroma format.
 - Treat missing/invalid timestamps explicitly; do not silently invent frame timing. Any fallback timestamp synthesis must be marked on the decoded frame.
 - For HEVC 10-bit 4:2:2 on pre-Blackwell NVIDIA adapters, use software decode or a preview proxy; always retain the original source decode path for analysis.
-- The HDR preview is a libplacebo BT.2390 SDR BT.709 tone map verified against the FFmpeg CLI reference on one HLG/DV-P8 sample. It is not reference-grade HDR rendering: Dolby Vision RPUs, HDR10+ and CUVA metadata are not processed, and HDR/scRGB output is not implemented. Do not claim otherwise.
+- The HDR preview is a libplacebo BT.2390 SDR BT.709 tone map verified against the FFmpeg CLI reference on one HLG/DV-P8 sample. HDR10 PQ and scRGB presentation are implemented and verified programmatically (the frame matches the FFmpeg/libplacebo CLI reference within MAE 0.33); Dolby Vision RPU application is limited to Profile 8 base-layer playback, HDR10+ and CUVA metadata are not applied, and visual HDR grading on an HDR display is unverified.
 - Use RAII for FFmpeg and COM resources.
 
 ## C++ conventions
@@ -59,8 +59,8 @@
 - Phase 1 established the scaffold and UI shell.
 - Phase 2 implemented one asynchronous FFmpeg decode + D3D11 presentation vertical slice.
 - Phase 3 source code implements up to eight independent decoders, one MasterClock, per-source start-frame PTS offsets, linked/independent view transforms, selected-pair comparison modes and HDR inspector controls. Windows/MSVC runtime verification is still required.
-- HDR inspector controls do not drive the fixed libplacebo BT.2390 SDR tone map; HDR output, Dolby Vision RPU, HDR10+ and CUVA processing are still not implemented.
-- The current Difference mode is preview-space only; the future centralized compositor and high-precision linear-light comparison engine remain planned.
+- HDR inspector controls do not drive the fixed libplacebo BT.2390 SDR tone map; HDR10/scRGB output and Dolby Vision Profile 8 RPU application are implemented and verified programmatically; HDR10+ and CUVA metadata are still not processed.
+- Difference has a 16-bit linear-light path for SDR analysis previews; the GPU path is 8-bit preview-space. A unified single-swapchain compositor exists as an opt-in mode (VCS_UNIFIED_GRID=1).
 - Implement and verify one vertical slice at a time.
 - Keep the application buildable after each task.
 - Update the current phase documents and `README.md` when behavior or dependencies change.
@@ -73,9 +73,9 @@
 - Play must wait for all requested start-frame seeks to complete or report out-of-range status.
 - Frame stepping requests one display-order frame from each active source. Mixed frame rates mean their resulting PTS values may differ.
 - Each tile owns an independent normalized ViewTransform. Linked mode broadcasts one transform; unlinked mode must preserve independent per-source pan/zoom.
-- Compare modes operate on an explicitly selected reference/candidate pair. Current CPU Difference is preview-only BGRA difference; never present it as linear-light/HDR/PSNR-grade analysis.
+- Compare modes operate on an explicitly selected reference/candidate pair. Difference offers a 16-bit linear-light SDR path for analysis previews and an 8-bit preview-space GPU path; never present either as HDR-reference-grade analysis.
 - Only the selected compare pair may request optional CPU preview transfer from D3D11VA surfaces. Ordinary Grid mode must retain direct GPU presentation.
-- The HDR Color inspector exposes user preferences and detected static input tags. The preview applies a fixed libplacebo BT.2390 SDR BT.709 tone map; these settings do not affect rendered pixels. The libplacebo + Dolby Vision + CUVA/HDR10+ pipeline is not integrated or validated.
+- The HDR Color inspector exposes user preferences and detected static input tags. The Color tab selections drive the decoder/libplacebo tone map and the swap-chain output mode (HDR10, scRGB or SDR). HDR10+ and CUVA metadata are detected but not applied; Dolby Vision RPU application is limited to Profile 8 base-layer playback.
 
 
 ## A/B Flicker comparison

@@ -10,7 +10,7 @@ This repository builds and runs on the target Windows machine as of 2026-11-29. 
 
 It is still **not a release-verified application**: 8-source load, VFR/mixed-FPS matrices, Canon HEVC 10-bit 4:2:2, HDR displays, portable packaging and the full A/B checklist remain unverified.
 
-**Next focus: TASKS.md P0.4/P0.5 (GUI and A/B validation), then P1.1/P1.2 (sync matrices).** Do not start HDR/export work before these.
+**Next focus: verify on an HDR display (visual grading), provide HDR10+/CUVA and DV P5/P8.1/P8.4/P7 samples, and unblock the libplacebo D3D11 build.** See the dated verification summary at the end of this file.
 
 ### Build environment used for this verification
 
@@ -177,3 +177,38 @@ The following dependency-light tests were compiled with `g++ -std=c++20` and exe
 - `tests/test_view_transform.cpp`.
 
 These are not substitutes for the full Windows CMake/CTest suite. Qt/FFmpeg-dependent tests and the application itself were not built in this environment.
+
+## Verification summary - 2026-11-29 (current tree)
+
+Executed on the target machine with the Release/Ninja build:
+
+| Suite | Result |
+|---|---|
+| CTest (unit + GPU) | 14/14 |
+| validate_ui_smoke.ps1 | 11/11 |
+| validate_ab_edge_cases.ps1 | 11/11 |
+| validate_vfr_sync.ps1 | 7/7 |
+| validate_eight_sources.ps1 | 7/7 |
+| validate_hdr_tonemap.ps1 | 36/36 |
+| validate_source_transport.ps1 | all checks pass |
+| validate_export.ps1 | 30/30 |
+| validate_view_transform.ps1 | 7/7 |
+| validate_hdr10_frame.ps1 | 5/5, MAE 0.33 / max 1 code value vs ffmpeg CLI |
+
+Implemented and verified programmatically: HDR10 PQ and scRGB presentation,
+16-bit linear-light Difference for SDR analysis previews, GPU composition for
+all comparison modes, exact frame seek index, full-resolution ROI, per-source
+transport, offline MP4 export, DOVI configuration parsing (Profile 8 RPU
+application only), and an opt-in unified single-swapchain compositor with
+D3D11VA hardware-frame conversion (see docs/unified_surface.md and
+docs/performance.md).
+
+Still unverified or blocked:
+
+- Visual HDR grading on a real HDR display (this machine reports SDR, 270 nits).
+- HDR10+ and CUVA metadata application: no samples; only presence is detected.
+- Dolby Vision profiles other than P8 (P5/P8.1/P8.4/P7): no samples.
+- libplacebo D3D11 zero-copy interop: SPIRV-Cross/shaderc cannot be fetched
+  (GitHub unreachable from this environment).
+- Unified surface as the default: UI Automation addresses per-tile widgets;
+  see docs/unified_surface.md for the attempted accessibility approaches.
