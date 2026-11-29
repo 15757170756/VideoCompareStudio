@@ -1078,6 +1078,9 @@ void MainWindow::onCompareSettingsChanged(
     hasLastCompareViews_ = false;
     if (pairChanged || modeChanged) {
         videoGrid_->clearComparisonImages();
+        if (unifiedGrid_) {
+            unifiedGrid_->clearComparison();
+        }
     }
     updatePreviewRequirements();
 
@@ -1216,6 +1219,11 @@ void MainWindow::updateComparisonPreview()
         videoGrid_->setComparisonPair(targetSlot_, reference->softwarePreview,
                                       candidate->softwarePreview, compareMode_,
                                       wipePosition_, overlayOpacity_, blink);
+        if (unifiedGridMode_ && unifiedGrid_) {
+            unifiedGrid_->setComparisonPair(targetSlot_, reference->softwarePreview,
+                                            candidate->softwarePreview, compareMode_,
+                                            wipePosition_, overlayOpacity_, blink);
+        }
         lastCompareReferencePts_ = reference->timelinePtsUs;
         lastCompareTargetPts_ = candidate->timelinePtsUs;
         lastCompareMode_ = compareMode_;

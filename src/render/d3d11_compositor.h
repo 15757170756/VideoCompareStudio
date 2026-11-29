@@ -22,6 +22,10 @@ public:
         Difference = 4
     };
 
+    // Maps the application CompareMode value to the shader mode. The two enums
+    // intentionally have different orders, so never cast directly.
+    static Mode fromCompareMode(int compareMode);
+
     struct Params {
         Mode mode = Mode::Wipe;
         float wipePosition = 0.5f;

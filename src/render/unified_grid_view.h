@@ -32,6 +32,10 @@ public:
     void setTileLabel(int slot, const QString& text);
     void setLinkedViews(bool linked);
     void setDropHandler(std::function<void(const QStringList&)> handler);
+    void setComparisonPair(int slot, const QImage& reference, const QImage& candidate,
+                           int mode, double wipePosition, double overlayOpacity,
+                           bool blinkShowCandidate);
+    void clearComparison();
 
     // Reads the last presented frame back into `image` (test/verification only).
     bool readBackBuffer(QImage& image);
@@ -80,6 +84,19 @@ private:
     std::array<ViewTransform, 8> viewTransforms_;
     bool linkedViews_ = true;
     std::function<void(const QStringList&)> dropHandler_;
+    int comparisonSlot_ = -1;
+    int comparisonMode_ = 2;
+    double comparisonWipe_ = 0.5;
+    double comparisonOpacity_ = 0.5;
+    bool comparisonBlink_ = false;
+    QImage comparisonReference_;
+    QImage comparisonCandidate_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> comparisonReferenceTexture_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> comparisonReferenceView_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> comparisonCandidateTexture_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> comparisonCandidateView_;
+    int comparisonTextureWidth_ = 0;
+    int comparisonTextureHeight_ = 0;
     bool dragging_ = false;
     QPoint lastDragPosition_;
     QString status_;

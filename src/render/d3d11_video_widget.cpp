@@ -960,7 +960,7 @@ bool D3D11VideoWidget::renderComparisonPair()
     }
 
     D3D11Compositor::Params params;
-    params.mode = static_cast<D3D11Compositor::Mode>(comparisonMode_);
+    params.mode = D3D11Compositor::fromCompareMode(comparisonMode_);
     params.wipePosition = static_cast<float>(comparisonWipePosition_);
     params.overlayOpacity = static_cast<float>(comparisonOverlayOpacity_);
     params.blinkShowCandidate = comparisonBlinkCandidate_;

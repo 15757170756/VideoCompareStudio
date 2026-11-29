@@ -120,6 +120,18 @@ QString hresultText(HRESULT result)
 
 D3D11Compositor::~D3D11Compositor() = default;
 
+D3D11Compositor::Mode D3D11Compositor::fromCompareMode(int compareMode)
+{
+    switch (compareMode) {
+    case 2: return Mode::Wipe;
+    case 1: return Mode::Split;
+    case 3: return Mode::Overlay;
+    case 4: return Mode::Blink;
+    case 5: return Mode::Difference;
+    default: return Mode::Overlay;
+    }
+}
+
 bool D3D11Compositor::initialize(ID3D11Device* device, QString* error)
 {
     if (!device) {

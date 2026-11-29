@@ -91,6 +91,38 @@ void UnifiedGridView::setTileLabel(int slot, const QString& text)
     update();
 }
 
+void UnifiedGridView::setComparisonPair(
+    int slot, const QImage& reference, const QImage& candidate,
+    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate)
+{
+    if (slot < 0 || reference.isNull() || candidate.isNull()) {
+        clearComparison();
+        return;
+    }
+    comparisonSlot_ = slot;
+    comparisonReference_ = reference.format() == QImage::Format_ARGB32
+        ? reference : reference.convertToFormat(QImage::Format_ARGB32);
+    comparisonCandidate_ = candidate.format() == QImage::Format_ARGB32
+        ? candidate : candidate.convertToFormat(QImage::Format_ARGB32);
+    if (comparisonCandidate_.size() != comparisonReference_.size()) {
+        comparisonCandidate_ = comparisonCandidate_.scaled(
+            comparisonReference_.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    comparisonMode_ = qBound(0, mode, 5);
+    comparisonWipe_ = qBound(0.0, wipePosition, 1.0);
+    comparisonOpacity_ = qBound(0.0, overlayOpacity, 1.0);
+    comparisonBlink_ = blinkShowCandidate;
+    update();
+}
+
+void UnifiedGridView::clearComparison()
+{
+    comparisonSlot_ = -1;
+    comparisonReference_ = {};
+    comparisonCandidate_ = {};
+    update();
+}
+
 void UnifiedGridView::setLinkedViews(bool linked)
 {
     linkedViews_ = linked;
@@ -395,6 +427,77 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
     context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), clear);
     compositor_.composeGrid(context_->immediateContext(), tiles, columns, rows,
                             renderTargetView_.Get(), width(), height());
+
+    // Optional comparison override for one cell (Wipe/Overlay/Difference/...).
+    if (comparisonSlot_ >= 0 && comparisonSlot_ < tileCount_
+        && !comparisonReference_.isNull() && !comparisonCandidate_.isNull()) {
+        const int refWidth = comparisonReference_.width();
+        const int refHeight = comparisonReference_.height();
+        if (!comparisonReferenceTexture_ || comparisonTextureWidth_ != refWidth
+            || comparisonTextureHeight_ != refHeight) {
+            comparisonReferenceTexture_.Reset();
+            comparisonReferenceView_.Reset();
+            comparisonCandidateTexture_.Reset();
+            comparisonCandidateView_.Reset();
+            D3D11_TEXTURE2D_DESC description{};
+            description.Width = static_cast<UINT>(refWidth);
+            description.Height = static_cast<UINT>(refHeight);
+            description.MipLevels = 1;
+            description.ArraySize = 1;
+            description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            description.SampleDesc.Count = 1;
+            description.Usage = D3D11_USAGE_DEFAULT;
+            description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (SUCCEEDED(context_->device()->CreateTexture2D(
+                    &description, nullptr, comparisonReferenceTexture_.GetAddressOf()))
+                && SUCCEEDED(context_->device()->CreateShaderResourceView(
+                    comparisonReferenceTexture_.Get(), nullptr,
+                    comparisonReferenceView_.GetAddressOf()))
+                && SUCCEEDED(context_->device()->CreateTexture2D(
+                    &description, nullptr, comparisonCandidateTexture_.GetAddressOf()))
+                && SUCCEEDED(context_->device()->CreateShaderResourceView(
+                    comparisonCandidateTexture_.Get(), nullptr,
+                    comparisonCandidateView_.GetAddressOf()))) {
+                comparisonTextureWidth_ = refWidth;
+                comparisonTextureHeight_ = refHeight;
+            }
+        }
+        if (comparisonReferenceTexture_ && comparisonCandidateTexture_) {
+            context_->immediateContext()->UpdateSubresource(
+                comparisonReferenceTexture_.Get(), 0, nullptr,
+                comparisonReference_.constBits(),
+                static_cast<UINT>(comparisonReference_.bytesPerLine()), 0);
+            context_->immediateContext()->UpdateSubresource(
+                comparisonCandidateTexture_.Get(), 0, nullptr,
+                comparisonCandidate_.constBits(),
+                static_cast<UINT>(comparisonCandidate_.bytesPerLine()), 0);
+            const int cellWidth = qMax(1, width() / columns);
+            const int cellHeight = qMax(1, height() / rows);
+            const int column = comparisonSlot_ % columns;
+            const int row = comparisonSlot_ / columns;
+            int viewX = column * cellWidth;
+            int viewY = row * cellHeight;
+            int viewWidth = cellWidth;
+            int viewHeight = cellHeight;
+            const double aspect = static_cast<double>(refWidth) / qMax(1, refHeight);
+            const double cellAspect = static_cast<double>(cellWidth) / qMax(1, cellHeight);
+            if (cellAspect > aspect) {
+                viewWidth = qRound(cellHeight * aspect);
+                viewX += (cellWidth - viewWidth) / 2;
+            } else {
+                viewHeight = qRound(cellWidth / aspect);
+                viewY += (cellHeight - viewHeight) / 2;
+            }
+            D3D11Compositor::Params params;
+            params.mode = D3D11Compositor::fromCompareMode(comparisonMode_);
+            params.wipePosition = static_cast<float>(comparisonWipe_);
+            params.overlayOpacity = static_cast<float>(comparisonOpacity_);
+            params.blinkShowCandidate = comparisonBlink_;
+            compositor_.compose(context_->immediateContext(), comparisonReferenceView_.Get(),
+                                comparisonCandidateView_.Get(), renderTargetView_.Get(),
+                                params, viewX, viewY, viewWidth, viewHeight);
+        }
+    }
 
     // HUD labels: rendered with QPainter into an RGBA image, uploaded and drawn
     // as an alpha-blended quad at the top of each cell.

@@ -246,6 +246,13 @@ int main()
     check(sampleZoom(1.0f, zr, zg) && zr > 180 && zg < 80, "tile scale 1 shows stripe 0");
     check(sampleZoom(4.0f, zr, zg) && zg > 180 && zr < 80, "tile scale 4 shows stripe 1");
 
-    std::printf("\nD3D11 compositor checks: %d/13 passed\n", 13 - failures);
+    check(vcs::D3D11Compositor::fromCompareMode(1) == vcs::D3D11Compositor::Mode::Split
+              && vcs::D3D11Compositor::fromCompareMode(2) == vcs::D3D11Compositor::Mode::Wipe
+              && vcs::D3D11Compositor::fromCompareMode(3) == vcs::D3D11Compositor::Mode::Overlay
+              && vcs::D3D11Compositor::fromCompareMode(4) == vcs::D3D11Compositor::Mode::Blink
+              && vcs::D3D11Compositor::fromCompareMode(5) == vcs::D3D11Compositor::Mode::Difference,
+          "application CompareMode values map to the shader modes");
+
+    std::printf("\nD3D11 compositor checks: %d/14 passed\n", 14 - failures);
     return failures == 0 ? 0 : 1;
 }

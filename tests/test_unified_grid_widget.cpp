@@ -136,7 +136,37 @@ int main(int argc, char** argv)
           "drop forwards local files to the handler");
     delete mime;
 
-    std::printf("\nUnified grid checks: %d/12 passed · %s\n", 12 - failures,
+    QImage redTile(16, 9, QImage::Format_ARGB32);
+    QImage greenTile(16, 9, QImage::Format_ARGB32);
+    redTile.fill(QColor(255, 0, 0));
+    greenTile.fill(QColor(0, 255, 0));
+    grid.setComparisonPair(0, redTile, greenTile, 3 /*Overlay*/, 0.5, 0.5, false);
+    grid.repaint();
+    QApplication::processEvents();
+    grid.repaint();
+    QApplication::processEvents();
+    QImage blended;
+    if (grid.readBackBuffer(blended)) {
+        const QColor c = blended.pixelColor(80, 45);
+        check(c.red() > 90 && c.red() < 170 && c.green() > 90 && c.green() < 170,
+              "comparison composites inside the target cell");
+    } else {
+        check(false, "comparison composites inside the target cell");
+    }
+    grid.clearComparison();
+    grid.repaint();
+    QApplication::processEvents();
+    grid.repaint();
+    QApplication::processEvents();
+    QImage restored2;
+    if (grid.readBackBuffer(restored2)) {
+        const QColor c = restored2.pixelColor(80, 45);
+        check(c.red() > 180 && c.green() < 80, "clearing restores the tile image");
+    } else {
+        check(false, "clearing restores the tile image");
+    }
+
+    std::printf("\nUnified grid checks: %d/14 passed · %s\n", 14 - failures,
                 grid.status().toUtf8().constData());
     grid.close();
     return failures == 0 ? 0 : 1;
