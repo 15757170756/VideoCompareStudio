@@ -34,7 +34,7 @@ int main(int argc, char** argv)
     vcs::D3D11VideoWidget widget(&context);
     widget.resize(320, 180);
     widget.show();
-    widget.setHdr10Output(true);
+    widget.setOutputMode(vcs::D3D11VideoWidget::DisplayOutput::Hdr10);
 
     AVFrame* raw = av_frame_alloc();
     if (!raw) return 1;
@@ -89,6 +89,33 @@ int main(int argc, char** argv)
         }
         std::printf("PASS: graceful SDR fallback (output does not support HDR10), status='%s'\n",
                     status.toUtf8().constData());
+    }
+
+    widget.setOutputMode(vcs::D3D11VideoWidget::DisplayOutput::ScRgb);
+    widget.setFrame(decoded);
+    widget.update();
+    QApplication::processEvents();
+    widget.repaint();
+    timer.restart();
+    while (timer.elapsed() < 3000) {
+        QApplication::processEvents();
+        QThread::msleep(20);
+    }
+    const QString scrgbStatus = widget.renderStatus();
+    if (widget.scrgbActive()) {
+        if (!scrgbStatus.contains(QStringLiteral("scRGB"))) {
+            std::printf("FAIL: scRGB active but status='%s'\n", scrgbStatus.toUtf8().constData());
+            return 1;
+        }
+        std::printf("PASS: scRGB swap chain active, status='%s'\n",
+                    scrgbStatus.toUtf8().constData());
+    } else {
+        if (scrgbStatus.contains(QStringLiteral("scRGB frame presented"))) {
+            std::printf("FAIL: reported scRGB presentation without an scRGB swap chain\n");
+            return 1;
+        }
+        std::printf("PASS: scRGB falls back to SDR, status='%s'\n",
+                    scrgbStatus.toUtf8().constData());
     }
     widget.close();
     return 0;

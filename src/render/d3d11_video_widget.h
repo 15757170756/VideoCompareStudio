@@ -34,10 +34,14 @@ public:
     ViewTransform viewTransform() const;
     void setFillMode(bool fill);
     bool fillMode() const;
-    // Requests HDR10 presentation (R10G10B10A2 + G2084/P2020 colour space).
-    // Falls back to SDR if the output does not support the colour space.
-    void setHdr10Output(bool enabled);
+    // Requests HDR presentation. Hdr10 uses R10G10B10A2 + G2084/P2020; ScRgb
+    // uses R16G16B16A16_FLOAT + G10/P709 with a PQ->linear shader. Falls back
+    // to SDR if the output does not support the colour space.
+    enum class DisplayOutput { Sdr = 0, Hdr10 = 1, ScRgb = 2 };
+    void setOutputMode(DisplayOutput mode);
+    DisplayOutput outputMode() const;
     bool hdr10Active() const;
+    bool scrgbActive() const;
     void setViewTransformCallback(std::function<void(const ViewTransform&)> callback);
     QString renderStatus() const;
 
@@ -54,6 +58,7 @@ private:
     bool ensureSwapChain();
     bool createRenderTarget();
     bool createSoftwarePipeline();
+    bool ensurePqScRgbShader();
     bool renderSoftwareImage(const QImage& image, bool applyViewTransform = true);
     bool renderPqFrame(const AVFrame* frame);
     bool renderHardwareFrame(const AVFrame* frame);
@@ -73,6 +78,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> softwareTextureView_;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> pqScRgbShader_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> overlayTexture_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlayTextureView_;    Microsoft::WRL::ComPtr<ID3D11BlendState> overlayBlend_;
@@ -82,6 +88,9 @@ private:
     int pqTextureHeight_ = 0;
     bool hdr10Requested_ = false;
     bool hdr10Active_ = false;
+    DisplayOutput outputMode_ = DisplayOutput::Sdr;
+    bool scrgbActive_ = false;
+    bool pqScRgbShaderTried_ = false;
     int overlayTextureWidth_ = 0;
     int overlayTextureHeight_ = 0;
 

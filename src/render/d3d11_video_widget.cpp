@@ -59,6 +59,36 @@ float4 PSMain(VSOutput input) : SV_TARGET {
 }
 )";
 
+constexpr char kPqScRgbShader[] = R"(
+struct VSOutput {
+    float4 position : SV_POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+Texture2D videoTexture : register(t0);
+SamplerState linearSampler : register(s0);
+
+float3 PqToLinear(float3 e) {
+    const float m1 = 0.1593017578125;
+    const float m2 = 78.84375;
+    const float c1 = 0.8359375;
+    const float c2 = 18.8515625;
+    const float c3 = 18.6875;
+    float3 p = pow(max(e, 0.0), 1.0 / m2);
+    float3 num = max(p - c1, 0.0);
+    float3 den = c2 - c3 * p;
+    return pow(max(num / den, 0.0), 1.0 / m1);
+}
+
+float4 PSPqToScRgb(VSOutput input) : SV_TARGET {
+    // R10G10B10A2 samples as PQ code/1023; PQ covers 0..10000 nits.
+    // scRGB uses 1.0 == 80 nits, so highlights may exceed 1.0 in FP16.
+    float3 pq = videoTexture.Sample(linearSampler, input.uv).rgb;
+    float3 lin = PqToLinear(pq) * (10000.0 / 80.0);
+    return float4(lin, 1.0);
+}
+)";
+
 QString hresultText(HRESULT result)
 {
     return QStringLiteral("HRESULT 0x%1")
@@ -121,22 +151,33 @@ bool D3D11VideoWidget::fillMode() const
     return fillMode_;
 }
 
-void D3D11VideoWidget::setHdr10Output(bool enabled)
+void D3D11VideoWidget::setOutputMode(DisplayOutput mode)
 {
-    if (hdr10Requested_ == enabled) {
+    if (outputMode_ == mode) {
         return;
     }
-    hdr10Requested_ = enabled;
+    outputMode_ = mode;
     hdr10Active_ = false;
+    scrgbActive_ = false;
     swapChain_.Reset();
     renderTargetView_.Reset();
     swapChainFailed_ = false;
     update();
 }
 
+D3D11VideoWidget::DisplayOutput D3D11VideoWidget::outputMode() const
+{
+    return outputMode_;
+}
+
 bool D3D11VideoWidget::hdr10Active() const
 {
     return hdr10Active_;
+}
+
+bool D3D11VideoWidget::scrgbActive() const
+{
+    return scrgbActive_;
 }
 
 void D3D11VideoWidget::setViewTransformCallback(
@@ -196,7 +237,7 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
         return;
     }
 
-    if (hdr10Active_ && comparisonImage_.isNull() && currentFrame_
+    if ((hdr10Active_ || scrgbActive_) && comparisonImage_.isNull() && currentFrame_
         && currentFrame_->toneMappedHdr10 && currentFrame_->nativeFrame) {
         if (renderPqFrame(currentFrame_->nativeFrame.get())) {
             return;
@@ -372,8 +413,19 @@ bool D3D11VideoWidget::ensureSwapChain()
     DXGI_SWAP_CHAIN_DESC1 description{};
     description.Width = static_cast<UINT>(qMax(1, width()));
     description.Height = static_cast<UINT>(qMax(1, height()));
-    description.Format = hdr10Requested_ ? DXGI_FORMAT_R10G10B10A2_UNORM
-                                         : DXGI_FORMAT_B8G8R8A8_UNORM;
+    DXGI_FORMAT swapChainFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+    DXGI_COLOR_SPACE_TYPE outputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    bool wantHdrOutput = false;
+    if (outputMode_ == DisplayOutput::Hdr10) {
+        swapChainFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
+        outputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        wantHdrOutput = true;
+    } else if (outputMode_ == DisplayOutput::ScRgb) {
+        swapChainFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        outputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+        wantHdrOutput = true;
+    }
+    description.Format = swapChainFormat;
     description.SampleDesc.Count = 1;
     description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     description.BufferCount = 2;
@@ -391,22 +443,22 @@ bool D3D11VideoWidget::ensureSwapChain()
     }
     factory->MakeWindowAssociation(reinterpret_cast<HWND>(winId()), DXGI_MWA_NO_ALT_ENTER);
     hdr10Active_ = false;
-    if (hdr10Requested_) {
+    scrgbActive_ = false;
+    if (wantHdrOutput) {
         Microsoft::WRL::ComPtr<IDXGISwapChain3> swapChain3;
         if (SUCCEEDED(swapChain_.As(&swapChain3))) {
             UINT support = 0;
-            if (SUCCEEDED(swapChain3->CheckColorSpaceSupport(
-                    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, &support))
+            if (SUCCEEDED(swapChain3->CheckColorSpaceSupport(outputColorSpace, &support))
                 && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0
-                && SUCCEEDED(swapChain3->SetColorSpace1(
-                    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020))) {
-                hdr10Active_ = true;
+                && SUCCEEDED(swapChain3->SetColorSpace1(outputColorSpace))) {
+                hdr10Active_ = outputMode_ == DisplayOutput::Hdr10;
+                scrgbActive_ = outputMode_ == DisplayOutput::ScRgb;
             }
         }
-        if (!hdr10Active_) {
-            // The output cannot present HDR10: recreate the swap chain in SDR
-            // rather than presenting PQ values in an SDR colour space.
-            hdr10Requested_ = false;
+        if (!hdr10Active_ && !scrgbActive_) {
+            // The output cannot present this colour space: recreate the swap
+            // chain in SDR instead of presenting HDR values as SDR.
+            outputMode_ = DisplayOutput::Sdr;
             swapChain_.Reset();
             renderTargetView_.Reset();
             return ensureSwapChain();
@@ -672,6 +724,34 @@ void D3D11VideoWidget::drawOverlay()
     immediate->RSSetViewports(1, &fullViewport);
 }
 
+bool D3D11VideoWidget::ensurePqScRgbShader()
+{
+    if (pqScRgbShader_) {
+        return true;
+    }
+    if (pqScRgbShaderTried_ || !context_ || !context_->device()) {
+        return false;
+    }
+    pqScRgbShaderTried_ = true;
+    Microsoft::WRL::ComPtr<ID3DBlob> byteCode;
+    Microsoft::WRL::ComPtr<ID3DBlob> errors;
+    const HRESULT result = D3DCompile(
+        kPqScRgbShader, sizeof(kPqScRgbShader) - 1, "PqScRgb.hlsl", nullptr, nullptr,
+        "PSPqToScRgb", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        byteCode.GetAddressOf(), errors.GetAddressOf());
+    if (FAILED(result)) {
+        if (errors && errors->GetBufferSize() > 0) {
+            setRenderError(QString::fromLocal8Bit(
+                static_cast<const char*>(errors->GetBufferPointer()),
+                static_cast<int>(errors->GetBufferSize())));
+        }
+        return false;
+    }
+    return SUCCEEDED(context_->device()->CreatePixelShader(
+        byteCode->GetBufferPointer(), byteCode->GetBufferSize(), nullptr,
+        pqScRgbShader_.GetAddressOf()));
+}
+
 bool D3D11VideoWidget::renderPqFrame(const AVFrame* frame)
 {
     if (!frame || frame->format != AV_PIX_FMT_X2RGB10LE || frame->width <= 0
@@ -730,7 +810,14 @@ bool D3D11VideoWidget::renderPqFrame(const AVFrame* frame)
     immediate->RSSetViewports(1, &viewport);
     immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     immediate->VSSetShader(vertexShader_.Get(), nullptr, 0);
-    immediate->PSSetShader(pixelShader_.Get(), nullptr, 0);
+    ID3D11PixelShader* pixelShader = pixelShader_.Get();
+    if (outputMode_ == DisplayOutput::ScRgb) {
+        if (!ensurePqScRgbShader()) {
+            return false;
+        }
+        pixelShader = pqScRgbShader_.Get();
+    }
+    immediate->PSSetShader(pixelShader, nullptr, 0);
     ID3D11ShaderResourceView* resource = pqTextureView_.Get();
     immediate->PSSetShaderResources(0, 1, &resource);
     ID3D11SamplerState* sampler = sampler_.Get();
@@ -745,7 +832,9 @@ bool D3D11VideoWidget::renderPqFrame(const AVFrame* frame)
                            .arg(hresultText(presentResult)));
         return false;
     }
-    renderStatus_ = QStringLiteral("HDR10 PQ frame presented (R10G10B10A2)");
+    renderStatus_ = outputMode_ == DisplayOutput::ScRgb
+        ? QStringLiteral("HDR scRGB frame presented (R16G16B16A16_FLOAT)")
+        : QStringLiteral("HDR10 PQ frame presented (R10G10B10A2)");
     return true;
 }
 
