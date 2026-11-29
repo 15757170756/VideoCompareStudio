@@ -84,6 +84,23 @@ VSOutput VSMain(uint vertexId : SV_VertexID) {
     return output;
 }
 
+float3 Nv12ToRgb(float y, float2 uv) {
+    const float yy = (y - 16.0 / 255.0) * (255.0 / 219.0);
+    const float u = (uv.x - 128.0 / 255.0) * (255.0 / 224.0);
+    const float v = (uv.y - 128.0 / 255.0) * (255.0 / 224.0);
+    const float r = yy + 1.5748 * v;
+    const float g = yy - 0.1873 * u - 0.4681 * v;
+    const float b = yy + 1.8556 * u;
+    return saturate(float3(r, g, b));
+}
+
+float4 PSNv12Grid(VSOutput input) : SV_TARGET {
+    float2 uv = (input.uv - 0.5) / gridScale + 0.5 + float2(gridPanX, gridPanY);
+    const float luma = referenceTexture.Sample(linearSampler, uv).r;
+    const float2 chroma = candidateTexture.Sample(linearSampler, uv).rg;
+    return float4(Nv12ToRgb(luma, chroma), 1.0);
+}
+
 float4 PSOverlay(VSOutput input) : SV_TARGET {
     return referenceTexture.Sample(linearSampler, input.uv);
 }
@@ -194,6 +211,20 @@ bool D3D11Compositor::createShaders(QString* error)
             gridByteCode->GetBufferPointer(), gridByteCode->GetBufferSize(),
             nullptr, gridShader_.GetAddressOf()))) {
         if (error) *error = QStringLiteral("Create grid shader failed");
+        return false;
+    }
+
+    Microsoft::WRL::ComPtr<ID3DBlob> nv12ByteCode;
+    errors.Reset();
+    result = D3DCompile(
+        kCompositorShader, sizeof(kCompositorShader) - 1, "Composite.hlsl", nullptr, nullptr,
+        "PSNv12Grid", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        nv12ByteCode.GetAddressOf(), errors.GetAddressOf());
+    if (FAILED(result)
+        || FAILED(device_->CreatePixelShader(
+            nv12ByteCode->GetBufferPointer(), nv12ByteCode->GetBufferSize(),
+            nullptr, nv12GridShader_.GetAddressOf()))) {
+        if (error) *error = QStringLiteral("Create NV12 grid shader failed");
         return false;
     }
 
@@ -356,8 +387,15 @@ bool D3D11Compositor::composeGrid(
         }
         ID3D11Buffer* gridBuffer = gridConstants_.Get();
         context->PSSetConstantBuffers(1, 1, &gridBuffer);
-        ID3D11ShaderResourceView* view = tile.view;
-        context->PSSetShaderResources(0, 1, &view);
+        if (tile.nv12 && tile.chromaView && nv12GridShader_) {
+            context->PSSetShader(nv12GridShader_.Get(), nullptr, 0);
+            ID3D11ShaderResourceView* nv12Views[2] = {tile.view, tile.chromaView};
+            context->PSSetShaderResources(0, 2, nv12Views);
+        } else {
+            context->PSSetShader(gridShader_.Get(), nullptr, 0);
+            ID3D11ShaderResourceView* view = tile.view;
+            context->PSSetShaderResources(0, 1, &view);
+        }
         context->Draw(3, 0);
     }
     ID3D11ShaderResourceView* nullView = nullptr;

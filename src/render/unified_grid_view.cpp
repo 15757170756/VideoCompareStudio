@@ -414,7 +414,7 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
         context_->immediateContext()->UpdateSubresource(
             textures_[slot].Get(), 0, nullptr, image.constBits(),
             static_cast<UINT>(image.bytesPerLine()), 0);
-        tiles.push_back({views_[slot].Get(), image.width(), image.height(),
+        tiles.push_back({views_[slot].Get(), nullptr, false, image.width(), image.height(),
                          static_cast<float>(viewTransforms_[slot].scale),
                          static_cast<float>(viewTransforms_[slot].panX),
                          static_cast<float>(viewTransforms_[slot].panY)});

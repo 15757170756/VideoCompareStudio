@@ -191,7 +191,7 @@ int main()
         createSolid(device.Get(), 8, 8, tileColors[i], tileTex[i], tileView[i]);
     }
     std::vector<vcs::D3D11Compositor::TileInput> tiles;
-    for (int i = 0; i < 4; ++i) tiles.push_back({tileView[i].Get(), 8, 8, 1.0f, 0.0f, 0.0f});
+    for (int i = 0; i < 4; ++i) tiles.push_back({tileView[i].Get(), nullptr, false, 8, 8, 1.0f, 0.0f, 0.0f});
     compositor.composeGrid(context.Get(), tiles, 2, 2, gridView.Get(), gridWidth, gridHeight);
     context->CopyResource(gridStaging.Get(), gridTex.Get());
 
@@ -230,7 +230,7 @@ int main()
         const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         context->ClearRenderTargetView(gridView.Get(), clear);
         std::vector<vcs::D3D11Compositor::TileInput> one{
-            {stripeView.Get(), 4, 4, scale, 0.0f, 0.0f}};
+            {stripeView.Get(), nullptr, false, 4, 4, scale, 0.0f, 0.0f}};
         compositor.composeGrid(context.Get(), one, 1, 1, gridView.Get(), gridWidth, gridHeight);
         context->CopyResource(gridStaging.Get(), gridTex.Get());
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -253,6 +253,63 @@ int main()
               && vcs::D3D11Compositor::fromCompareMode(5) == vcs::D3D11Compositor::Mode::Difference,
           "application CompareMode values map to the shader modes");
 
-    std::printf("\nD3D11 compositor checks: %d/14 passed\n", 14 - failures);
+    // NV12-style path: separate R8 luma and R8G8 chroma views feed the
+    // BT.709 limited-range conversion shader.
+    std::vector<unsigned char> lumaPlane(16 * 16, 63);
+    std::vector<unsigned char> chromaPlane(8 * 8 * 2);
+    for (size_t i = 0; i < chromaPlane.size(); i += 2) {
+        chromaPlane[i] = 90;
+        chromaPlane[i + 1] = 240;
+    }
+    D3D11_TEXTURE2D_DESC lumaDescription{};
+    lumaDescription.Width = 16;
+    lumaDescription.Height = 16;
+    lumaDescription.MipLevels = 1;
+    lumaDescription.ArraySize = 1;
+    lumaDescription.Format = DXGI_FORMAT_R8_UNORM;
+    lumaDescription.SampleDesc.Count = 1;
+    lumaDescription.Usage = D3D11_USAGE_IMMUTABLE;
+    lumaDescription.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA lumaData{};
+    lumaData.pSysMem = lumaPlane.data();
+    lumaData.SysMemPitch = 16;
+    D3D11_TEXTURE2D_DESC chromaDescription = lumaDescription;
+    chromaDescription.Width = 8;
+    chromaDescription.Height = 8;
+    chromaDescription.Format = DXGI_FORMAT_R8G8_UNORM;
+    D3D11_SUBRESOURCE_DATA chromaData{};
+    chromaData.pSysMem = chromaPlane.data();
+    chromaData.SysMemPitch = 16;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> lumaTexture, chromaTexture;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> lumaView, chromaView;
+    if (FAILED(device->CreateTexture2D(&lumaDescription, &lumaData, lumaTexture.GetAddressOf()))
+        || FAILED(device->CreateTexture2D(&chromaDescription, &chromaData, chromaTexture.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(lumaTexture.Get(), nullptr, lumaView.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(chromaTexture.Get(), nullptr, chromaView.GetAddressOf()))) {
+        check(false, "NV12-style plane textures created");
+    } else {
+            const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            context->ClearRenderTargetView(gridView.Get(), clear);
+            std::vector<vcs::D3D11Compositor::TileInput> nv12Tiles{
+                {lumaView.Get(), chromaView.Get(), true, 16, 16, 1.0f, 0.0f, 0.0f}};
+            compositor.composeGrid(context.Get(), nv12Tiles, 1, 1, gridView.Get(),
+                                   gridWidth, gridHeight);
+            context->CopyResource(gridStaging.Get(), gridTex.Get());
+            D3D11_MAPPED_SUBRESOURCE nv12Mapped{};
+            if (SUCCEEDED(context->Map(gridStaging.Get(), 0, D3D11_MAP_READ, 0, &nv12Mapped))) {
+                const auto* row = static_cast<const unsigned char*>(nv12Mapped.pData)
+                    + static_cast<ptrdiff_t>(8) * nv12Mapped.RowPitch;
+                const int r = row[8 * 4 + 0];
+                const int g = row[8 * 4 + 1];
+                const int b = row[8 * 4 + 2];
+                context->Unmap(gridStaging.Get(), 0);
+                check(r > 200 && g < 60 && b < 60,
+                      "NV12 BT.709 limited red decodes to red");
+            } else {
+                check(false, "NV12 BT.709 limited red decodes to red");
+            }
+    }
+
+    std::printf("\nD3D11 compositor checks: %d/15 passed\n", 15 - failures);
     return failures == 0 ? 0 : 1;
 }

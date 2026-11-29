@@ -45,6 +45,8 @@ public:
     // Draws the composed result into `target`. `wipePosition` is 0..1.
     struct TileInput {
         ID3D11ShaderResourceView* view = nullptr;
+        ID3D11ShaderResourceView* chromaView = nullptr; // NV12 chroma plane
+        bool nv12 = false;
         int width = 0;
         int height = 0;
         // Per-tile view transform (normalized). 1.0 = whole frame.
@@ -90,6 +92,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> wipeShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> gridShader_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> nv12GridShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> overlayShader_;
     Microsoft::WRL::ComPtr<ID3D11BlendState> overlayBlendState_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
