@@ -67,6 +67,7 @@ add_library(vcs_core STATIC
     src/media/decoder_session.cpp
     src/render/d3d11_context.cpp
     src/render/d3d11_compositor.cpp
+    src/render/unified_grid_view.cpp
     src/sync/master_clock.cpp
     src/sync/pts_mapper.cpp
     src/compare/roi_mapper.cpp
@@ -187,6 +188,10 @@ if(BUILD_TESTING)
     target_include_directories(test_gpu_wipe_widget PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_gpu_wipe_widget PRIVATE vcs_core Qt6::Widgets)
     add_test(NAME gpu_wipe_widget COMMAND test_gpu_wipe_widget)
+
+    add_executable(test_unified_grid_widget tests/test_unified_grid_widget.cpp)
+    target_link_libraries(test_unified_grid_widget PRIVATE vcs_core)
+    add_test(NAME unified_grid_widget COMMAND test_unified_grid_widget)
 
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)

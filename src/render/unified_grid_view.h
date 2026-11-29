@@ -1,0 +1,59 @@
+#pragma once
+
+#include "render/d3d11_compositor.h"
+
+#include <QImage>
+#include <QWidget>
+
+#include <array>
+#include <wrl/client.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+
+namespace vcs {
+
+class D3D11Context;
+
+// Experimental unified surface: one swap chain and one composition pass for all
+// tiles of the grid. Plain QWidget (no Q_OBJECT) so tests can use it without
+// moc. Input handling is intentionally not implemented yet.
+class UnifiedGridView : public QWidget {
+public:
+    explicit UnifiedGridView(D3D11Context* context, QWidget* parent = nullptr);
+    ~UnifiedGridView() override;
+
+    static void layoutForCount(int count, int& columns, int& rows);
+
+    void setTileCount(int count);
+    void setTileImage(int slot, const QImage& image);
+    void clearTile(int slot);
+
+    // Reads the last presented frame back into `image` (test/verification only).
+    bool readBackBuffer(QImage& image);
+    QString status() const { return status_; }
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+
+private:
+    bool ensureSwapChain();
+    bool createRenderTarget();
+    bool ensureTexture(int slot, const QImage& image);
+    void releaseSwapChain();
+
+    D3D11Context* context_ = nullptr;
+    D3D11Compositor compositor_;
+    bool compositorTried_ = false;
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> renderTargetView_;
+    std::array<QImage, 8> images_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 8> textures_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 8> views_;
+    std::array<int, 8> textureWidths_{};
+    std::array<int, 8> textureHeights_{};
+    int tileCount_ = 2;
+    QString status_;
+};
+
+} // namespace vcs

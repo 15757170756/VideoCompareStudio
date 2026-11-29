@@ -1,0 +1,66 @@
+#include "render/d3d11_context.h"
+#include "render/unified_grid_view.h"
+
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QImage>
+#include <QThread>
+
+#include <cstdio>
+
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    vcs::D3D11Context context;
+    if (!context.initialize()) {
+        std::printf("SKIP: D3D11 unavailable: %s\n", context.errorString().toUtf8().constData());
+        return 0;
+    }
+
+    vcs::UnifiedGridView grid(&context);
+    grid.resize(320, 180);
+    grid.setTileCount(4);
+    const QColor colors[4] = {
+        QColor(230, 20, 20), QColor(20, 220, 40), QColor(30, 60, 230), QColor(230, 220, 20)};
+    for (int i = 0; i < 4; ++i) {
+        QImage image(16, 9, QImage::Format_ARGB32);
+        image.fill(colors[i]);
+        grid.setTileImage(i, image);
+    }
+    grid.show();
+
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 3000) {
+        QApplication::processEvents();
+        grid.repaint();
+        QThread::msleep(20);
+    }
+
+    QImage captured;
+    if (!grid.readBackBuffer(captured)) {
+        std::printf("FAIL: could not read the unified swap chain (status: %s)\n",
+                    grid.status().toUtf8().constData());
+        return 1;
+    }
+
+    int failures = 0;
+    const auto check = [&](bool condition, const char* label) {
+        std::printf("%s  %s\n", condition ? "PASS" : "FAIL", label);
+        if (!condition) ++failures;
+    };
+    check(captured.size() == QSize(320, 180), "captured size matches the widget");
+    const auto pixel = [&](int x, int y) { return captured.pixelColor(x, y); };
+    const QColor tl = pixel(80, 45);
+    const QColor tr = pixel(240, 45);
+    const QColor bl = pixel(80, 135);
+    const QColor br = pixel(240, 135);
+    check(tl.red() > 180 && tl.green() < 80, "top-left tile is red");
+    check(tr.green() > 180 && tr.red() < 80, "top-right tile is green");
+    check(bl.blue() > 180 && bl.red() < 80, "bottom-left tile is blue");
+    check(br.red() > 180 && br.green() > 180 && br.blue() < 80, "bottom-right tile is yellow");
+    std::printf("\nUnified grid checks: %d/5 passed · %s\n", 5 - failures,
+                grid.status().toUtf8().constData());
+    grid.close();
+    return failures == 0 ? 0 : 1;
+}

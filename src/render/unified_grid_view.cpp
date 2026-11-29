@@ -1,0 +1,258 @@
+#include "render/unified_grid_view.h"
+
+#include "render/d3d11_context.h"
+
+#include <QColor>
+#include <QPaintEvent>
+#include <QPainter>
+#include <QResizeEvent>
+#include <QString>
+
+#include <cstring>
+
+namespace vcs {
+
+UnifiedGridView::UnifiedGridView(D3D11Context* context, QWidget* parent)
+    : QWidget(parent)
+    , context_(context)
+{
+    setAttribute(Qt::WA_NativeWindow, true);
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+    setAutoFillBackground(false);
+}
+
+UnifiedGridView::~UnifiedGridView() = default;
+
+void UnifiedGridView::layoutForCount(int count, int& columns, int& rows)
+{
+    switch (qBound(1, count, 8)) {
+    case 1: columns = 1; rows = 1; break;
+    case 2: columns = 2; rows = 1; break;
+    case 3: columns = 3; rows = 1; break;
+    case 4: columns = 2; rows = 2; break;
+    case 5:
+    case 6: columns = 3; rows = 2; break;
+    default: columns = 4; rows = 2; break;
+    }
+}
+
+void UnifiedGridView::setTileCount(int count)
+{
+    tileCount_ = qBound(1, count, 8);
+    update();
+}
+
+void UnifiedGridView::setTileImage(int slot, const QImage& image)
+{
+    if (slot < 0 || slot >= static_cast<int>(images_.size())) {
+        return;
+    }
+    images_[slot] = image.format() == QImage::Format_ARGB32
+        ? image : image.convertToFormat(QImage::Format_ARGB32);
+    textureWidths_[slot] = 0;
+    textureHeights_[slot] = 0;
+    textures_[slot].Reset();
+    views_[slot].Reset();
+    update();
+}
+
+void UnifiedGridView::clearTile(int slot)
+{
+    if (slot < 0 || slot >= static_cast<int>(images_.size())) {
+        return;
+    }
+    images_[slot] = {};
+    textures_[slot].Reset();
+    views_[slot].Reset();
+    textureWidths_[slot] = 0;
+    textureHeights_[slot] = 0;
+    update();
+}
+
+void UnifiedGridView::releaseSwapChain()
+{
+    renderTargetView_.Reset();
+    swapChain_.Reset();
+}
+
+bool UnifiedGridView::ensureSwapChain()
+{
+    if (swapChain_) {
+        return true;
+    }
+    if (!context_ || !context_->device() || width() <= 0 || height() <= 0) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
+    if (FAILED(context_->device()->QueryInterface(
+            IID_PPV_ARGS(dxgiDevice.GetAddressOf())))
+        || FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf()))
+        || FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())))) {
+        status_ = QStringLiteral("Unified grid: DXGI factory unavailable");
+        return false;
+    }
+    DXGI_SWAP_CHAIN_DESC1 description{};
+    description.Width = static_cast<UINT>(width());
+    description.Height = static_cast<UINT>(height());
+    description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    description.SampleDesc.Count = 1;
+    description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    description.BufferCount = 2;
+    description.Scaling = DXGI_SCALING_STRETCH;
+    description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    if (FAILED(factory->CreateSwapChainForHwnd(
+            context_->device(), reinterpret_cast<HWND>(winId()), &description,
+            nullptr, nullptr, swapChain_.GetAddressOf()))) {
+        status_ = QStringLiteral("Unified grid: swap-chain creation failed");
+        return false;
+    }
+    return true;
+}
+
+bool UnifiedGridView::createRenderTarget()
+{
+    if (renderTargetView_) {
+        return true;
+    }
+    if (!swapChain_) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuffer;
+    if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf())))
+        || FAILED(context_->device()->CreateRenderTargetView(
+            backBuffer.Get(), nullptr, renderTargetView_.GetAddressOf()))) {
+        status_ = QStringLiteral("Unified grid: render target creation failed");
+        return false;
+    }
+    return true;
+}
+
+bool UnifiedGridView::ensureTexture(int slot, const QImage& image)
+{
+    if (image.isNull() || !context_ || !context_->device()) {
+        return false;
+    }
+    if (textures_[slot] && textureWidths_[slot] == image.width()
+        && textureHeights_[slot] == image.height()) {
+        return true;
+    }
+    textures_[slot].Reset();
+    views_[slot].Reset();
+    D3D11_TEXTURE2D_DESC description{};
+    description.Width = static_cast<UINT>(image.width());
+    description.Height = static_cast<UINT>(image.height());
+    description.MipLevels = 1;
+    description.ArraySize = 1;
+    description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    description.SampleDesc.Count = 1;
+    description.Usage = D3D11_USAGE_DEFAULT;
+    description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(context_->device()->CreateTexture2D(
+            &description, nullptr, textures_[slot].GetAddressOf()))
+        || FAILED(context_->device()->CreateShaderResourceView(
+            textures_[slot].Get(), nullptr, views_[slot].GetAddressOf()))) {
+        status_ = QStringLiteral("Unified grid: tile texture creation failed");
+        return false;
+    }
+    textureWidths_[slot] = image.width();
+    textureHeights_[slot] = image.height();
+    return true;
+}
+
+void UnifiedGridView::paintEvent(QPaintEvent*)
+{
+    if (!context_ || !context_->isInitialized()) {
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor(14, 17, 22));
+        painter.setPen(QColor(150, 160, 175));
+        painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("Unified grid: no D3D11"));
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> lock(context_->immediateContextMutex());
+    if (!ensureSwapChain() || !createRenderTarget()) {
+        return;
+    }
+    if (!compositorTried_) {
+        compositorTried_ = true;
+        QString error;
+        if (!compositor_.initialize(context_->device(), &error)) {
+            status_ = error;
+            return;
+        }
+    }
+
+    std::vector<D3D11Compositor::TileInput> tiles;
+    tiles.reserve(static_cast<std::size_t>(tileCount_));
+    for (int slot = 0; slot < tileCount_; ++slot) {
+        const QImage& image = images_[slot];
+        if (image.isNull() || !ensureTexture(slot, image)) {
+            tiles.push_back({});
+            continue;
+        }
+        context_->immediateContext()->UpdateSubresource(
+            textures_[slot].Get(), 0, nullptr, image.constBits(),
+            static_cast<UINT>(image.bytesPerLine()), 0);
+        tiles.push_back({views_[slot].Get(), image.width(), image.height()});
+    }
+
+    int columns = 1;
+    int rows = 1;
+    layoutForCount(tileCount_, columns, rows);
+    const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), clear);
+    compositor_.composeGrid(context_->immediateContext(), tiles, columns, rows,
+                            renderTargetView_.Get(), width(), height());
+    swapChain_->Present(1, 0);
+    status_ = QStringLiteral("Unified grid: %1 tiles, %2x%3").arg(tileCount_).arg(columns).arg(rows);
+}
+
+void UnifiedGridView::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    // Flip-model swap chains resize by recreation; keep it simple for now.
+    releaseSwapChain();
+    update();
+}
+
+bool UnifiedGridView::readBackBuffer(QImage& image)
+{
+    image = {};
+    if (!context_ || !swapChain_) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuffer;
+    if (FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf())))) {
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC description{};
+    backBuffer->GetDesc(&description);
+    description.Usage = D3D11_USAGE_STAGING;
+    description.BindFlags = 0;
+    description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(context_->device()->CreateTexture2D(
+            &description, nullptr, staging.GetAddressOf()))) {
+        return false;
+    }
+    context_->immediateContext()->CopyResource(staging.Get(), backBuffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->immediateContext()->Map(
+            staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        return false;
+    }
+    QImage result(static_cast<int>(description.Width), static_cast<int>(description.Height),
+                  QImage::Format_ARGB32);
+    for (UINT y = 0; y < description.Height; ++y) {
+        std::memcpy(result.scanLine(static_cast<int>(y)),
+                    static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch,
+                    static_cast<size_t>(description.Width) * 4);
+    }
+    context_->immediateContext()->Unmap(staging.Get(), 0);
+    image = result;
+    return true;
+}
+
+} // namespace vcs
