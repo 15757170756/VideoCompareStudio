@@ -76,3 +76,8 @@ For every confirmed defect, add:
 - fix commit and regression test.
 
 Do not delete historical bug entries; mark them fixed with the fixing commit and test reference.
+
+
+## HDR10+ / CUVA application blocked
+
+The FFmpeg libplacebo filter (9.1) exposes pply_dolbyvision but no HDR10+/CUVA metadata option, so per-frame HDR10+ peaks are parsed and displayed but cannot be applied to the tone map without a custom libplacebo graph. Real HDR10+/CUVA samples are also required for verification.
