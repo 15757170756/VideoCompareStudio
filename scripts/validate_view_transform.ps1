@@ -11,7 +11,8 @@ param(
     [string]$Exe,
     [string]$ClipA,
     [string]$ClipB,
-    [int]$LaunchTimeoutSec = 25
+    [int]$LaunchTimeoutSec = 25,
+    [switch]$NativeRoi   # ClipA must be >720p and decoded in software.
 )
 
 $ErrorActionPreference = 'Stop'
@@ -248,6 +249,22 @@ try {
     Check ((Hash-Of $shiftA) -ne (Hash-Of $zoomedA)) 'Shift shows the Candidate image with the Candidate view'
     Check ((Hash-Of $afterA) -eq (Hash-Of $zoomedA)) 'Releasing Shift restores the Reference tile own ROI exactly'
     Check ((Hash-Of $afterB) -eq (Hash-Of $zoomedB)) 'Candidate tile keeps its independent view'
+
+    if ($NativeRoi) {
+        [VcsView]::SetCursorPos(0, 0) | Out-Null
+        Start-Sleep -Milliseconds 200
+        $position = Current-TimeMs
+        $baseA = Hash-Of (Save-Region $previewA 'view_roi_standard_A.png')
+        $baseB = Hash-Of (Save-Region $previewB 'view_roi_standard_B.png')
+        $nativeToggle = Get-Elements $process.Id | Where-Object {
+            $_.Current.Name -eq 'Full-resolution ROI preview'
+        } | Select-Object -First 1
+        if (-not $nativeToggle) { throw 'Full-resolution ROI checkbox not found.' }
+        $nativeToggle.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Check (Wait-Until { $baseA -ne (Hash-Of (Save-Region $previewA 'view_roi_native_A.png')) } 10000) 'Full-resolution ROI refreshes the paused software tile'
+        Check ((Current-TimeMs) -eq $position) 'Native ROI does not move the master clock'
+        Check ((Hash-Of (Save-Region $previewB 'view_roi_native_B.png')) -eq $baseB) 'Native ROI does not change the direct GPU tile'
+    }
 
     if ($initialToggle -eq [System.Windows.Automation.ToggleState]::On) {
         $toggle.Toggle()

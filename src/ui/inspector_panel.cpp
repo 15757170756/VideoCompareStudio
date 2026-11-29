@@ -89,9 +89,9 @@ InspectorPanel::InspectorPanel(QWidget* parent)
 
     auto* compareNote = new QLabel(
         "Wipe / Overlay / Blink / Difference compare the selected candidate against "
-        "the reference. Difference is currently a display-preview difference, not a "
-        "linear-light HDR measurement. HDR input is tone-mapped to SDR BT.709 for "
-        "this preview, so compare results are display-space only.",
+        "the reference. Difference subtracts in linear light and reports MAE/PSNR, "
+        "but it is computed from the 8-bit SDR preview, not a bit-depth-accurate "
+        "HDR measurement. HDR input is tone-mapped to SDR BT.709 for this preview.",
         compareTab);
     compareNote->setWordWrap(true);
     compareNote->setStyleSheet("color: #8491a3; font-size: 10px;");
@@ -150,6 +150,10 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     viewHelp->setWordWrap(true);
     viewHelp->setStyleSheet("color: #9aa5b5; font-size: 10px;");
     viewLayout->addWidget(viewHelp);
+    auto* nativeRoi = new QCheckBox("Full-resolution ROI preview", viewTab);
+    nativeRoi->setToolTip("Keep source pixels when zooming software previews and the selected comparison pair. Costs more memory and conversion time.");
+    viewLayout->addWidget(nativeRoi);
+    connect(nativeRoi, &QCheckBox::toggled, this, &InspectorPanel::fullResolutionRoiChanged);
     auto* resetViews = new QPushButton("Reset all views", viewTab);
     viewLayout->addWidget(resetViews);
     viewLayout->addStretch(1);

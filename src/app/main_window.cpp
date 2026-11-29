@@ -13,6 +13,7 @@
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QSlider>
+#include <QSignalBlocker>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -222,7 +223,67 @@ void MainWindow::buildUi()
     offsetGrid->setVerticalSpacing(2);
     for (int slot = 0; slot < MaxSources; ++slot) {
         auto* cell = new QWidget(sourceOffsetBar_);
-        auto* row = new QHBoxLayout(cell);
+        auto* column = new QVBoxLayout(cell);
+        column->setContentsMargins(0, 0, 0, 0);
+        column->setSpacing(2);
+        auto* transport = new QHBoxLayout;
+        auto button = [cell, transport, slot](const QString& label, const QString& name) {
+            auto* control = new QToolButton(cell);
+            control->setText(label);
+            control->setAccessibleName(name + QStringLiteral(" %1").arg(QChar('A' + slot)));
+            control->setToolTip(control->accessibleName());
+            transport->addWidget(control);
+            return control;
+        };
+        auto* back = button(QStringLiteral("◀|"), QStringLiteral("Previous frame"));
+        auto* play = button(QStringLiteral("▶"), QStringLiteral("Independent playback"));
+        auto* next = button(QStringLiteral("|▶"), QStringLiteral("Next frame"));
+        auto* sync = button(QStringLiteral("Sync"), QStringLiteral("Rejoin master"));
+        auto* position = new QSlider(Qt::Horizontal, cell);
+        position->setAccessibleName(QStringLiteral("Source %1 position").arg(QChar('A' + slot)));
+        position->setRange(0, 100000);
+        position->setTracking(false);
+        transport->addWidget(position, 1);
+        sourcePositionSliders_[slot] = position;
+        sourcePlayButtons_[slot] = play;
+        sourceSyncButtons_[slot] = sync;
+        connect(position, &QSlider::valueChanged, this, [this, slot](int value) {
+            seekLocalSource(slot, slotMedia_[slot].durationSeconds * value / 100000.0);
+        });
+        connect(play, &QToolButton::clicked, this, [this, slot] {
+            if (!decoderStarted_[slot] || sourceStartPending_[slot]) return;
+            enterLocalSource(slot);
+            auto& clock = sourceClocks_[slot];
+            if (clock.isPlaying()) {
+                clock.pause();
+            } else {
+                if (decoders_[slot].isTerminal() && !decoders_[slot].hasQueuedFrames()) {
+                    seekLocalSource(slot, 0.0);
+                }
+                clock.play();
+            }
+            decoders_[slot].setPlaying(clock.isPlaying());
+        });
+        connect(sync, &QToolButton::clicked, this, [this, slot] {
+            if (!sourceLocal_[slot] || !decoderStarted_[slot]) return;
+            sourceLocal_[slot] = false;
+            sourceClocks_[slot].pause();
+            setSourceOffset(slot, sourceOffsetSliders_[slot]->value());
+            decoders_[slot].setPlaying(masterClock_.isPlaying());
+        });
+        for (const auto& [control, delta] : {std::pair{back, -1}, std::pair{next, 1}}) {
+            connect(control, &QToolButton::clicked, this, [this, slot, delta] {
+                if (!decoderStarted_[slot] || sourceStartPending_[slot] || !currentFrames_[slot]) return;
+                enterLocalSource(slot);
+                sourceClocks_[slot].pause();
+                decoders_[slot].setPlaying(false);
+                decoders_[slot].step(delta, currentFrames_[slot]->timelinePtsUs);
+                forceNextFrame_[slot] = true;
+            });
+        }
+        column->addLayout(transport);
+        auto* row = new QHBoxLayout;
+        column->addLayout(row);
         row->setContentsMargins(0, 0, 0, 0);
         row->setSpacing(4);
         auto* letter = new QLabel(QString(QChar(static_cast<ushort>('A' + slot))), cell);
@@ -247,6 +308,12 @@ void MainWindow::buildUi()
         connect(slider, &QSlider::valueChanged, this, [this, slot, value](int milliseconds) {
             value->setText(QStringLiteral("%1 ms").arg(milliseconds));
             setSourceOffset(slot, milliseconds);
+        });
+        // With tracking disabled a drag commits just once, on release. Keep
+        // the numeric preview responsive without repeatedly flushing the decoder.
+        slider->setTracking(false);
+        connect(slider, &QSlider::sliderMoved, this, [value](int milliseconds) {
+            value->setText(QStringLiteral("%1 ms").arg(milliseconds));
         });
     }
     sourceOffsetBar_->setVisible(false);
@@ -281,7 +348,7 @@ void MainWindow::buildUi()
             playWhenReady_ = false;
             masterClock_.pause();
             for (int i = 0; i < activeSlotCount_; ++i) {
-                if (slotLoaded_[i]) decoders_[i].setPlaying(false);
+                if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
             }
         }
     });
@@ -290,7 +357,7 @@ void MainWindow::buildUi()
         masterClock_.seek(seconds);
         const qint64 masterPtsUs = static_cast<qint64>(seconds * 1000000.0);
         for (int i = 0; i < activeSlotCount_; ++i) {
-            if (!slotLoaded_[i] || !decoderStarted_[i]) continue;
+            if (!slotLoaded_[i] || !decoderStarted_[i] || sourceLocal_[i]) continue;
             decoders_[i].seek(sourceStartPtsUs_[i] + masterPtsUs + sourceOffsetUs_[i]);
             forceNextFrame_[i] = true;
             sourceStartPending_[i] = false;
@@ -303,7 +370,7 @@ void MainWindow::buildUi()
         playWhenReady_ = false;
         timeline_->setPlaying(false);
         for (int i = 0; i < activeSlotCount_; ++i) {
-            if (!slotLoaded_[i]) continue;
+            if (!slotLoaded_[i] || sourceLocal_[i]) continue;
             decoders_[i].setPlaying(false);
             if (!currentFrames_[i]) continue;
             decoders_[i].step(delta, currentFrames_[i]->timelinePtsUs);
@@ -323,6 +390,9 @@ void MainWindow::buildUi()
     });
     connect(inspector_, &InspectorPanel::resetViewsRequested,
             videoGrid_, &VideoGrid::resetAllViews);
+    connect(inspector_, &InspectorPanel::fullResolutionRoiChanged, this, [this](bool enabled) {
+        fullResolutionRoi_ = enabled;
+    });
     connect(inspector_, &InspectorPanel::hdrSettingsChanged,
             this, &MainWindow::onHdrSettingsChanged);
     connect(inspector_, &InspectorPanel::abFlickerEnabledChanged, this, [this](bool enabled) {
@@ -387,10 +457,33 @@ void MainWindow::updateSourceOffsetBar()
         }
         any = any || visible;
     }
-    const bool wanted = any && !fullscreenMode_;
+    const bool wanted = any && !fullscreenMode_ && timelineEnabled_;
     if (sourceOffsetBar_->isVisible() != wanted) {
         sourceOffsetBar_->setVisible(wanted);
     }
+}
+
+void MainWindow::enterLocalSource(int slot)
+{
+    if (sourceLocal_[slot]) return;
+    sourceLocal_[slot] = true;
+    auto& clock = sourceClocks_[slot];
+    clock.setDuration(slotMedia_[slot].durationSeconds);
+    clock.seek(currentFrames_[slot] ? currentFrames_[slot]->timelinePtsUs / 1000000.0 : 0.0);
+    if (masterClock_.isPlaying()) clock.play();
+}
+
+void MainWindow::seekLocalSource(int slot, double seconds)
+{
+    if (!decoderStarted_[slot] || sourceStartPending_[slot]) return;
+    enterLocalSource(slot);
+    auto& clock = sourceClocks_[slot];
+    // A stream's duration is an exclusive bound. Seek slightly before EOF so
+    // the decoder can return a last frame rather than an empty queue.
+    const double target = qMax(0.0, qMin(seconds, clock.duration() - 0.001));
+    clock.seek(target);
+    decoders_[slot].seek(static_cast<qint64>(target * 1000000.0));
+    forceNextFrame_[slot] = true;
 }
 
 void MainWindow::setSourceOffset(int slot, int milliseconds)
@@ -399,7 +492,7 @@ void MainWindow::setSourceOffset(int slot, int milliseconds)
         return;
     }
     sourceOffsetUs_[slot] = static_cast<qint64>(milliseconds) * 1000;
-    if (!slotLoaded_[slot] || !decoderStarted_[slot]) {
+    if (!slotLoaded_[slot] || !decoderStarted_[slot] || sourceLocal_[slot]) {
         return;
     }
     const qint64 masterPtsUs = static_cast<qint64>(masterClock_.currentTime() * 1000000.0);
@@ -488,7 +581,7 @@ void MainWindow::addMediaFiles(const QStringList& paths)
     if (masterClock_.isPlaying()) {
         masterClock_.pause();
         for (int i = 0; i < activeSlotCount_; ++i) {
-            if (slotLoaded_[i]) decoders_[i].setPlaying(false);
+            if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
         }
         timeline_->setPlaying(false);
     }
@@ -569,6 +662,8 @@ void MainWindow::onMediaProbeFinished()
             decoders_[slot].stop();
             decoderStarted_[slot] = false;
         }
+        sourceLocal_[slot] = false;
+        sourceClocks_[slot] = MasterClock{};
         slotMedia_[slot] = result.metadata;
         slotLoaded_[slot] = true;
         currentFrames_[slot].reset();
@@ -623,6 +718,8 @@ void MainWindow::setComparisonCount(int count)
             // and memory while the tile is hidden.
             decoders_[slot].stop();
             decoderStarted_[slot] = false;
+            sourceLocal_[slot] = false;
+            sourceClocks_[slot] = MasterClock{};
             sourceStartPending_[slot] = false;
             forceNextFrame_[slot] = false;
             currentFrames_[slot].reset();
@@ -652,6 +749,8 @@ void MainWindow::setComparisonCount(int count)
         startDecoderForSlot(slot);
         if (decoderStarted_[slot] && masterPtsUs > 0) {
             decoders_[slot].seek(masterPtsUs);
+            sourceLocal_[slot] = false;
+            sourceClocks_[slot] = MasterClock{};
             sourceStartPending_[slot] = false;
             forceNextFrame_[slot] = true;
         }
@@ -682,7 +781,7 @@ void MainWindow::loadFileIntoTile(int slotIndex, const QString& path)
     if (masterClock_.isPlaying()) {
         masterClock_.pause();
         for (int i = 0; i < activeSlotCount_; ++i) {
-            if (slotLoaded_[i]) decoders_[i].setPlaying(false);
+            if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
         }
         timeline_->setPlaying(false);
     }
@@ -799,7 +898,7 @@ void MainWindow::beginPlaybackWhenReady()
     playWhenReady_ = false;
     masterClock_.play();
     for (int i = 0; i < activeSlotCount_; ++i) {
-        if (slotLoaded_[i]) decoders_[i].setPlaying(true);
+        if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(true);
     }
     timeline_->setPlaying(true);
 }
@@ -817,6 +916,8 @@ void MainWindow::applyStartFrames(const QVector<qint64>& frameNumbers)
     for (int i = 0; i < activeSlotCount_; ++i) {
         if (!slotLoaded_[i]) continue;
         decoders_[i].setPlaying(false);
+        sourceLocal_[i] = false;
+        sourceClocks_[i] = MasterClock{};
         const qint64 requested = i < frameNumbers.size() ? qMax<qint64>(0, frameNumbers[i]) : 0;
         requestedStartFrames_[i] = requested;
         sourceStartPtsUs_[i] = 0;
@@ -866,7 +967,10 @@ void MainWindow::onCompareSettingsChanged(
         for (int slot : compareSlots) {
             if (slot < activeSlotCount_ && slotHasMedia(slot) && decoderStarted_[slot]
                 && !sourceStartPending_[slot]) {
-                decoders_[slot].seek(sourceStartPtsUs_[slot] + masterPtsUs + sourceOffsetUs_[slot]);
+                const qint64 target = sourceLocal_[slot] && currentFrames_[slot]
+                    ? currentFrames_[slot]->timelinePtsUs
+                    : sourceStartPtsUs_[slot] + masterPtsUs + sourceOffsetUs_[slot];
+                decoders_[slot].seek(target);
                 forceNextFrame_[slot] = true;
             }
         }
@@ -881,6 +985,37 @@ void MainWindow::updatePreviewRequirements()
             && (i == referenceSlot_ || i == targetSlot_)
             && slotLoaded_[i];
         decoders_[i].setPreviewRequired(needed);
+    }
+}
+
+void MainWindow::updateFullResolutionRoi()
+{
+    // Shift A/B swaps existing frames only. Never trigger a decoder refresh as
+    // a side effect of the temporary view transform while Shift is held.
+    if (videoGrid_->abSwapActive()) return;
+    const bool compare = compareMode_ != static_cast<int>(CompareMode::Grid);
+    const auto zoomed = [this](int slot) {
+        return slotHasMedia(slot) && videoGrid_->viewTransform(slot).scale > 1.0001;
+    };
+    const bool pairZoomed = compare && (zoomed(referenceSlot_) || zoomed(targetSlot_));
+    for (int slot = 0; slot < MaxSources; ++slot) {
+        const bool active = slot < activeSlotCount_ && slotLoaded_[slot] && decoderStarted_[slot];
+        const bool inPair = compare && (slot == referenceSlot_ || slot == targetSlot_);
+        const bool wanted = fullResolutionRoi_ && active && (inPair ? pairZoomed : zoomed(slot));
+        if (decoders_[slot].setFullResolutionPreview(wanted) || !wanted) {
+            roiRefreshPending_[slot] = wanted;
+        }
+        if (!roiRefreshPending_[slot] || forceNextFrame_[slot] || sourceStartPending_[slot]) continue;
+        const auto& frame = currentFrames_[slot];
+        if (!frame) continue;
+        roiRefreshPending_[slot] = false;
+        const bool playing = sourceLocal_[slot] ? sourceClocks_[slot].isPlaying() : masterClock_.isPlaying();
+        if (playing || (frame->hardwareFrame && !inPair)) continue;
+        if (frame->softwarePreview.size() == QSize(frame->width, frame->height)) continue;
+        // A paused viewer will not consume newer frames. Request one refresh
+        // at the current PTS when entering native ROI mode, not on every pan.
+        decoders_[slot].seek(frame->timelinePtsUs);
+        forceNextFrame_[slot] = true;
     }
 }
 
@@ -933,16 +1068,31 @@ void MainWindow::updateComparisonPreview()
         return;
     }
 
-    const QImage output = CompareEngine::compose(
-        reference->softwarePreview,
-        candidate->softwarePreview,
-        static_cast<CompareMode>(compareMode_),
-        wipePosition_,
-        overlayOpacity_,
-        blink,
-        4.0,
-        referenceView,
-        targetView);
+    QImage output;
+    if (compareMode_ == static_cast<int>(CompareMode::Difference)) {
+        CompareEngine::DifferenceStats stats;
+        output = CompareEngine::composeLinearDifference(
+            reference->softwarePreview, candidate->softwarePreview, 4.0,
+            referenceView, targetView, &stats);
+        if (stats.valid) {
+            statusBar()->showMessage(
+                QStringLiteral("Difference · linear-light MAE %1 · PSNR %2 dB · 8-bit preview")
+                    .arg(stats.meanAbsoluteDifference, 0, 'f', 4)
+                    .arg(stats.psnrDb, 0, 'f', 2),
+                3000);
+        }
+    } else {
+        output = CompareEngine::compose(
+            reference->softwarePreview,
+            candidate->softwarePreview,
+            static_cast<CompareMode>(compareMode_),
+            wipePosition_,
+            overlayOpacity_,
+            blink,
+            4.0,
+            referenceView,
+            targetView);
+    }
     if (!output.isNull()) {
         videoGrid_->setComparisonImage(targetSlot_, output);
         lastCompareReferencePts_ = reference->timelinePtsUs;
@@ -976,6 +1126,7 @@ void MainWindow::updateTimeline()
                     updatePlaybackDuration();
                 }
                 forceNextFrame_[i] = false;
+                if (i == referenceSlot_ || i == targetSlot_) lastCompareMode_ = -1;
                 const bool comparePreviewNeeded =
                     compareMode_ != static_cast<int>(CompareMode::Grid)
                     && (i == referenceSlot_ || i == targetSlot_);
@@ -985,7 +1136,10 @@ void MainWindow::updateTimeline()
                     decoders_[i].seek(sourceStartPtsUs_[i] + sourceOffsetUs_[i]);
                     forceNextFrame_[i] = true;
                 }
-                if (stepAnchorPending_ && i == referenceSlot_) {
+                if (sourceLocal_[i] && !sourceClocks_[i].isPlaying()) {
+                    sourceClocks_[i].seek(frame->timelinePtsUs / 1000000.0);
+                }
+                if (stepAnchorPending_ && i == referenceSlot_ && !sourceLocal_[i]) {
                     const double relative = qMax<qint64>(
                         0, frame->timelinePtsUs - sourceStartPtsUs_[i]) / 1000000.0;
                     masterClock_.seek(relative);
@@ -998,13 +1152,31 @@ void MainWindow::updateTimeline()
                 videoGrid_->setPlaybackStatus(i, QStringLiteral(
                     "Requested start/seek frame is beyond the available video range."));
             }
-        } else if (masterClock_.isPlaying()) {
-            const qint64 targetSourcePtsUs = sourceStartPtsUs_[i] + masterPtsUs + sourceOffsetUs_[i];
+        } else if (sourceLocal_[i] ? sourceClocks_[i].isPlaying() : masterClock_.isPlaying()) {
+            const qint64 targetSourcePtsUs = sourceLocal_[i]
+                ? static_cast<qint64>(sourceClocks_[i].currentTime() * 1000000.0)
+                : sourceStartPtsUs_[i] + masterPtsUs + sourceOffsetUs_[i];
             DecodedFramePtr frame;
             if (decoders_[i].tryTakeFrameForTime(targetSourcePtsUs, frame)) {
                 currentFrames_[i] = frame;
                 videoGrid_->setFrame(i, frame);
             }
+        }
+        if (sourceLocal_[i] && (decoders_[i].isTerminal() && !decoders_[i].hasQueuedFrames())) {
+            sourceClocks_[i].pause();
+            decoders_[i].setPlaying(false);
+        } else if (sourceLocal_[i] && !sourceClocks_[i].isPlaying()) {
+            decoders_[i].setPlaying(false);
+        }
+        const bool localPlaying = sourceLocal_[i] ? sourceClocks_[i].isPlaying() : masterClock_.isPlaying();
+        const QString icon = localPlaying ? QStringLiteral("Ⅱ") : QStringLiteral("▶");
+        if (sourcePlayButtons_[i]->text() != icon) sourcePlayButtons_[i]->setText(icon);
+        sourceSyncButtons_[i]->setEnabled(sourceLocal_[i]);
+        auto* position = sourcePositionSliders_[i];
+        if (!position->isSliderDown() && slotMedia_[i].durationSeconds > 0.0) {
+            const QSignalBlocker blocked(position);
+            const double seconds = currentFrames_[i] ? currentFrames_[i]->timelinePtsUs / 1000000.0 : 0.0;
+            position->setValue(qRound(qBound(0.0, seconds / slotMedia_[i].durationSeconds, 1.0) * 100000));
         }
         videoGrid_->setPlaybackStatus(i, decoders_[i].statusMessage());
     }
@@ -1023,7 +1195,7 @@ void MainWindow::updateTimeline()
     if (!masterClock_.isPlaying() && masterClock_.duration() > 0.0
         && masterClock_.currentTime() >= masterClock_.duration() - 0.001) {
         for (int i = 0; i < activeSlotCount_; ++i) {
-            if (slotLoaded_[i]) decoders_[i].setPlaying(false);
+            if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
         }
         timeline_->setPlaying(false);
     }
@@ -1031,7 +1203,7 @@ void MainWindow::updateTimeline()
     if (masterClock_.isPlaying() && loadedSourceCount() > 0) {
         bool allEnded = true;
         for (int i = 0; i < activeSlotCount_; ++i) {
-            if (!slotLoaded_[i]) continue;
+            if (!slotLoaded_[i] || sourceLocal_[i]) continue;
             if (!decoders_[i].isTerminal() || decoders_[i].hasQueuedFrames()) {
                 allEnded = false;
                 break;
@@ -1040,12 +1212,13 @@ void MainWindow::updateTimeline()
         if (allEnded) {
             masterClock_.pause();
             for (int i = 0; i < activeSlotCount_; ++i) {
-                if (slotLoaded_[i]) decoders_[i].setPlaying(false);
+                if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
             }
             timeline_->setPlaying(false);
         }
     }
 
+    updateFullResolutionRoi();
     updateComparisonPreview();
     timeline_->setCurrentTime(masterClock_.currentTime());
     if (!masterClock_.isPlaying()) {

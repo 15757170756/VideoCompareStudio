@@ -21,9 +21,14 @@ if not exist "%VCS_NINJA%\ninja.exe" (
   set "PATH=%VCS_NINJA%;%PATH%"
 )
 
+rem Use UTF-8 for compiler output, including localized /showIncludes prefixes.
+chcp 65001 >nul
+set "VSLANG=1033"
 if /I "%~1"=="build" goto :build
+set "VCS_FRESH="
+if /I "%~1"=="fresh" set "VCS_FRESH=--fresh"
 
-"%VCS_CMAKE%" -S "%VCS_ROOT%" -B "%VCS_ROOT%\build" -G Ninja ^
+"%VCS_CMAKE%" %VCS_FRESH% -S "%VCS_ROOT%" -B "%VCS_ROOT%\build" -G Ninja ^
   -DCMAKE_BUILD_TYPE=Release ^
   -DCMAKE_MAKE_PROGRAM="%VCS_NINJA%\ninja.exe" ^
   -DQt6_DIR="%VCS_QT%" ^

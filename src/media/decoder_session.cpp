@@ -70,6 +70,7 @@ bool DecoderSession::start(
     timestampOriginPts_ = 0;
     lastSourcePts_ = 0;
     frameIndex_ = 0;
+    displayFrameIndex_ = DisplayFrameIndex{};
     hasTimestampOrigin_ = false;
     demuxEof_ = false;
     decoderEofSent_ = false;
@@ -169,6 +170,11 @@ void DecoderSession::seekToFrameIndex(qint64 frameIndex)
 void DecoderSession::setPreviewRequired(bool required)
 {
     previewRequired_.store(required);
+}
+
+bool DecoderSession::setFullResolutionPreview(bool enabled)
+{
+    return fullResolutionPreview_.exchange(enabled) != enabled;
 }
 
 void DecoderSession::step(int frameDelta, qint64 currentDisplayedPtsUs)
@@ -389,10 +395,14 @@ void DecoderSession::closeDecoder()
 
 bool DecoderSession::seekTo(qint64 timelinePtsUs)
 {
+    return hasTimestampOrigin_ && seekToSourcePts(ptsMapper_.toSourcePts(timelinePtsUs));
+}
+
+bool DecoderSession::seekToSourcePts(qint64 targetPts)
+{
     if (!formatContext_ || !videoStream_ || !codecContext_ || !hasTimestampOrigin_) {
         return false;
     }
-    const qint64 targetPts = ptsMapper_.toSourcePts(timelinePtsUs);
     const int result = avformat_seek_file(
         formatContext_, videoStreamIndex_, std::numeric_limits<qint64>::min(),
         targetPts, targetPts, AVSEEK_FLAG_BACKWARD);
@@ -415,6 +425,32 @@ bool DecoderSession::seekTo(qint64 timelinePtsUs)
     demuxEof_ = false;
     decoderEofSent_ = false;
     return true;
+}
+
+bool DecoderSession::tryIndexedFrame(
+    qint64 ordinal, DisplayFrameIndex::Landing landing, DecodedFramePtr& selected)
+{
+    if (!seekToSourcePts(landing.targetPts)) return false;
+
+    QString error;
+    DecodedFramePtr candidate;
+    while (decodeNextFrame(candidate, error) == ReadResult::Frame) {
+        if (candidate->synthesizedTimestamp) return false;
+        if (candidate->sourcePts < landing.targetPts) continue;
+        if (candidate->sourcePts != landing.targetPts) return false;
+
+        DecodedFramePtr next;
+        if (decodeNextFrame(next, error) != ReadResult::Frame
+            || next->synthesizedTimestamp || next->sourcePts != landing.nextPts) {
+            return false;
+        }
+        candidate->decodeOrdinal = ordinal;
+        // Return the lookahead to the decoder; playback still sees every frame.
+        decodedPending_.push_front(std::move(next));
+        selected = std::move(candidate);
+        return true;
+    }
+    return false;
 }
 
 AVPixelFormat DecoderSession::chooseHardwarePixelFormat(
@@ -499,7 +535,7 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
             const auto sourceFormat = static_cast<AVPixelFormat>(previewSource->format);
             constexpr int kPreviewMaxWidth = 1280;
             constexpr int kPreviewMaxHeight = 720;
-            const double previewScale = qMin(
+            const double previewScale = fullResolutionPreview_.load() ? 1.0 : qMin(
                 1.0,
                 qMin(static_cast<double>(kPreviewMaxWidth) / previewSource->width,
                      static_cast<double>(kPreviewMaxHeight) / previewSource->height));
@@ -1107,6 +1143,15 @@ void DecoderSession::workerMain()
 
         if (frameIndexRequest.has_value()) {
             const qint64 requestedIndex = qMax<qint64>(0, *frameIndexRequest);
+            DecodedFramePtr indexed;
+            const auto landing = displayFrameIndex_.lookup(requestedIndex);
+            if (landing && tryIndexedFrame(requestedIndex, *landing, indexed)) {
+                terminal_.store(false);
+                pushFrame(indexed);
+                setStatus(QStringLiteral("Positioned at display frame %1 (indexed)").arg(requestedIndex));
+                continue;
+            }
+            if (stopRequested_.load()) break;
             setStatus(QStringLiteral("Scanning display order to frame %1…").arg(requestedIndex));
             if (!seekTo(0)) {
                 setStatus(QStringLiteral("Frame-index seek failed"), lastError());
@@ -1156,7 +1201,18 @@ void DecoderSession::workerMain()
                 if (selected->decodeOrdinal < 0) {
                     continue;
                 }
+                displayFrameIndex_.observe(selected->decodeOrdinal, selected->sourcePts,
+                                           selected->synthesizedTimestamp);
                 if (selected->decodeOrdinal >= requestedIndex) {
+                    // Learn the successor before publishing so repeated exact
+                    // seeks to this frame can use the verified timestamp pair.
+                    DecodedFramePtr next;
+                    QString lookaheadError;
+                    if (decodeNextFrame(next, lookaheadError) == ReadResult::Frame) {
+                        displayFrameIndex_.observe(next->decodeOrdinal, next->sourcePts,
+                                                   next->synthesizedTimestamp);
+                        decodedPending_.push_front(std::move(next));
+                    }
                     terminal_.store(false);
                     pushFrame(selected);
                     found = true;
@@ -1176,6 +1232,7 @@ void DecoderSession::workerMain()
                 continue;
             }
             DecodedFramePtr selected;
+            DecodedFramePtr lastBeforeEnd;
             for (;;) {
                 const ReadResult result = decodeNextFrame(selected, decodeError);
                 if (result == ReadResult::Error) {
@@ -1190,6 +1247,7 @@ void DecoderSession::workerMain()
                 }
                 if (result == ReadResult::EndOfFile) {
                     terminal_.store(true);
+                    if (lastBeforeEnd) pushFrame(lastBeforeEnd);
                     break;
                 }
                 if (selected->decodeOrdinal < 0) {
@@ -1200,6 +1258,7 @@ void DecoderSession::workerMain()
                     pushFrame(selected);
                     break;
                 }
+                lastBeforeEnd = selected;
             }
             continue;
         }

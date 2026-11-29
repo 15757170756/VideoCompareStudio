@@ -72,6 +72,7 @@ private:
     void updateDecoderStatus();
     void updateComparisonPreview();
     void updatePreviewRequirements();
+    void updateFullResolutionRoi();
     bool anyStartSeekPending() const;
     bool slotHasMedia(int slot) const;
     int loadedSourceCount() const;
@@ -81,6 +82,8 @@ private:
     void setSourceOffset(int slot, int milliseconds);
 
     static constexpr int MaxSources = 8;
+    bool fullResolutionRoi_ = false;
+    std::array<bool, MaxSources> roiRefreshPending_{};
 
     D3D11Context* d3d11Context_ = nullptr;
     MediaPanel* mediaPanel_ = nullptr;
@@ -95,7 +98,14 @@ private:
     QToolButton* fullscreenToggle_ = nullptr;
     QToolButton* fillToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
+    void seekLocalSource(int slot, double seconds);
+    void enterLocalSource(int slot);
     QWidget* sourceOffsetBar_ = nullptr;
+    std::array<MasterClock, MaxSources> sourceClocks_{};
+    std::array<bool, MaxSources> sourceLocal_{};
+    std::array<QSlider*, MaxSources> sourcePositionSliders_{};
+    std::array<QToolButton*, MaxSources> sourcePlayButtons_{};
+    std::array<QToolButton*, MaxSources> sourceSyncButtons_{};
     std::array<QSlider*, MaxSources> sourceOffsetSliders_{};
     std::array<QLabel*, MaxSources> sourceOffsetValues_{};
     std::array<QWidget*, MaxSources> sourceOffsetCells_{};

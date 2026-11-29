@@ -12,6 +12,19 @@
 namespace vcs {
 namespace {
 
+double srgbToLinear(double value)
+{
+    return value <= 0.04045 ? value / 12.92
+                            : std::pow((value + 0.055) / 1.055, 2.4);
+}
+
+double linearToSrgb(double value)
+{
+    value = std::clamp(value, 0.0, 1.0);
+    return value <= 0.0031308 ? value * 12.92
+                              : 1.055 * std::pow(value, 1.0 / 2.4) - 0.055;
+}
+
 QImage normalizedImage(
     const QImage& source, const QSize& size, const ViewTransform& requestedView)
 {
@@ -44,6 +57,58 @@ QImage normalizedImage(
 }
 
 } // namespace
+
+QImage CompareEngine::composeLinearDifference(
+    const QImage& reference,
+    const QImage& candidate,
+    double differenceGain,
+    const ViewTransform& referenceView,
+    const ViewTransform& candidateView,
+    DifferenceStats* statistics)
+{
+    if (reference.isNull() || candidate.isNull()) {
+        return {};
+    }
+    const QSize size = reference.size().expandedTo(candidate.size());
+    const QImage a = normalizedImage(reference, size, referenceView);
+    const QImage b = normalizedImage(candidate, size, candidateView);
+    if (a.isNull() || b.isNull()) {
+        return {};
+    }
+
+    QImage output(size, QImage::Format_ARGB32);
+    const double gain = qBound(0.1, differenceGain, 32.0);
+    double sumAbs = 0.0;
+    double sumSquared = 0.0;
+    qint64 samples = 0;
+    for (int y = 0; y < size.height(); ++y) {
+        const QRgb* pa = reinterpret_cast<const QRgb*>(a.constScanLine(y));
+        const QRgb* pb = reinterpret_cast<const QRgb*>(b.constScanLine(y));
+        QRgb* po = reinterpret_cast<QRgb*>(output.scanLine(y));
+        for (int x = 0; x < size.width(); ++x) {
+            const int ac[3] = {qRed(pa[x]), qGreen(pa[x]), qBlue(pa[x])};
+            const int bc[3] = {qRed(pb[x]), qGreen(pb[x]), qBlue(pb[x])};
+            int out[3] = {0, 0, 0};
+            for (int channel = 0; channel < 3; ++channel) {
+                const double la = srgbToLinear(ac[channel] / 255.0);
+                const double lb = srgbToLinear(bc[channel] / 255.0);
+                const double difference = std::abs(la - lb);
+                sumAbs += difference;
+                sumSquared += difference * difference;
+                ++samples;
+                out[channel] = qRound(255.0 * linearToSrgb(difference * gain));
+            }
+            po[x] = qRgb(out[0], out[1], out[2]);
+        }
+    }
+    if (statistics) {
+        statistics->valid = samples > 0;
+        statistics->meanAbsoluteDifference = samples > 0 ? sumAbs / samples : 0.0;
+        const double mse = samples > 0 ? sumSquared / samples : 0.0;
+        statistics->psnrDb = mse > 1e-12 ? 10.0 * std::log10(1.0 / mse) : 99.0;
+    }
+    return output;
+}
 
 QImage CompareEngine::compose(
     const QImage& reference,
@@ -103,25 +168,8 @@ QImage CompareEngine::compose(
     }
 
     if (mode == CompareMode::Difference) {
-        QImage output(size, QImage::Format_ARGB32);
-        const double gain = qBound(0.1, differenceGain, 32.0);
-        for (int y = 0; y < size.height(); ++y) {
-            const QRgb* pa = reinterpret_cast<const QRgb*>(a.constScanLine(y));
-            const QRgb* pb = reinterpret_cast<const QRgb*>(b.constScanLine(y));
-            QRgb* po = reinterpret_cast<QRgb*>(output.scanLine(y));
-            for (int x = 0; x < size.width(); ++x) {
-                const int dr = qAbs(qRed(pa[x]) - qRed(pb[x]));
-                const int dg = qAbs(qGreen(pa[x]) - qGreen(pb[x]));
-                const int db = qAbs(qBlue(pa[x]) - qBlue(pb[x]));
-                // Display-space preview difference only. Analytical HDR difference
-                // must be computed in a common linear/perceptual working space.
-                po[x] = qRgb(
-                    qMin(255, qRound(dr * gain)),
-                    qMin(255, qRound(dg * gain)),
-                    qMin(255, qRound(db * gain)));
-            }
-        }
-        return output;
+        return composeLinearDifference(
+            reference, candidate, differenceGain, referenceView, candidateView, nullptr);
     }
 
     return {};

@@ -29,7 +29,7 @@ The source tree contains:
 - Top toolbar toggles the Media panel, Inspector and Timeline; `Fullscreen (F11)` / `Esc` gives a video-only fullscreen view.
 - Embedded application icon (`resources/app_icon.ico` for the exe, `resources/app_icon.png` for the window/taskbar).
 - Up to eight FFmpeg decoder sessions coordinated by one master clock.
-- Per-source start-frame selection by decoded display-order scan.
+- Per-source start-frame selection by exact decoded display order, with a verified in-memory index for repeat seeks.
 - Per-source PTS start offsets and timestamp-based frame selection.
 - Global seek and frame stepping.
 - Linked and independent zoom/pan.
@@ -49,13 +49,13 @@ The source tree contains:
 - The HDR tone map runs on decoded system-memory frames, so HDR sources use software decode. On the verified RTX 4060 Ti, a 4K60 HLG source tone-maps slower than real time (`ffmpeg` reference: ~45 fps for the complete decode + BT.2390 + BGRA output chain, 2026-11-29), so single-source HDR playback falls behind the master clock. This is a preview only; it is not a proxy for reference-grade HDR review.
 - DV Profile 8 decodes and its HLG base layer is tone-mapped; see [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md).
 - Each tile shows a top-centre readout (source resolution → displayed video area, area/source %, zoom ×, visible region) rendered inside the D3D11 swap chain with GDI text.
-- Per-source drag-seek bars are not implemented yet; alignment currently uses per-source start frames in the Sync tab.
+- Each loaded source has a full-duration seek bar and play/pause and frame-step controls under the master timeline. Using a source's transport detaches it from the master; select that source's **Sync** button to rejoin at the current master position plus its configured alignment offset. The ±2 s offset bar remains for linked playback.
 - Black bars around a video are normal aspect-fit letterboxing; the renderer never stretches the source.
 - Keep 4K60 sources on an SSD. Four/eight simultaneous 4K60 streams exceed a mechanical HDD's read throughput; the portable app location itself does not need to be on the SSD.
-- Difference is currently an 8-bit BGRA preview-space operation, not a technical source-domain metric.
-- Software CPU preview is capped at 1280×720; full-resolution software ROI inspection is still required.
+- Difference applies the sRGB EOTF and subtracts in linear light, reporting MAE and PSNR. Input is still the 8-bit SDR preview, so it is not a bit-depth-accurate source-domain metric.
+- **Inspector → View → Full-resolution ROI preview** keeps the source dimensions when zoomed, for software playback and for both members of the selected comparison pair. Paused zoomed clips refresh at their current timestamp. The default preview stays capped at 1280×720; ordinary D3D11VA playback never adds CPU readback for this option. Full-resolution previews cost more memory and conversion time and do not change the precision of the 8-bit difference mode.
 - The renderer currently uses per-tile D3D11 swap chains; a shared compositor remains future work.
-- Exact frame-number seeking scans from source origin; a frame-index cache is needed for fast large offsets.
+- The first seek to an unindexed frame scans from the source origin. Subsequent seeks to verified frames can land by raw PTS and check the next frame before displaying; ambiguous timestamps fall back to an exact scan. The bounded index is local to each decoder session and is not saved to disk.
 - 8×4K60 HEVC 4:2:2 software decoding is not guaranteed to be real-time.
 - Comparison export, project/session save/load and audio synchronization are not implemented.
 

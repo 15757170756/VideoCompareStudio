@@ -1,6 +1,7 @@
 #pragma once
 
 #include "media/decoded_frame.h"
+#include "media/display_frame_index.h"
 #include "media/hdr_tonemapper.h"
 #include "media/media_types.h"
 #include "sync/pts_mapper.h"
@@ -42,11 +43,14 @@ public:
     void stop();
     void setPlaying(bool playing);
     void seek(qint64 timelinePtsUs);
-    // Exact display-order frame seek: scans from the beginning and uses decoded
-    // frame order, so VFR sources are not converted through average FPS.
+    // Exact display-order seek with a decoder-verified timestamp index and
+    // a sequential fallback for unindexed or ambiguous timestamps.
     void seekToFrameIndex(qint64 frameIndex);
     void step(int frameDelta, qint64 currentDisplayedPtsUs);
     void setPreviewRequired(bool required);
+    // Does not enable readback by itself. Only controls the size of a preview
+    // already needed for software presentation or CPU comparison.
+    bool setFullResolutionPreview(bool enabled);
 
     bool tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame);
     bool tryTakeNextFrame(DecodedFramePtr& frame);
@@ -69,6 +73,8 @@ private:
     bool openDecoder(bool hardware);
     void closeDecoder();
     bool seekTo(qint64 timelinePtsUs);
+    bool seekToSourcePts(qint64 targetPts);
+    bool tryIndexedFrame(qint64 ordinal, DisplayFrameIndex::Landing landing, DecodedFramePtr& selected);
     ReadResult decodeNextFrame(DecodedFramePtr& frame, QString& error);
     bool receiveAvailableFrames(QString& error);
     bool processDecodedFrame(AVFrame* rawFrame, QString& error);
@@ -104,6 +110,7 @@ private:
     std::atomic<qint64> lastDisplayedPtsUs_{-1};
     std::atomic<qint64> lastQueuedPtsUs_{-1};
     std::atomic<bool> previewRequired_{false};
+    std::atomic<bool> fullResolutionPreview_{false};
 
     mutable std::mutex statusMutex_;
     QString statusMessage_;
@@ -131,6 +138,7 @@ private:
     PtsMapper ptsMapper_;
     qint64 lastSourcePts_ = 0;
     qint64 frameIndex_ = 0;
+    DisplayFrameIndex displayFrameIndex_;
     bool hasTimestampOrigin_ = false;
     bool demuxEof_ = false;
     bool decoderEofSent_ = false;

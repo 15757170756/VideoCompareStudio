@@ -7,10 +7,10 @@
 | ID | Severity | Area | Current limitation | Required action |
 |---|---|---|---|---|
 | LIM-001 | Release blocker | HDR | The inspector Output mode / Target peak / Tone mapping controls store preferences only. The preview always uses a fixed libplacebo BT.2390 SDR BT.709 tone map; HDR/scRGB output is not implemented | Drive output/peak from validated settings or mark the controls read-only for preview |
-| LIM-002 | High | Difference | Current Difference is 8-bit BGRA preview-space subtraction | Implement high-precision, domain-defined comparison |
-| LIM-003 | High | ROI | Software preview path is capped at 1280×720 | Add on-demand full-resolution ROI |
+| LIM-002 | High | Difference | Difference now subtracts in linear light (sRGB EOTF) and reports MAE/PSNR, but both operands are still 8-bit SDR previews; it is not bit-depth-accurate. | Add a 16-bit analysis preview (or decode-domain metric) and quantify quantisation error. |
+| LIM-003 | Performance | ROI | Opt-in native ROI previews are available at source resolution when zoomed. They keep full frames in the bounded decode queue, increasing memory and CPU cost; the normal path stays capped at 1280×720. | Profile several zoomed 4K sources before making the option a default. |
 | LIM-004 | Medium | Rendering | Eight separate tile swap chains are used | Profile, then consider a centralized compositor |
-| LIM-005 | Medium | Seek | Exact frame-number selection scans from source origin | Add persistent frame index/PTS cache |
+| LIM-005 | Medium | Seek | First seek to an unindexed frame scans from the source origin. Repeat seeks use the bounded per-decoder raw-PTS index where target and successor are verified. | Ambiguous timestamps fall back to a display-order scan; index reuse across decoder restarts is not implemented. |
 | LIM-006 | High | Export | Comparison video export is not implemented | Add offline export engine |
 | LIM-007 | Medium | Project | Session save/load is not implemented | Add session serialization |
 | LIM-008 | Medium | Audio | Audio playback, synchronization and mixing are not implemented | Define whether audio is required; implement if needed |

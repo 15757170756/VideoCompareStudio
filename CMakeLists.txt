@@ -158,6 +158,14 @@ if(BUILD_TESTING)
     target_link_libraries(test_decode_planner PRIVATE vcs_core)
     add_test(NAME decode_planner COMMAND test_decode_planner)
 
+    add_executable(test_display_frame_index tests/test_display_frame_index.cpp)
+    target_link_libraries(test_display_frame_index PRIVATE vcs_core)
+    add_test(NAME display_frame_index COMMAND test_display_frame_index)
+
+    # Manual media test: fixtures and a D3D11VA adapter are not required by CTest.
+    add_executable(test_native_roi tests/test_native_roi.cpp)
+    target_link_libraries(test_native_roi PRIVATE vcs_core)
+
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)
     add_test(NAME compare_engine COMMAND test_compare_engine)

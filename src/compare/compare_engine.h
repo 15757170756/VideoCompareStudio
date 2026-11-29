@@ -16,6 +16,23 @@ enum class CompareMode {
 
 class CompareEngine {
 public:
+    struct DifferenceStats {
+        double meanAbsoluteDifference = 0.0;
+        double psnrDb = 0.0;
+        bool valid = false;
+    };
+
+    // Difference in linear light (sRGB EOTF applied to the 8-bit previews)
+    // rather than raw code-value subtraction. Input is still the 8-bit preview,
+    // so this is not a bit-depth-accurate HDR analysis.
+    static QImage composeLinearDifference(
+        const QImage& reference,
+        const QImage& candidate,
+        double differenceGain,
+        const ViewTransform& referenceView,
+        const ViewTransform& candidateView,
+        DifferenceStats* statistics = nullptr);
+
     static QImage compose(
         const QImage& reference,
         const QImage& candidate,

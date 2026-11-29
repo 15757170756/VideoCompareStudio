@@ -34,6 +34,7 @@ signals:
                                  double wipePosition, double overlayOpacity);
     void linkViewsChanged(bool linked);
     void resetViewsRequested();
+    void fullResolutionRoiChanged(bool enabled);
     void abFlickerEnabledChanged(bool enabled);
     void hdrSettingsChanged(int outputMode, int targetPeakNits, int toneMapMode);
 

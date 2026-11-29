@@ -15,10 +15,24 @@ int main()
     const QImage difference = vcs::CompareEngine::compose(
         reference, candidate, vcs::CompareMode::Difference, 0.5, 0.5, false, 2.0);
     assert(!difference.isNull());
+    // Difference now runs through the linear-light path: 10 vs 20 in sRGB is
+    // not 10 code values of linear light.
     const QColor pixel = difference.pixelColor(0, 0);
-    assert(pixel.red() == 20);
-    assert(pixel.green() == 40);
-    assert(pixel.blue() == 60);
+    assert(pixel.red() > 0 && pixel.red() < 20);
+
+    // Linear-light difference must be strictly smaller than naive code-value
+    // subtraction for a mid-tone pair, and the metrics must be finite.
+    QImage midA(2, 2, QImage::Format_ARGB32);
+    QImage midB(2, 2, QImage::Format_ARGB32);
+    midA.fill(QColor(128, 128, 128));
+    midB.fill(QColor(0, 0, 0));
+    vcs::CompareEngine::DifferenceStats stats;
+    const QImage linear = vcs::CompareEngine::composeLinearDifference(
+        midA, midB, 1.0, {}, {}, &stats);
+    assert(!linear.isNull());
+    assert(linear.pixelColor(0, 0).red() < 80); // ~55, not 128
+    assert(stats.valid && stats.psnrDb > 0.0 && stats.psnrDb < 20.0);
+    assert(stats.meanAbsoluteDifference > 0.2 && stats.meanAbsoluteDifference < 0.25);
 
     const QImage wipe = vcs::CompareEngine::compose(
         reference, candidate, vcs::CompareMode::Wipe, 0.5);

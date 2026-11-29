@@ -1,0 +1,103 @@
+#include "media/decoder_session.h"
+#include "media/media_probe.h"
+#include "render/d3d11_context.h"
+
+#include <QCoreApplication>
+#include <QStringList>
+
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+void require(bool condition, const char* message)
+{
+    if (!condition) throw std::runtime_error(message);
+}
+
+vcs::DecodedFramePtr takeFrame(vcs::DecoderSession& decoder)
+{
+    for (int i = 0; i < 1000; ++i) {
+        vcs::DecodedFramePtr frame;
+        if (decoder.tryTakeNextFrame(frame)) return frame;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    throw std::runtime_error(decoder.statusMessage().toStdString());
+}
+
+void checkSoftware(const vcs::MediaMetadata& media)
+{
+    vcs::DecoderSession decoder;
+    require(decoder.start(media, nullptr), "could not start software decoder");
+    const auto preview = takeFrame(decoder);
+    require(!preview->hardwareFrame && !preview->softwarePreview.isNull(), "expected a software preview");
+    require(preview->softwarePreview.width() <= 1280 && preview->softwarePreview.height() <= 720,
+            "normal software preview should stay bounded");
+    require(preview->softwarePreview.size() != QSize(media.width, media.height), "fixture is too small");
+    decoder.setFullResolutionPreview(true);
+    decoder.seek(preview->timelinePtsUs);
+    const auto native = takeFrame(decoder);
+    require(native->sourcePts == preview->sourcePts, "refresh changed the paused frame");
+    require(native->softwarePreview.size() == QSize(media.width, media.height), "software ROI lost source pixels");
+    decoder.setFullResolutionPreview(false);
+    decoder.seek(preview->timelinePtsUs);
+    const auto restored = takeFrame(decoder);
+    require(restored->sourcePts == preview->sourcePts
+                && restored->softwarePreview.size() == preview->softwarePreview.size(),
+            "standard preview size or position did not restore");
+    if (media.isHdr) {
+        // Recreating a GPU filter graph on seek can change dithering; the ROI
+        // test is about sampling size and preserving the HDR→SDR path.
+        require(preview->toneMapped && native->toneMapped && restored->toneMapped,
+                "native ROI bypassed HDR tone mapping");
+    } else {
+        require(restored->softwarePreview == preview->softwarePreview,
+                "standard SDR preview pixels did not restore");
+    }
+    std::cout << "PASS: software ROI " << preview->softwarePreview.width() << 'x' << preview->softwarePreview.height()
+              << " -> " << native->softwarePreview.width() << 'x' << native->softwarePreview.height() << '\n';
+}
+
+void checkHardware(const vcs::MediaMetadata& media)
+{
+    vcs::D3D11Context context;
+    require(context.initialize(), "could not create D3D11 device");
+    vcs::DecoderSession decoder;
+    decoder.setFullResolutionPreview(true);
+    require(decoder.start(media, &context), "could not start hardware decoder");
+    const auto direct = takeFrame(decoder);
+    require(direct->hardwareFrame && direct->softwarePreview.isNull(), "grid ROI forced a GPU readback");
+    decoder.setPreviewRequired(true);
+    decoder.seek(direct->timelinePtsUs);
+    const auto comparison = takeFrame(decoder);
+    require(comparison->hardwareFrame && comparison->sourcePts == direct->sourcePts, "comparison refresh lost the GPU frame");
+    require(comparison->softwarePreview.size() == QSize(media.width, media.height), "comparison ROI lost source pixels");
+    std::cout << "PASS: D3D11VA grid did not read back; selected comparison read back "
+              << comparison->softwarePreview.width() << 'x' << comparison->softwarePreview.height() << '\n';
+}
+}
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    const auto args = app.arguments();
+    if (args.size() < 2) {
+        std::cerr << "Usage: test_native_roi <software clip larger than 720p> [D3D11VA clip]\n";
+        return 2;
+    }
+    try {
+        const auto software = vcs::MediaProbe{}.probe(args[1]);
+        require(software.ok, "could not probe software fixture");
+        checkSoftware(software.metadata);
+        if (args.size() > 2) {
+            const auto hardware = vcs::MediaProbe{}.probe(args[2]);
+            require(hardware.ok, "could not probe hardware fixture");
+            checkHardware(hardware.metadata);
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "FAIL: " << error.what() << '\n';
+        return 1;
+    }
+    return 0;
+}
