@@ -50,6 +50,29 @@ assistive access break.
 3. Add HDR10/scRGB swap-chain support to the unified surface.
 4. Re-run the full validation suite with the unified path enabled.
 
+### Attempt: custom QAccessibleInterface
+
+A second attempt registered a `QAccessibleWidget` subclass for `UnifiedGridView`
+with virtual per-tile children (`QAccessible::Pane` and, after that failed,
+`QAccessible::ListItem`). UIA queries for names starting with `A  ` only
+returned the media-panel list items; the virtual children never appeared.
+Whether the factory is bypassed by Qt's built-in widget interface or the
+Windows bridge only materializes children for native elements is unresolved.
+The experiment was reverted.
+
+Practical options remaining:
+
+1. Give each tile a real native child window that only serves as an
+   accessibility surface (historical layered/child overlays caused
+   `0xC0000409`/`0xC0000374`, so this needs careful isolation and stress
+   testing).
+2. Keep the per-tile `VideoGrid` as the accessible/UI-Automation surface and
+   use the unified compositor only as an internal optimisation behind it
+   (compose once, then blit regions into per-tile swap chains).
+3. Adjust the validation scripts to accept name-based tile discovery and make
+   the unified surface default once the automation model is updated. This is a
+   test-model change, not a product change, and should be reviewed explicitly.
+
 ### Attempt: transparent QFrame proxies
 
 A first attempt created eight transparent, mouse-transparent `QFrame` children
