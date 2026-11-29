@@ -74,6 +74,15 @@ InspectorPanel::InspectorPanel(QWidget* parent)
         "source at the same master-clock time. Releasing Shift restores the Reference.");
     compareLayout->addWidget(abFlickerCheck_);
 
+    abPreviewCheck_ = new QCheckBox(
+        "Show Candidate in Reference (persistent)", compareTab);
+    abPreviewCheck_->setToolTip(
+        "Keyboard-free alternative to holding Shift: while checked, the Reference tile "
+        "shows the Candidate frame. Used for accessibility and automated verification.");
+    connect(abPreviewCheck_, &QCheckBox::toggled,
+            this, &InspectorPanel::abPreviewChanged);
+    compareLayout->addWidget(abPreviewCheck_);
+
     auto* wipeLabel = new QLabel("Wipe position · 50%", compareTab);
     wipeSlider_ = new QSlider(Qt::Horizontal, compareTab);
     wipeSlider_->setRange(0, 100);

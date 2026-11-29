@@ -38,6 +38,7 @@ signals:
     void resetViewsRequested();
     void fullResolutionRoiChanged(bool enabled);
     void abFlickerEnabledChanged(bool enabled);
+    void abPreviewChanged(bool enabled);
     void hdrSettingsChanged(int outputMode, int targetPeakNits, int toneMapMode);
 
 private:
@@ -48,6 +49,7 @@ private:
     QComboBox* referenceSource_ = nullptr;
     QComboBox* targetSource_ = nullptr;
     QCheckBox* abFlickerCheck_ = nullptr;
+    QCheckBox* abPreviewCheck_ = nullptr;
     QLabel* sourceCountLabel_ = nullptr;
     QSlider* wipeSlider_ = nullptr;
     QSlider* opacitySlider_ = nullptr;

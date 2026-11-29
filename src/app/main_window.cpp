@@ -441,6 +441,10 @@ void MainWindow::buildUi()
     });
     connect(inspector_, &InspectorPanel::hdrSettingsChanged,
             this, &MainWindow::onHdrSettingsChanged);
+    connect(inspector_, &InspectorPanel::abPreviewChanged, this, [this](bool enabled) {
+        abPreviewPersistent_ = enabled;
+        updateABSwapState();
+    });
     connect(inspector_, &InspectorPanel::abFlickerEnabledChanged, this, [this](bool enabled) {
         abFlickerEnabled_ = enabled;
         updateABSwapState();
@@ -626,7 +630,7 @@ void MainWindow::applyHdrOutputMode()
 
 void MainWindow::updateABSwapState()
 {
-    const bool active = abFlickerEnabled_ && shiftHeld_
+    const bool active = abFlickerEnabled_ && (shiftHeld_ || abPreviewPersistent_)
         && slotHasMedia(referenceSlot_) && slotHasMedia(targetSlot_)
         && referenceSlot_ != targetSlot_;
     const bool wasActive = unifiedGridMode_ ? abSwapUnified_ : videoGrid_->abSwapActive();

@@ -122,6 +122,7 @@ private:
     UnifiedGridView* unifiedGrid_ = nullptr;
     bool unifiedGridMode_ = false;
     bool abSwapUnified_ = false;
+    bool abPreviewPersistent_ = false;
     std::array<QString, MaxSources> unifiedLabels_;
     void seekLocalSource(int slot, double seconds);
     void enterLocalSource(int slot);
