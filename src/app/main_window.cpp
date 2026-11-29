@@ -7,7 +7,10 @@
 #include "ui/video_grid.h"
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -24,6 +27,7 @@
 #include <QScrollArea>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QTextStream>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -31,6 +35,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <cmath>
 
 
 namespace vcs {
@@ -105,6 +110,11 @@ MainWindow::~MainWindow()
     if (qApp) {
         qApp->removeEventFilter(this);
     }
+    // The exporter runs on the global thread pool and reports progress through
+    // this window. Let it finish before the Qt objects it references go away.
+    if (exportWatcher_ && exportWatcher_->isRunning()) {
+        exportWatcher_->waitForFinished();
+    }
     for (auto& decoder : decoders_) {
         decoder.stop();
     }
@@ -145,6 +155,12 @@ void MainWindow::buildUi()
             videoGrid_->setFillMode(on);
         }
     });
+    exportButton_ = new QToolButton(topBar_);
+    exportButton_->setText(QStringLiteral("Export…"));
+    exportButton_->setToolTip(QStringLiteral(
+        "Export the selected reference/candidate pair as an MP4 video"));
+    topLayout->addWidget(exportButton_);
+    connect(exportButton_, &QToolButton::clicked, this, &MainWindow::chooseAndStartExport);
     topLayout->addStretch(1);
     fullscreenToggle_ = new QToolButton(topBar_);
     fullscreenToggle_->setText("Fullscreen (F11)");
@@ -689,6 +705,13 @@ void MainWindow::onMediaProbeFinished()
         beginPlaybackWhenReady();
     }
     if (!errors.isEmpty()) {
+        if (exportCommandLine_) {
+            QTextStream stream(stderr);
+            stream << errors.join('\n') << Qt::endl;
+            pendingCommandLineExport_.reset();
+            QCoreApplication::exit(1);
+            return;
+        }
         QMessageBox::warning(this, "Some files could not be added", errors.join('\n'));
     }
     if (!queuedSlotLoads_.isEmpty()) {
@@ -1241,6 +1264,222 @@ void MainWindow::updateTimeline()
         timeline_->setPlaying(false);
     }
     updateDecoderStatus();
+}
+
+double MainWindow::exportDurationSeconds() const
+{
+    double duration = 0.0;
+    const int exportSlots[] = {referenceSlot_, targetSlot_};
+    for (const int slot : exportSlots) {
+        if (!slotHasMedia(slot)) {
+            continue;
+        }
+        const double sourceDuration = slotMedia_[slot].durationSeconds;
+        if (sourceDuration <= 0.0) {
+            continue;
+        }
+        duration = duration <= 0.0 ? sourceDuration : qMin(duration, sourceDuration);
+    }
+    return duration;
+}
+
+void MainWindow::chooseAndStartExport()
+{
+    if (exportRunning_) {
+        return;
+    }
+    if (!slotHasMedia(referenceSlot_) || !slotHasMedia(targetSlot_)
+        || referenceSlot_ == targetSlot_) {
+        QMessageBox::warning(
+            this, "Export comparison",
+            "Load a reference and a candidate source before exporting.");
+        return;
+    }
+    if (compareMode_ == static_cast<int>(CompareMode::Grid)) {
+        QMessageBox::information(
+            this, "Export comparison",
+            "Grid mode has no single comparison image. Select Split, Wipe, "
+            "Overlay, Blink or Difference in the Compare tab, then export.");
+        return;
+    }
+    const double duration = exportDurationSeconds();
+    if (!(duration > 0.0)) {
+        QMessageBox::warning(
+            this, "Export comparison",
+            "The selected sources do not report a usable duration.");
+        return;
+    }
+
+    const QFileInfo referenceInfo(slotMedia_[referenceSlot_].filePath);
+    const QFileInfo candidateInfo(slotMedia_[targetSlot_].filePath);
+    const QString suggestedName = QStringLiteral("%1_vs_%2.mp4")
+        .arg(referenceInfo.completeBaseName(), candidateInfo.completeBaseName());
+    QString outputPath = QFileDialog::getSaveFileName(
+        this,
+        "Export comparison as MP4",
+        QDir(referenceInfo.absolutePath()).filePath(suggestedName),
+        "MP4 video (*.mp4)");
+    if (outputPath.isEmpty()) {
+        return;
+    }
+    if (!outputPath.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive)) {
+        outputPath += QStringLiteral(".mp4");
+    }
+
+    VideoExportRequest request;
+    request.referencePath = slotMedia_[referenceSlot_].filePath;
+    request.candidatePath = slotMedia_[targetSlot_].filePath;
+    request.outputPath = outputPath;
+    request.mode = static_cast<CompareMode>(compareMode_);
+    request.wipePosition = wipePosition_;
+    request.overlayOpacity = overlayOpacity_;
+    request.startSeconds = 0.0;
+    request.endSeconds = duration;
+    request.outputFps = slotMedia_[referenceSlot_].frameRate;
+    request.referenceView = videoGrid_->viewTransform(referenceSlot_);
+    request.candidateView = videoGrid_->viewTransform(targetSlot_);
+    startExport(request, false);
+}
+
+void MainWindow::startExport(const VideoExportRequest& request, bool commandLine)
+{
+    exportRunning_ = true;
+    exportCommandLine_ = commandLine;
+    if (exportButton_) {
+        exportButton_->setEnabled(false);
+    }
+    statusBar()->showMessage(QStringLiteral("Exporting comparison video… 0%"));
+
+    if (!exportWatcher_) {
+        exportWatcher_ = new QFutureWatcher<VideoExportResult>(this);
+        connect(exportWatcher_, &QFutureWatcher<VideoExportResult>::finished,
+                this, &MainWindow::onExportFinished);
+    }
+
+    const VideoExportRequest requestCopy = request;
+    auto reportProgress = [this](double fraction) {
+        const int percent = qBound(
+            0, static_cast<int>(std::lround(fraction * 100.0)), 100);
+        QMetaObject::invokeMethod(this, [this, percent]() {
+            statusBar()->showMessage(
+                QStringLiteral("Exporting comparison video… %1%").arg(percent));
+        }, Qt::QueuedConnection);
+    };
+    exportWatcher_->setFuture(QtConcurrent::run([requestCopy, reportProgress]() {
+        return VideoExporter::run(requestCopy, reportProgress);
+    }));
+}
+
+void MainWindow::onExportFinished()
+{
+    if (!exportWatcher_) {
+        return;
+    }
+    const VideoExportResult result = exportWatcher_->result();
+    exportRunning_ = false;
+    const bool commandLine = exportCommandLine_;
+    exportCommandLine_ = false;
+    if (exportButton_) {
+        exportButton_->setEnabled(true);
+    }
+
+    if (result.ok) {
+        statusBar()->showMessage(
+            QStringLiteral("Export complete: %1").arg(result.outputPath), 12000);
+        if (commandLine) {
+            QTextStream stream(stdout);
+            stream << result.outputPath << '\n';
+            stream.flush();
+            QCoreApplication::exit(0);
+        } else {
+            QMessageBox::information(
+                this, "Export complete",
+                QStringLiteral("%1\n%2 × %3 · %4 fps · %5 frames · %6 s")
+                    .arg(result.outputPath)
+                    .arg(result.width)
+                    .arg(result.height)
+                    .arg(result.fps, 0, 'f', 2)
+                    .arg(result.frameCount)
+                    .arg(result.durationSeconds, 0, 'f', 2));
+        }
+        return;
+    }
+
+    statusBar()->showMessage(
+        QStringLiteral("Export failed: %1").arg(result.error), 12000);
+    if (commandLine) {
+        QTextStream stream(stderr);
+        stream << result.error << '\n';
+        stream.flush();
+        QCoreApplication::exit(1);
+    } else {
+        QMessageBox::critical(this, "Export failed", result.error);
+    }
+}
+
+bool MainWindow::startCommandLineExport(const VideoExportRequest& request)
+{
+    if (request.referencePath.isEmpty() || request.candidatePath.isEmpty()
+        || request.outputPath.isEmpty()) {
+        return false;
+    }
+    if (!QFileInfo::exists(request.referencePath)
+        || !QFileInfo::exists(request.candidatePath)) {
+        return false;
+    }
+
+    pendingCommandLineExport_ = request;
+    exportCommandLine_ = true;
+    if (activeSlotCount_ < 2) {
+        setComparisonCount(2);
+    }
+    // Loading through the normal slot path exercises the real probe and decoder
+    // startup, and the timer below waits until both first frames are displayed.
+    openFileInSlot(0, request.referencePath);
+    openFileInSlot(1, request.candidatePath);
+
+    if (!commandLineExportTimer_) {
+        commandLineExportTimer_ = new QTimer(this);
+        commandLineExportTimer_->setInterval(50);
+        connect(commandLineExportTimer_, &QTimer::timeout,
+                this, &MainWindow::maybeStartCommandLineExport);
+    }
+    commandLineWaitMs_ = 0;
+    commandLineExportTimer_->start();
+    return true;
+}
+
+void MainWindow::maybeStartCommandLineExport()
+{
+    if (!pendingCommandLineExport_) {
+        if (commandLineExportTimer_) {
+            commandLineExportTimer_->stop();
+        }
+        return;
+    }
+    commandLineWaitMs_ += commandLineExportTimer_ ? commandLineExportTimer_->interval() : 50;
+    const bool firstFramesReady = slotLoaded_[0] && slotLoaded_[1]
+        && currentFrames_[0] && currentFrames_[1]
+        && !sourceStartPending_[0] && !sourceStartPending_[1];
+    if (!firstFramesReady && commandLineWaitMs_ < 20000) {
+        return;
+    }
+    if (commandLineExportTimer_) {
+        commandLineExportTimer_->stop();
+    }
+    if (!firstFramesReady) {
+        QTextStream stream(stderr);
+        stream << "Command line export timed out waiting for the first decoded frame."
+               << '\n';
+        stream.flush();
+        pendingCommandLineExport_.reset();
+        QCoreApplication::exit(1);
+        return;
+    }
+
+    const VideoExportRequest request = *pendingCommandLineExport_;
+    pendingCommandLineExport_.reset();
+    startExport(request, true);
 }
 
 void MainWindow::updateDecoderStatus()

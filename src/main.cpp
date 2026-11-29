@@ -1,4 +1,5 @@
 #include "app/main_window.h"
+#include "export/video_exporter.h"
 #include "media/ffmpeg_runtime.h"
 #include "render/d3d11_context.h"
 
@@ -7,9 +8,25 @@
 #include <QIcon>
 #include <QPair>
 #include <QStringList>
+#include <QTextStream>
 #include <QVector>
 
+#include <cmath>
 
+namespace {
+
+bool readArgumentValue(
+    const QStringList& arguments, int& index, QString& value)
+{
+    if (index + 1 >= arguments.size()) {
+        value.clear();
+        return false;
+    }
+    value = arguments[++index];
+    return true;
+}
+
+} // namespace
 
 int main(int argc, char* argv[])
 {
@@ -29,22 +46,85 @@ int main(int argc, char* argv[])
         ffmpegReady,
         &d3d11
     );
-    window.show();
 
     // Optional command line sources: VideoCompareStudio.exe clipA.mp4 clipB.mp4
     // --slot N <file> loads a file into a specific one-based slot (growing the
     // layout), which is scriptable and shares the drag-and-drop code path.
     // --play starts synchronized playback after the probes and start-frame seeks.
+    //
+    // --export-out <path> --export-ref <file> --export-cand <file>
+    // [--export-start <sec>] [--export-end <sec>] [--export-mode <n>]
+    // [--export-fps <fps>] runs an unattended comparison export and exits.
     bool autoPlay = false;
     QStringList startupFiles;
     QVector<QPair<int, QString>> slotLoads;
+
+    bool exportRequested = false;
+    QString exportOutput;
+    QString exportReference;
+    QString exportCandidate;
+    double exportStart = 0.0;
+    double exportEnd = 2.0;
+    double exportFps = 0.0;
+    int exportMode = static_cast<int>(vcs::CompareMode::Wipe);
+    QString argumentError;
+
     const QStringList arguments = QCoreApplication::arguments();
     for (int index = 1; index < arguments.size(); ++index) {
-        if (arguments[index] == QStringLiteral("--play")) {
+        const QString argument = arguments[index];
+        if (argument == QStringLiteral("--play")) {
             autoPlay = true;
             continue;
         }
-        if (arguments[index] == QStringLiteral("--slot") && index + 2 < arguments.size()) {
+        if (argument == QStringLiteral("--export-out")
+            || argument == QStringLiteral("--export-ref")
+            || argument == QStringLiteral("--export-cand")
+            || argument == QStringLiteral("--export-start")
+            || argument == QStringLiteral("--export-end")
+            || argument == QStringLiteral("--export-mode")
+            || argument == QStringLiteral("--export-fps")) {
+            exportRequested = true;
+            QString value;
+            if (!readArgumentValue(arguments, index, value)) {
+                argumentError = QStringLiteral("Missing value for %1").arg(argument);
+                break;
+            }
+            if (argument == QStringLiteral("--export-out")) {
+                exportOutput = value;
+            } else if (argument == QStringLiteral("--export-ref")) {
+                exportReference = value;
+            } else if (argument == QStringLiteral("--export-cand")) {
+                exportCandidate = value;
+            } else if (argument == QStringLiteral("--export-start")
+                       || argument == QStringLiteral("--export-end")
+                       || argument == QStringLiteral("--export-fps")) {
+                bool ok = false;
+                const double parsed = value.toDouble(&ok);
+                if (!ok || !std::isfinite(parsed)) {
+                    argumentError = QStringLiteral("Invalid number for %1: %2")
+                                        .arg(argument, value);
+                    break;
+                }
+                if (argument == QStringLiteral("--export-start")) {
+                    exportStart = parsed;
+                } else if (argument == QStringLiteral("--export-end")) {
+                    exportEnd = parsed;
+                } else {
+                    exportFps = parsed;
+                }
+            } else {
+                bool ok = false;
+                const int parsed = value.toInt(&ok);
+                if (!ok) {
+                    argumentError = QStringLiteral("Invalid mode for %1: %2")
+                                        .arg(argument, value);
+                    break;
+                }
+                exportMode = parsed;
+            }
+            continue;
+        }
+        if (argument == QStringLiteral("--slot") && index + 2 < arguments.size()) {
             bool ok = false;
             const int slot = arguments[index + 1].toInt(&ok);
             const QString path = arguments[index + 2];
@@ -54,16 +134,59 @@ int main(int argc, char* argv[])
                 continue;
             }
         }
-        if (QFileInfo::exists(arguments[index])) {
-            startupFiles.append(arguments[index]);
+        if (QFileInfo::exists(argument)) {
+            startupFiles.append(argument);
         }
     }
-    window.openMediaFiles(startupFiles);
-    for (const auto& load : slotLoads) {
-        window.openFileInSlot(load.first, load.second);
+
+    if (!argumentError.isEmpty()) {
+        QTextStream(stderr) << argumentError << '\n';
+        return 1;
     }
-    if (autoPlay) {
-        window.startPlayback();
+
+    if (exportRequested) {
+        if (exportOutput.isEmpty() || exportReference.isEmpty()
+            || exportCandidate.isEmpty()) {
+            QTextStream(stderr)
+                << "Export requires --export-out, --export-ref and --export-cand.\n";
+            return 1;
+        }
+        if (!QFileInfo::exists(exportReference)) {
+            QTextStream(stderr) << "Reference file not found: " << exportReference << '\n';
+            return 1;
+        }
+        if (!QFileInfo::exists(exportCandidate)) {
+            QTextStream(stderr) << "Candidate file not found: " << exportCandidate << '\n';
+            return 1;
+        }
+        if (!(exportEnd > exportStart)) {
+            QTextStream(stderr) << "Export end must be after start.\n";
+            return 1;
+        }
+
+        vcs::VideoExportRequest request;
+        request.referencePath = exportReference;
+        request.candidatePath = exportCandidate;
+        request.outputPath = exportOutput;
+        request.mode = static_cast<vcs::CompareMode>(exportMode);
+        request.startSeconds = exportStart;
+        request.endSeconds = exportEnd;
+        request.outputFps = exportFps;
+
+        window.show();
+        if (!window.startCommandLineExport(request)) {
+            QTextStream(stderr) << "Could not start the command line export.\n";
+            return 1;
+        }
+    } else {
+        window.show();
+        window.openMediaFiles(startupFiles);
+        for (const auto& load : slotLoads) {
+            window.openFileInSlot(load.first, load.second);
+        }
+        if (autoPlay) {
+            window.startPlayback();
+        }
     }
 
     return app.exec();

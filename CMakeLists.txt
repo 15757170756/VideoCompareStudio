@@ -70,6 +70,7 @@ add_library(vcs_core STATIC
     src/sync/pts_mapper.cpp
     src/compare/roi_mapper.cpp
     src/compare/compare_engine.cpp
+    src/export/video_exporter.cpp
 )
 
 target_include_directories(vcs_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

@@ -34,6 +34,7 @@ The source tree contains:
 - Global seek and frame stepping.
 - Linked and independent zoom/pan.
 - Selected-pair Split, Wipe, Overlay, Blink and preview Difference modes.
+- Offline comparison export to MP4 for Split, Wipe, Overlay, Blink and Difference: two software decoders, the existing `CompareEngine` composition, and libx264 (with an MPEG-4 Part 2 fallback) in-process — no `ffmpeg.exe` subprocess.
 - Shift-held A/B Flicker: select Reference and Candidate, hold Shift to temporarily show Candidate in the Reference tile, release to restore Reference.
 - D3D11 video presentation and an initial software fallback/preview path.
 - Per-tile decoder-path indicator: `GPU decode · D3D11VA`, `CPU decode · software` or `Proxy preview`.
@@ -57,7 +58,7 @@ The source tree contains:
 - The renderer currently uses per-tile D3D11 swap chains; a shared compositor remains future work.
 - The first seek to an unindexed frame scans from the source origin. Subsequent seeks to verified frames can land by raw PTS and check the next frame before displaying; ambiguous timestamps fall back to an exact scan. The bounded index is local to each decoder session and is not saved to disk.
 - 8×4K60 HEVC 4:2:2 software decoding is not guaranteed to be real-time.
-- Comparison export, project/session save/load and audio synchronization are not implemented.
+- Comparison export is offline only: it uses software decode and software encoding, contains no audio track, and renders HDR sources through the existing SDR BT.709 libplacebo tone map (HDR output is not implemented). Project/session save/load and audio synchronization are not implemented.
 
 ## Windows development prerequisites
 
@@ -108,6 +109,49 @@ loads a file into a specific one-based slot (2–8) and grows the layout when
 needed. `--play` starts synchronized playback after probing and start-frame
 seeks finish. This path is also used for repeatable smoke tests.
 
+### Unattended export
+
+```powershell
+VideoCompareStudio.exe --export-out build\compare.mp4 `
+  --export-start 0 --export-end 2 --export-mode 2 `
+  --export-ref build\testmedia\clipA_720p30.mp4 `
+  --export-cand build\testmedia\clipB_1080p25.mp4
+```
+
+The application loads both files through the normal probe/decoder path, waits
+for the first decoded frame of each source, runs the export, prints the absolute
+output path to stdout and exits with code 0 on success or 1 on failure. Optional
+`--export-fps <fps>` overrides the output frame rate. `--export-mode` uses the
+CompareMode values: 1 Split, 2 Wipe, 3 Overlay, 4 Blink, 5 Difference; Grid (0)
+is rejected because it has no single comparison image.
+
+## Comparison export
+
+The top toolbar's **Export…** button writes the selected Reference/Candidate
+pair to an MP4 file. It uses the current compare mode, wipe position, overlay
+opacity and both per-source view transforms, and exports the full common
+duration of the two sources.
+
+- Offline composition and encoding run on a `QtConcurrent` worker; the status
+  bar shows percentage progress and the button is disabled until the export
+  finishes. Failures show the exporter error in a message box.
+- Both inputs are decoded with FFmpeg software decoders. Output frames are
+  paired by PTS on the export timeline (never by frame index): each output time
+  uses the newest source frame at or before it, and a missing source frame
+  reuses the previous one.
+- Frames are converted to QImage at a maximum 1280-pixel long edge, composed
+  through `vcs::CompareEngine`, converted to `yuv420p` and encoded with libx264
+  (CRF 20). If libx264 cannot be opened, MPEG-4 Part 2 is used automatically.
+  The MP4 video timeline starts at PTS 0.
+- The output frame rate defaults to the reference stream rate and is clamped to
+  1–60 fps.
+- There is no audio track.
+- HDR (PQ/HLG) sources go through the same libplacebo BT.2390 SDR BT.709 tone
+  map as the preview. HDR output is not implemented.
+- Grid mode is rejected with an explicit error; Split/Wipe/Overlay/Blink/
+  Difference are supported. Blink alternates Reference and Candidate every
+  500 ms on the export timeline.
+
 ## Verified local build (Ninja)
 
 The machine documented in `PROJECT_STATUS.md` builds with Ninja + MSVC because the Visual Studio "CMake tools" component is not installed. `scripts/build_ninja.cmd` expects `ninja.exe` in the VS CMake tools folder or in `build/tools/ninja.exe`.
@@ -131,7 +175,10 @@ $ff = "$env:FFMPEG_ROOT/bin/ffmpeg.exe"
 
 ## Validation scripts
 
-All harnesses drive the real Qt widgets through UI Automation and expect the generated clips under `build/testmedia`:
+All harnesses expect the generated clips under `build/testmedia`. The UI
+harnesses drive the real Qt widgets through UI Automation; `validate_export.ps1`
+drives the unattended `--export-*` path and verifies the produced MP4 files with
+`ffprobe`.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_ui_smoke.ps1        # 11 checks: play/pause/step/seek/A-B/close
@@ -141,6 +188,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_vfr_sync.ps
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_eight_sources.ps1    #  7 checks: 8 sources, pause, memory, close
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stress_eight_4k60.ps1        # 7 checks: 8 x 4K60, GPU/VRAM sampling, clock tracking
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_hdr_tonemap.ps1     # 12 checks x 3 runs: HDR tone map, play/seek/step, close
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_export.ps1          # 20 checks: Wipe + Difference MP4 export verified with ffprobe
 ```
 
 `validate_hdr_tonemap.ps1` needs a real HDR clip (default: the DJI Dolby Vision

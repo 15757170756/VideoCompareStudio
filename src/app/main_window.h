@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compare/compare_engine.h"
+#include "export/video_exporter.h"
 #include "media/decoder_session.h"
 #include "media/media_probe.h"
 #include "media/media_types.h"
@@ -13,6 +14,7 @@
 #include <QStringList>
 
 #include <array>
+#include <optional>
 
 class QTimer;
 class QScrollArea;
@@ -47,6 +49,10 @@ public:
     void openFileInSlot(int slotIndex, const QString& path);
     // Starts master-clock playback once all sources finish their start-frame seek.
     void startPlayback();
+    // Unattended export used by the --export-* command line. Loads both files,
+    // waits for the first decoded frame of each, exports, then exits the
+    // application with status 0 (success) or 1 (failure).
+    bool startCommandLineExport(const VideoExportRequest& request);
 
 private slots:
     void addMediaFiles(const QStringList& paths);
@@ -58,6 +64,9 @@ private slots:
     void onHdrSettingsChanged(int outputMode, int targetPeakNits, int toneMapMode);
     void setComparisonCount(int count);
     void loadFileIntoTile(int slotIndex, const QString& path);
+    void chooseAndStartExport();
+    void onExportFinished();
+    void maybeStartCommandLineExport();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -80,6 +89,8 @@ private:
     void toggleFullscreen();
     void updateSourceOffsetBar();
     void setSourceOffset(int slot, int milliseconds);
+    void startExport(const VideoExportRequest& request, bool commandLine);
+    double exportDurationSeconds() const;
 
     static constexpr int MaxSources = 8;
     bool fullResolutionRoi_ = false;
@@ -134,6 +145,13 @@ private:
 
     QTimer* uiTimer_ = nullptr;
     QFutureWatcher<QVector<MediaProbeResult>>* probeWatcher_ = nullptr;
+    QFutureWatcher<VideoExportResult>* exportWatcher_ = nullptr;
+    QToolButton* exportButton_ = nullptr;
+    bool exportRunning_ = false;
+    bool exportCommandLine_ = false;
+    std::optional<VideoExportRequest> pendingCommandLineExport_;
+    QTimer* commandLineExportTimer_ = nullptr;
+    int commandLineWaitMs_ = 0;
 
     bool playWhenReady_ = false;
     bool autoPlayRequested_ = false;
