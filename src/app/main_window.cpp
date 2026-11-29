@@ -223,6 +223,9 @@ void MainWindow::buildUi()
     inspectorScroll_ = inspectorScroll;
 
     centerSplitter->addWidget(videoGrid_);
+    unifiedGrid_ = new UnifiedGridView(d3d11Context_, centerSplitter);
+    unifiedGrid_->setVisible(false);
+    centerSplitter->addWidget(unifiedGrid_);
     centerSplitter->addWidget(inspectorScroll);
     centerSplitter->setStretchFactor(0, 1);
     centerSplitter->setSizes({1050, 340});
@@ -350,6 +353,15 @@ void MainWindow::buildUi()
         bool hdrAvailable = false;
         const QString displayInfo = d3d11Context_->displayHdrInfo(&hdrAvailable);
         inspector_->setDisplayHdrInfo(displayInfo, hdrAvailable);
+    }
+
+    // Experimental unified surface: one swap chain for the whole grid.
+    if (qEnvironmentVariable("VCS_UNIFIED_GRID") == QStringLiteral("1")) {
+        unifiedGridMode_ = true;
+        unifiedGrid_->setTileCount(activeSlotCount_);
+        unifiedGrid_->setVisible(true);
+        videoGrid_->setVisible(false);
+        setWindowTitle(QStringLiteral("VideoCompare Studio — Unified Grid (experimental)"));
     }
 
     connect(mediaPanel_, &MediaPanel::filesSelected,
@@ -787,6 +799,7 @@ void MainWindow::setComparisonCount(int count)
     if (count == activeSlotCount_) {
         mediaPanel_->setComparisonCount(count);
         videoGrid_->setActiveTileCount(count);
+        if (unifiedGrid_) unifiedGrid_->setTileCount(count);
         return;
     }
 
@@ -1069,9 +1082,10 @@ void MainWindow::updatePreviewRequirements()
         const bool differencePair = compareMode_ == static_cast<int>(CompareMode::Difference)
         && (i == referenceSlot_ || i == targetSlot_) && slotLoaded_[i];
     decoders_[i].setAnalysisPreviewRequired(differencePair);
-    const bool needed = compareMode_ != static_cast<int>(CompareMode::Grid)
+    const bool needed = (compareMode_ != static_cast<int>(CompareMode::Grid)
             && (i == referenceSlot_ || i == targetSlot_)
-            && slotLoaded_[i];
+            && slotLoaded_[i])
+        || (unifiedGridMode_ && slotLoaded_[i]);
         decoders_[i].setPreviewRequired(needed);
     }
 }
@@ -1189,6 +1203,16 @@ void MainWindow::updateComparisonPreview()
 
 }
 
+void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame)
+{
+    if (!unifiedGridMode_ || !unifiedGrid_ || !frame) {
+        return;
+    }
+    if (!frame->softwarePreview.isNull()) {
+        unifiedGrid_->setTileImage(slot, frame->softwarePreview);
+    }
+}
+
 void MainWindow::updateTimeline()
 {
     updateSourceOffsetBar();
@@ -1248,6 +1272,7 @@ void MainWindow::updateTimeline()
             if (decoders_[i].tryTakeNextFrame(frame)) {
                 currentFrames_[i] = frame;
                 videoGrid_->setFrame(i, frame);
+                updateUnifiedTile(i, frame);
                 const bool wasStartPending = sourceStartPending_[i];
                 if (wasStartPending) {
                     sourceStartPtsUs_[i] = frame->timelinePtsUs;
@@ -1289,6 +1314,7 @@ void MainWindow::updateTimeline()
             if (decoders_[i].tryTakeFrameForTime(targetSourcePtsUs, frame)) {
                 currentFrames_[i] = frame;
                 videoGrid_->setFrame(i, frame);
+                updateUnifiedTile(i, frame);
             }
         }
         if (sourceLocal_[i] && (decoders_[i].isTerminal() && !decoders_[i].hasQueuedFrames())) {

@@ -2,6 +2,7 @@
 
 #include "compare/compare_engine.h"
 #include "export/video_exporter.h"
+#include "render/unified_grid_view.h"
 #include "media/decoder_session.h"
 #include "media/media_probe.h"
 #include "media/media_types.h"
@@ -87,6 +88,7 @@ private:
     void updatePreviewRequirements();
     void updateFullResolutionRoi();
     void applyHdrOutputMode();
+    void updateUnifiedTile(int slot, const DecodedFramePtr& frame);
     bool anyStartSeekPending() const;
     bool slotHasMedia(int slot) const;
     int loadedSourceCount() const;
@@ -117,6 +119,8 @@ private:
     QToolButton* fillToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
     QLabel* hdrStatusLabel_ = nullptr;
+    UnifiedGridView* unifiedGrid_ = nullptr;
+    bool unifiedGridMode_ = false;
     void seekLocalSource(int slot, double seconds);
     void enterLocalSource(int slot);
     QWidget* sourceOffsetBar_ = nullptr;
