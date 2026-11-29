@@ -795,6 +795,13 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     if (dynamicHdr.vivid) {
         ++vividFrameCount_;
     }
+    const HdrDynamicInfo dynamicInfo = parseHdrDynamic(rawFrame);
+    if (dynamicInfo.hdr10PlusPeakNits > 0.0) {
+        hdr10PlusPeakNits_ = dynamicInfo.hdr10PlusPeakNits;
+    }
+    if (dynamicInfo.vividPeakNits > 0.0) {
+        vividPeakNits_ = dynamicInfo.vividPeakNits;
+    }
 
     if (toneMapDisabled_ || !frameNeedsToneMapping(rawFrame)) {
         auto decoded = makeDecodedFrame(std::move(ownedFrame), error, false);
@@ -1251,10 +1258,16 @@ void DecoderSession::workerMain()
                 : doviText;
         }
         if (hdr10PlusFrameCount_ > 0) {
-            activeText += QStringLiteral(" · HDR10+ metadata not applied");
+            activeText += hdr10PlusPeakNits_ > 0.0
+                ? QStringLiteral(" | HDR10+ peak %1 nits (not applied)")
+                      .arg(hdr10PlusPeakNits_, 0, 'f', 0)
+                : QStringLiteral(" | HDR10+ metadata not applied");
         }
         if (vividFrameCount_ > 0) {
-            activeText += QStringLiteral(" · CUVA/HDR Vivid metadata not applied");
+            activeText += vividPeakNits_ > 0.0
+                ? QStringLiteral(" | CUVA peak %1 nits (not applied)")
+                      .arg(vividPeakNits_, 0, 'f', 0)
+                : QStringLiteral(" | CUVA/HDR Vivid metadata not applied");
         }
     } else if (metadata_.isHdr) {
         activeText += QStringLiteral(" · HDR tone map unavailable");

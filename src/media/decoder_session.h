@@ -170,6 +170,8 @@ private:
     bool doviElPresent_ = false;
     qint64 hdr10PlusFrameCount_ = 0;
     qint64 vividFrameCount_ = 0;
+    double hdr10PlusPeakNits_ = 0.0;
+    double vividPeakNits_ = 0.0;
     QString toneMapFailure_;
     int appliedToneMapAlgorithm_ = 1;
     int appliedHdrOutputTarget_ = 0;

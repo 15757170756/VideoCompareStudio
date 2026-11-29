@@ -75,7 +75,7 @@
 - Each tile owns an independent normalized ViewTransform. Linked mode broadcasts one transform; unlinked mode must preserve independent per-source pan/zoom.
 - Compare modes operate on an explicitly selected reference/candidate pair. Difference offers a 16-bit linear-light SDR path for analysis previews and an 8-bit preview-space GPU path; never present either as HDR-reference-grade analysis.
 - Only the selected compare pair may request optional CPU preview transfer from D3D11VA surfaces. Ordinary Grid mode must retain direct GPU presentation.
-- The HDR Color inspector exposes user preferences and detected static input tags. The Color tab selections drive the decoder/libplacebo tone map and the swap-chain output mode (HDR10, scRGB or SDR). HDR10+ and CUVA metadata are detected but not applied; Dolby Vision RPU application is limited to Profile 8 base-layer playback.
+- The HDR Color inspector exposes user preferences and detected static input tags. The Color tab selections drive the decoder/libplacebo tone map and the swap-chain output mode (HDR10, scRGB or SDR). HDR10+ and CUVA metadata are detected and their per-frame peak luminance is parsed (unit-tested with synthetic side data) but not applied to the tone map; Dolby Vision RPU application is limited to Profile 8 base-layer playback.
 
 
 ## A/B Flicker comparison

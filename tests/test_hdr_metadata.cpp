@@ -2,8 +2,11 @@
 
 extern "C" {
 #include <libavutil/frame.h>
+#include <libavutil/hdr_dynamic_metadata.h>
+#include <libavutil/hdr_dynamic_vivid_metadata.h>
 }
 
+#include <cmath>
 #include <cstdio>
 
 int main()
@@ -24,6 +27,25 @@ int main()
     check(vcs::detectDynamicHdr(&frame).dovi, "Dolby Vision side data detected");
     av_frame_unref(&frame);
 
+    // HDR10+ / CUVA peaks parsed from real side-data layouts.
+    AVFrame dynamicFrame{};
+    AVDynamicHDRPlus* hdrPlus = av_dynamic_hdr_plus_create_side_data(&dynamicFrame);
+    AVDynamicHDRVivid* vivid = av_dynamic_hdr_vivid_create_side_data(&dynamicFrame);
+    if (hdrPlus && vivid) {
+        hdrPlus->targeted_system_display_maximum_luminance = AVRational{1000, 1};
+        vivid->params[0].tm_params[0].targeted_system_display_maximum_luminance =
+            AVRational{600, 1};
+        const vcs::HdrDynamicInfo info = vcs::parseHdrDynamic(&dynamicFrame);
+        check(info.hdr10Plus && std::abs(info.hdr10PlusPeakNits - 1000.0) < 0.001,
+              "HDR10+ peak luminance parsed");
+        check(info.vivid && std::abs(info.vividPeakNits - 600.0) < 0.001,
+              "CUVA peak luminance parsed");
+    } else {
+        check(false, "HDR10+ dynamic side data created");
+        check(false, "CUVA dynamic side data created");
+    }
+    av_frame_unref(&dynamicFrame);
+
     const QString profile8 = vcs::doviStatusText(8);
     check(profile8.contains(QStringLiteral("P8")) && profile8.contains(QStringLiteral("applied")),
           "Profile 8 reports RPU application");
@@ -37,6 +59,6 @@ int main()
           "Profile 5 is reported as base-layer only");
     check(vcs::doviStatusText(0).isEmpty(), "no profile produces no DV status");
 
-    std::printf("\nHDR metadata checks: %d/8 passed\n", 8 - failures);
+    std::printf("\nHDR metadata checks: %d/10 passed\n", 10 - failures);
     return failures == 0 ? 0 : 1;
 }
