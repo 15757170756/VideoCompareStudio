@@ -1,5 +1,9 @@
 #include "render/unified_grid_view.h"
 
+extern "C" {
+#include <libavutil/frame.h>
+}
+
 #include "render/d3d11_context.h"
 
 #include <QColor>
@@ -50,11 +54,31 @@ void UnifiedGridView::setTileCount(int count)
     update();
 }
 
+void UnifiedGridView::setTileHardwareFrame(int slot, const AVFrame* frame)
+{
+    if (slot < 0 || slot >= static_cast<int>(hardwareTextures_.size())) {
+        return;
+    }
+    if (!frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0]) {
+        hardwareTextures_[slot].Reset();
+        update();
+        return;
+    }
+    hardwareTextures_[slot] = reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
+    hardwareSlices_[slot] = static_cast<unsigned int>(
+        reinterpret_cast<uintptr_t>(frame->data[1]));
+    hardwareWidths_[slot] = frame->width;
+    hardwareHeights_[slot] = frame->height;
+    images_[slot] = {};
+    update();
+}
+
 void UnifiedGridView::setTileImage(int slot, const QImage& image)
 {
     if (slot < 0 || slot >= static_cast<int>(images_.size())) {
         return;
     }
+    hardwareTextures_[slot].Reset();
     images_[slot] = image.format() == QImage::Format_ARGB32
         ? image : image.convertToFormat(QImage::Format_ARGB32);
     textureWidths_[slot] = 0;
@@ -70,6 +94,7 @@ void UnifiedGridView::clearTile(int slot)
         return;
     }
     images_[slot] = {};
+    hardwareTextures_[slot].Reset();
     textures_[slot].Reset();
     views_[slot].Reset();
     textureWidths_[slot] = 0;
@@ -406,6 +431,25 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
     std::vector<D3D11Compositor::TileInput> tiles;
     tiles.reserve(static_cast<std::size_t>(tileCount_));
     for (int slot = 0; slot < tileCount_; ++slot) {
+        if (hardwareTextures_[slot]) {
+            ID3D11ShaderResourceView* converted = nullptr;
+            int convertedWidth = 0;
+            int convertedHeight = 0;
+            QString conversionError;
+            if (hardwareConverters_[slot].convert(
+                    context_->device(), context_->immediateContext(),
+                    hardwareTextures_[slot].Get(), hardwareSlices_[slot],
+                    hardwareWidths_[slot], hardwareHeights_[slot],
+                    &converted, &convertedWidth, &convertedHeight, &conversionError)) {
+                tiles.push_back({converted, nullptr, false, convertedWidth, convertedHeight,
+                                 static_cast<float>(viewTransforms_[slot].scale),
+                                 static_cast<float>(viewTransforms_[slot].panX),
+                                 static_cast<float>(viewTransforms_[slot].panY)});
+                continue;
+            }
+            status_ = QStringLiteral("Unified grid: hardware frame conversion failed: %1")
+                          .arg(conversionError);
+        }
         const QImage& image = images_[slot];
         if (image.isNull() || !ensureTexture(slot, image)) {
             tiles.push_back({});

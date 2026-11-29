@@ -27,23 +27,27 @@ playback and identical clip set.
 | Mode | Sources | CPU (% of one core) | Working set |
 |---|---|---|---|
 | Per-tile swap chains (default) | 2 | 30.6% | 201 MB |
-| Unified surface (`VCS_UNIFIED_GRID=1`) | 2 | 55.0% | 262 MB |
+| Unified surface, CPU previews | 2 | 55.0% | 262 MB |
+| Unified surface, hardware frames | 2 | 29.8% | 218 MB |
 | Per-tile swap chains (default) | 4 | 24.2% | 367 MB |
-| Unified surface (`VCS_UNIFIED_GRID=1`) | 4 | 31.1% | 447 MB |
+| Unified surface, CPU previews | 4 | 31.1% | 447 MB |
+| Unified surface, hardware frames | 4 | 16.1% | 395 MB |
 
 ## Interpretation
 
-- The unified surface costs more CPU (roughly +29% at four sources, +80% at
-  two sources in these runs) because it forces a CPU preview readback for
-  every tile; the default path keeps D3D11VA frames on the GPU.
-- Memory is higher by 60-80 MB for the same reason (per-tile BGRA previews).
+- The earlier unified-surface cost came from forcing a CPU preview readback for
+  every tile. Hardware-decoded sources are now converted on the GPU
+  (`HardwareFrameConverter`, ID3D11VideoProcessor) and sampled directly by the
+  compositor, so the unified surface is now at or below the per-tile path in
+  these runs (2 sources: 29.8% vs 30.6%; 4 sources: 16.1% vs 24.2%).
+- Software/HDR tiles still use CPU previews; those paths were not measured
+  separately here.
 - The four-source run is not directly comparable to the two-source run: the
   clip mix differs and the HEVC 10-bit files are smaller.
-- Conclusion: per-tile swap chains stay the default; the unified surface
-  remains experimental until preview readback can be avoided (for example by
-  sampling D3D11VA textures directly in the compositor).
+- The exact run-to-run variance is a few percent; treat these as indicative,
+  not benchmarks.
 
 ## Follow-ups
 
 - Add a present/FPS counter so the comparison can include frame cadence.
-- Feed hardware frames into the unified compositor to remove the readback cost.
+- Measure HDR/software-decoded tiles separately (they still use CPU previews).

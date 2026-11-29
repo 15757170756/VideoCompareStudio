@@ -106,9 +106,32 @@ bool HardwareFrameConverter::convert(
         if (error) *error = QStringLiteral("Not a D3D11 hardware frame");
         return false;
     }
-    if (hardwareFrame->width != width_ || hardwareFrame->height != height_
-        || !processor_) {
-        if (!ensureProcessor(device, hardwareFrame->width, hardwareFrame->height, error)) {
+    return convert(device, context,
+                   reinterpret_cast<ID3D11Texture2D*>(hardwareFrame->data[0]),
+                   static_cast<unsigned int>(
+                       reinterpret_cast<uintptr_t>(hardwareFrame->data[1])),
+                   hardwareFrame->width, hardwareFrame->height,
+                   outputView, width, height, error);
+}
+
+bool HardwareFrameConverter::convert(
+    ID3D11Device* device,
+    ID3D11DeviceContext* context,
+    ID3D11Texture2D* texture,
+    unsigned int slice,
+    int frameWidth,
+    int frameHeight,
+    ID3D11ShaderResourceView** outputView,
+    int* width,
+    int* height,
+    QString* error)
+{
+    if (!texture || frameWidth <= 0 || frameHeight <= 0) {
+        if (error) *error = QStringLiteral("Invalid hardware texture");
+        return false;
+    }
+    if (frameWidth != width_ || frameHeight != height_ || !processor_) {
+        if (!ensureProcessor(device, frameWidth, frameHeight, error)) {
             return false;
         }
     }
@@ -119,8 +142,6 @@ bool HardwareFrameConverter::convert(
         }
     }
 
-    auto* texture = reinterpret_cast<ID3D11Texture2D*>(hardwareFrame->data[0]);
-    const UINT slice = static_cast<UINT>(reinterpret_cast<uintptr_t>(hardwareFrame->data[1]));
     if (!inputView_ || texture != inputTexture_ || slice != inputSlice_) {
         inputView_.Reset();
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputDescription{};
@@ -138,7 +159,7 @@ bool HardwareFrameConverter::convert(
         inputSlice_ = slice;
     }
 
-    RECT sourceRect{0, 0, hardwareFrame->width, hardwareFrame->height};
+    RECT sourceRect{0, 0, frameWidth, frameHeight};
     RECT destinationRect{0, 0, width_, height_};
     videoContext_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &sourceRect);
     videoContext_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &destinationRect);

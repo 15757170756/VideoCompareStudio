@@ -8,6 +8,11 @@
 
 #include "render/d3d11_video_widget.h"
 
+extern "C" {
+#include <libavutil/frame.h>
+#include <libavutil/pixfmt.h>
+}
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -1113,7 +1118,8 @@ void MainWindow::updatePreviewRequirements()
     const bool needed = (compareMode_ != static_cast<int>(CompareMode::Grid)
             && (i == referenceSlot_ || i == targetSlot_)
             && slotLoaded_[i])
-        || (unifiedGridMode_ && slotLoaded_[i]);
+        || (unifiedGridMode_ && slotLoaded_[i]
+            && decoders_[i].activeMode() != DecodeMode::HardwareD3D11VA);
         decoders_[i].setPreviewRequired(needed);
     }
 }
@@ -1239,6 +1245,14 @@ void MainWindow::updateComparisonPreview()
 void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame)
 {
     if (!unifiedGridMode_ || !unifiedGrid_ || !frame) {
+        return;
+    }
+    if (frame->nativeFrame && frame->nativeFrame->format == AV_PIX_FMT_D3D11) {
+        if (!unifiedHardwareSeen_[slot]) {
+            unifiedHardwareSeen_[slot] = true;
+            decoders_[slot].setPreviewRequired(false);
+        }
+        unifiedGrid_->setTileHardwareFrame(slot, frame->nativeFrame.get());
         return;
     }
     if (abSwapUnified_ && slot == referenceSlot_) {

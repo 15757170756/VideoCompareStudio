@@ -1,7 +1,10 @@
 #pragma once
 
 #include "render/d3d11_compositor.h"
+#include "render/hardware_frame_converter.h"
 #include "render/view_transform.h"
+
+struct AVFrame;
 
 #include <QImage>
 #include <QWidget>
@@ -28,6 +31,7 @@ public:
 
     void setTileCount(int count);
     void setTileImage(int slot, const QImage& image);
+    void setTileHardwareFrame(int slot, const AVFrame* frame);
     void clearTile(int slot);
     void setTileLabel(int slot, const QString& text);
     void setLinkedViews(bool linked);
@@ -70,6 +74,11 @@ private:
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> renderTargetView_;
     std::array<QImage, 8> images_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 8> hardwareTextures_;
+    std::array<unsigned int, 8> hardwareSlices_{};
+    std::array<int, 8> hardwareWidths_{};
+    std::array<int, 8> hardwareHeights_{};
+    std::array<HardwareFrameConverter, 8> hardwareConverters_;
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 8> textures_;
     std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 8> views_;
     std::array<int, 8> textureWidths_{};

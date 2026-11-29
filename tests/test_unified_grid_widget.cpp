@@ -8,6 +8,13 @@
 #include <QDropEvent>
 #include <QUrl>
 #include <QWheelEvent>
+#include <cstring>
+extern "C" {
+#include <libavutil/frame.h>
+#include <libavutil/pixfmt.h>
+}
+#include <d3d11.h>
+#include <wrl/client.h>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QThread>
@@ -166,7 +173,73 @@ int main(int argc, char** argv)
         check(false, "clearing restores the tile image");
     }
 
-    std::printf("\nUnified grid checks: %d/14 passed · %s\n", 14 - failures,
+    // Hardware frame path: a D3D11 NV12 surface converted by the video processor.
+    D3D11_TEXTURE2D_DESC hardwareDescription{};
+    hardwareDescription.Width = 16;
+    hardwareDescription.Height = 16;
+    hardwareDescription.MipLevels = 1;
+    hardwareDescription.ArraySize = 1;
+    hardwareDescription.Format = DXGI_FORMAT_NV12;
+    hardwareDescription.SampleDesc.Count = 1;
+    hardwareDescription.Usage = D3D11_USAGE_DEFAULT;
+    hardwareDescription.BindFlags = D3D11_BIND_DECODER | D3D11_BIND_SHADER_RESOURCE;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> hardwareTexture;
+    if (SUCCEEDED(context.device()->CreateTexture2D(
+            &hardwareDescription, nullptr, hardwareTexture.GetAddressOf()))) {
+        D3D11_TEXTURE2D_DESC uploadDescription = hardwareDescription;
+        uploadDescription.Usage = D3D11_USAGE_STAGING;
+        uploadDescription.BindFlags = 0;
+        uploadDescription.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> uploadTexture;
+        context.device()->CreateTexture2D(&uploadDescription, nullptr, uploadTexture.GetAddressOf());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (uploadTexture
+            && SUCCEEDED(context.immediateContext()->Map(
+                uploadTexture.Get(), 0, D3D11_MAP_WRITE, 0, &mapped))) {
+            for (int y = 0; y < 16; ++y) {
+                std::memset(static_cast<unsigned char*>(mapped.pData) + y * mapped.RowPitch, 63, 16);
+            }
+            auto* chroma = static_cast<unsigned char*>(mapped.pData) + mapped.RowPitch * 16;
+            for (int y = 0; y < 8; ++y) {
+                unsigned char* row = chroma + y * mapped.RowPitch;
+                for (int x = 0; x < 8; ++x) {
+                    row[x * 2 + 0] = 90;
+                    row[x * 2 + 1] = 240;
+                }
+            }
+            context.immediateContext()->Unmap(uploadTexture.Get(), 0);
+            context.immediateContext()->CopyResource(hardwareTexture.Get(), uploadTexture.Get());
+            AVFrame hardwareFrame{};
+            hardwareFrame.format = AV_PIX_FMT_D3D11;
+            hardwareFrame.width = 16;
+            hardwareFrame.height = 16;
+            hardwareFrame.data[0] = reinterpret_cast<uint8_t*>(hardwareTexture.Get());
+            hardwareFrame.data[1] = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0));
+            grid.setTileHardwareFrame(1, &hardwareFrame);
+            grid.repaint();
+            QApplication::processEvents();
+            grid.repaint();
+            QApplication::processEvents();
+            QImage hardwareCapture;
+            if (grid.readBackBuffer(hardwareCapture)) {
+                const QColor c = hardwareCapture.pixelColor(240, 45);
+                std::printf("hw pixel %d %d %d · status %s\n", c.red(), c.green(), c.blue(), grid.status().toUtf8().constData());
+                check(c.red() > 180 && c.green() < 90 && c.blue() < 90,
+                      "hardware frame renders through the video processor");
+            } else {
+                check(false, "hardware frame renders through the video processor");
+            }
+            grid.setTileImage(1, [] {
+                QImage image(16, 9, QImage::Format_ARGB32);
+                image.fill(QColor(20, 220, 40));
+                return image;
+            }());
+        }
+    } else {
+        check(false, "hardware NV12 texture created");
+    }
+
+    std::printf("\nUnified grid checks: %d/15 passed · %s\n", 15 - failures,
                 grid.status().toUtf8().constData());
     grid.close();
     return failures == 0 ? 0 : 1;

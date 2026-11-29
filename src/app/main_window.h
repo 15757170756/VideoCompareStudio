@@ -124,6 +124,7 @@ private:
     bool abSwapUnified_ = false;
     bool abPreviewPersistent_ = false;
     std::array<QString, MaxSources> unifiedLabels_;
+    std::array<bool, MaxSources> unifiedHardwareSeen_{};
     void seekLocalSource(int slot, double seconds);
     void enterLocalSource(int slot);
     QWidget* sourceOffsetBar_ = nullptr;

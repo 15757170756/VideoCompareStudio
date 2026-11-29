@@ -29,6 +29,18 @@ public:
         int* height,
         QString* error = nullptr);
 
+    bool convert(
+        ID3D11Device* device,
+        ID3D11DeviceContext* context,
+        ID3D11Texture2D* texture,
+        unsigned int slice,
+        int frameWidth,
+        int frameHeight,
+        ID3D11ShaderResourceView** outputView,
+        int* width,
+        int* height,
+        QString* error = nullptr);
+
     void reset();
 
 private:
