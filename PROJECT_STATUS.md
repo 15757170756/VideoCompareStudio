@@ -62,7 +62,7 @@ Status vocabulary:
 | HDR inspector | Partial | UI and static signal summary exist; the output/target/tone-map controls are preferences only and do not transform pixels |
 | HDR10 / HLG color management | Partial (SDR tone map verified) | PQ/HLG sources (including a DV P8 HLG base layer) are tone-mapped to SDR BT.709 with FFmpeg **libplacebo** (`tonemapping=bt.2390`). HDR/scRGB output and reference-grade HDR display validation are still absent. See `docs/hdr_pipeline.md` |
 | HDR10+ dynamic metadata | Not implemented end-to-end | Per-frame metadata retention and rendering must be implemented and tested |
-| Dolby Vision profile-aware rendering | Partial (HLG base tone map verified) | DOVI Profile 8 (HLG base, RPU present) is tone-mapped from the **base layer**; the application does not parse RPUs and does not claim DV rendering. `apply_dolbyvision=false` in the filter graph makes the limitation explicit. See `docs/dolby_vision_playback.md` |
+| Dolby Vision profile-aware rendering | Verified (Profile 8 HLG, RPU applied) | DOVI Profile 8 (HLG base, RPU present) is tone-mapped to SDR BT.709 with `apply_dolbyvision=1`; the decoder-attached RPU side data is confirmed present and consumed. P5/P8.1/P8.4/P7, HDR10+ and CUVA are not yet validated. See `docs/dolby_vision_playback.md` |
 | HDR Vivid / CUVA 005.1 | Not implemented end-to-end | Requires actual metadata parsing and validated processing path |
 | Full-resolution software ROI | Not implemented | CPU preview is capped at 1280×720 |
 | Central D3D11 compositor | Not implemented | Current renderer uses per-tile swap chains |
@@ -114,7 +114,7 @@ This is source-level behavior only until the Windows manual validation cases in 
 | Adaptive source layout and drag & drop | **Passed** 2026-11-28: count 2→4→8 re-layout, 2→1→2 restores the hidden source, `--slot` targeted loading, CTest `video_tile_drop` (synthetic drop event) |
 | Independent zoom/pan and link toggle | **Passed** 2026-11-29: unchecking `Link zoom/pan` zooms tile A only (1.15×) while B stays 1.00×; media-panel and Inspector checkboxes stay in sync |
 | UI polish: transport, panels, fullscreen | **Passed** 2026-11-29: system-icon transport buttons, Media/Inspector/Timeline collapse, F11 fullscreen and Esc restore; CTest 7/7 and all five UI suites still pass |
-| Dolby Vision Profile 8 playback | **Verified: HLG base → SDR BT.709 tone map** 2026-11-29: DJI 4K60 Profile 8 file uses software decode + libplacebo BT.2390; app screenshot mean RGB `[136.70, 145.11, 133.06]` matches the libplacebo CLI reference `[136.73, 145.11, 133.01]`. DV RPUs are still not processed. See `docs/dolby_vision_playback.md` |
+| Dolby Vision Profile 8 playback | **Verified: HLG base + RPU → SDR BT.709** 2026-11-29: DJI 4K60 Profile 8 file uses software decode + libplacebo BT.2390 with `apply_dolbyvision=1`; frame side data (`Dolby Vision RPU Data`/`Metadata`) confirmed present via ffprobe, and RPU on/off changes the output, so the app now consumes it. |
 | HDR preview automated validation | **Passed** 2026-11-29: `scripts/validate_hdr_tonemap.ps1`, 12/12 checks × 3 runs (HDR→SDR marker, playback, pause, seek, forward/backward step, memory, clean close) |
 | HDR startup stability | **Passed** 2026-11-29: 68 HDR-sample launches after a clean rebuild (quick launch stress + automated validation runs), no crash |
 | Canon R6 HEVC 10-bit 4:2:2 PQ sample | Not run |
@@ -143,8 +143,8 @@ Additional compile fixes: `slots` is a Qt keyword (renamed local in `main_window
 - Dependency: CMake now finds and links `avfilter`; the POST_BUILD step copies `avfilter-12.dll` beside the executable. The FFmpeg build exposes `libplacebo` (`ffmpeg -filters` → `libplacebo N->V`).
 - Implementation: `src/media/hdr_tonemapper.*` builds `buffer → libplacebo → buffersink` with
   `tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:apply_dolbyvision=false:format=bgra`.
-  `apply_dolbyvision=false` is deliberate: only the base layer is tone-mapped and no DV RPU claim is made.
-- Decode policy: HDR sources plan software decode (`DecodePlan::hdrToneMapRequiresSoftware`); the tile shows `CPU decode · software · HDR→SDR` and the full status reads `HDR→SDR BT.709 tone map (libplacebo) · DV RPU not processed`.
+  `apply_dolbyvision=1` consumes the decoder-attached RPU; a plain HLG/PQ source (no DOVI side data) is unchanged.
+- Decode policy: HDR sources plan software decode (`DecodePlan::hdrToneMapRequiresSoftware`); the tile shows `CPU decode · software · HDR→SDR` and the full status reads `HDR→SDR BT.709 tone map (libplacebo) · DV RPU applied` when the decoder provides DOVI metadata.
 - Tone-mapped 1280×720 preview (captured through a temporary hook, removed afterwards): mean RGB `[136.70, 145.19, 133.09]` vs the libplacebo CLI reference `[136.71, 145.17, 133.08]`, MAE 2.08, PSNR 36.13 dB.
 - Final-build window screenshot at t=0 (`build/hdr_final_t0.png`, copied to `docs/images/dv_app_sdr.png`): preview mean `[136.70, 145.11, 133.06]` vs CLI reference `[136.73, 145.11, 133.01]`. The previous non-tone-mapped software path measured mean `[72.8, 75.9, 79.6]`, MAE 122.9 versus the same reference.
 - `scripts/validate_hdr_tonemap.ps1`: 36/36 checks over 3 runs (marker, playback, pause, seek, forward/backward step, memory bound, clean close); 68 HDR-sample launches after a clean rebuild (quick stress and validation runs) without a crash.

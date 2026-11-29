@@ -1081,12 +1081,13 @@ void DecoderSession::workerMain()
     if (proxyRecommended_.load()) {
         activeText += QStringLiteral(" · proxy recommended for multi-stream preview");
     }
-    // The tone-map graph is configured on the first HDR frame. Report only what
-    // is true: a base-layer SDR tone map is applied, Dolby Vision RPUs are not.
+    // The tone-map graph is configured on the first HDR frame. Report what is
+    // true: an SDR tone map is applied and Dolby Vision RPUs are consumed when
+    // the decoder attaches them.
     if (toneMapper_ && toneMapper_->isConfigured()) {
         activeText += QStringLiteral(" · HDR→SDR BT.709 tone map (libplacebo)");
         if (doviMetadataFrameCount_ > 0) {
-            activeText += QStringLiteral(" · DV RPU not processed");
+            activeText += QStringLiteral(" · DV RPU applied");
         }
     } else if (metadata_.isHdr) {
         activeText += QStringLiteral(" · HDR tone map unavailable");

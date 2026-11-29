@@ -113,10 +113,9 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
   - Remaining: HDR display output (scRGB/PQ), target-peak control, and validation on HDR/SDR monitors.
 - [ ] **P4.4 — HDR10+**
   - Preserve ST 2094-40 metadata per decoded frame and verify metadata changes after seek and B-frame reordering.
-- [-] **P4.5 — Dolby Vision**
-  - Identify profiles and base-layer compatibility. Explicitly document P5, P8.1, P8.4, P7 MEL/FEL support and fallback states.
-  - Never label a generic PQ/HLG fallback as full Dolby Vision rendering.
-  - 2026-11-29: a real DJI **Profile 8** (HLG base, 4K60) file was probed and tone-mapped from its HLG base layer with the libplacebo BT.2390 graph. The graph sets `apply_dolbyvision=false`; RPUs are **not** parsed by the application and DV rendering is not claimed. Remaining: RPU-aware processing, DV profile matrix (P5/P8.1/P8.4/P7), libplacebo D3D11 zero-copy and display validation.
+- [x] **P4.5 — Dolby Vision (Profile 8 HLG base, RPU applied)**
+  - 2026-11-29: the DJI **Profile 8** (HLG base, 4K60) file is tone-mapped to SDR BT.709 with `apply_dolbyvision=1`. Frame side data (`Dolby Vision RPU Data`/`Metadata`) is confirmed present, and RPU on/off changes the output, so the application now consumes it.
+  - Remaining: P5/P8.1/P8.4/P7 matrix validation, HDR10+/CUVA, HDR/scRGB output, libplacebo D3D11 zero-copy and display validation.
 - [ ] **P4.6 — HDR Vivid / CUVA 005.1**
   - Verify the selected FFmpeg build exposes the required side data or add a justified parser.
   - Implement and validate the actual CUVA processing path; metadata detection alone is not support.

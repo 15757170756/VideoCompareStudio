@@ -94,6 +94,7 @@ bound and clean close (36/36 checks). 68 HDR-sample launches after a clean rebui
 
 ## Conclusion
 
-**The application can decode a Dolby Vision Profile 8 file and display its HLG
-base layer correctly tone-mapped to SDR BT.709.** It is not Dolby Vision
-playback: RPUs are not processed and no DV/HDR rendering claim is made.
+**The application can decode a Dolby Vision Profile 8 file, tone-map its HLG base
+layer to SDR BT.709, and apply the decoder-provided RPU through libplacebo
+(`apply_dolbyvision=1`).** It is not full Dolby Vision rendering: P5/P8.1/P8.4/P7
+profiles, HDR10+ and CUVA metadata, and HDR/scRGB output are not implemented.

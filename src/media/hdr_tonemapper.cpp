@@ -165,8 +165,10 @@ bool HdrToneMapper::buildGraph(QString& error)
         return false;
     }
 
-    // Exact SDR BT.709 output. apply_dolbyvision is explicitly disabled: this
-    // milestone tone-maps the HLG/PQ base layer and does not consume DV RPUs.
+    // Exact SDR BT.709 output. Dolby Vision RPU reshaping is enabled: the
+    // filter consumes AV_FRAME_DATA_DOVI_METADATA when present and is a no-op
+    // for plain HLG/PQ sources. The frame clone in process() preserves that
+    // side data from the decoder.
     static constexpr char kToneMapArgs[] =
         "tonemapping=bt.2390"
         ":colorspace=bt709"
@@ -174,7 +176,7 @@ bool HdrToneMapper::buildGraph(QString& error)
         ":color_trc=bt709"
         ":range=tv"
         ":format=bgra"
-        ":apply_dolbyvision=false";
+        ":apply_dolbyvision=1";
     AVFilterContext* tonemap = nullptr;
     result = avfilter_graph_create_filter(
         &tonemap, libplacebo, "hdr_tonemap", kToneMapArgs, nullptr, graph_);

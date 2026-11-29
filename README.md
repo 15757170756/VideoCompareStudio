@@ -45,7 +45,7 @@ The source tree contains:
 ## Important limitations
 
 - The Windows/MSVC/Qt/FFmpeg build and real 8-source playback must be verified on the target PC.
-- HDR preview is an SDR BT.709 tone map only. Dolby Vision RPUs are not parsed or validated, HDR10+/CUVA metadata is not applied, and HDR/scRGB output modes are not implemented; the inspector output/target controls remain preferences.
+- HDR preview is an SDR BT.709 tone map. Dolby Vision Profile 8 RPU data is applied through libplacebo when the decoder provides it; HDR10+/CUVA metadata and HDR/scRGB output are not implemented; the inspector output/target controls remain preferences.
 - The HDR tone map runs on decoded system-memory frames, so HDR sources use software decode. On the verified RTX 4060 Ti, a 4K60 HLG source tone-maps slower than real time (`ffmpeg` reference: ~45 fps for the complete decode + BT.2390 + BGRA output chain, 2026-11-29), so single-source HDR playback falls behind the master clock. This is a preview only; it is not a proxy for reference-grade HDR review.
 - DV Profile 8 decodes and its HLG base layer is tone-mapped; see [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md).
 - Each tile shows a top-centre readout (source resolution → displayed video area, area/source %, zoom ×, visible region) rendered inside the D3D11 swap chain with GDI text.
@@ -179,7 +179,7 @@ Test the resulting `portable\VideoCompareStudio` folder on a clean Windows machi
 - [`docs/hdr_color_pipeline.md`](docs/hdr_color_pipeline.md) — detailed HDR requirements and acceptance matrix
 - [`docs/phase3_multi_source.md`](docs/phase3_multi_source.md)
 - [`docs/performance_4k60.md`](docs/performance_4k60.md) — 8 × 4K60 H.264 / HEVC Main10 stress results
-- [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md) — DOVI Profile 8 test: HLG base-layer SDR tone map verified, RPU handling still absent
+- [`docs/dolby_vision_playback.md`](docs/dolby_vision_playback.md) — DOVI Profile 8 test: HLG base + RPU applied via libplacebo, P5/P7 etc. still unvalidated
 - [`docs/gpu_hardware_decode_4060ti.md`](docs/gpu_hardware_decode_4060ti.md) — D3D11VA path, expected decode policy and diagnostics
 - [`docs/phase3_validation_prompt.md`](docs/phase3_validation_prompt.md)
 - [`docs/harness_workflow.md`](docs/harness_workflow.md)
