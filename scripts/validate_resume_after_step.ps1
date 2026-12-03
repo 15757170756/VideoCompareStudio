@@ -14,6 +14,10 @@ try {
     } until ([DateTime]::UtcNow -gt $until)
     $script:window = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
     function Element([string]$name) {
+        $p.Refresh()
+        if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+            $script:window = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+        }
         $script:window.FindFirst([Windows.Automation.TreeScope]::Descendants,
             (New-Object Windows.Automation.PropertyCondition(
                 [Windows.Automation.AutomationElement]::NameProperty, $name)))
