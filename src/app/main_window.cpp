@@ -389,11 +389,7 @@ void MainWindow::buildUi()
         if (playing) {
             resumePlayback();
         } else {
-            playWhenReady_ = false;
-            masterClock_.pause();
-            for (int i = 0; i < activeSlotCount_; ++i) {
-                if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(false);
-            }
+            pausePlayback();
         }
     });
 
@@ -778,19 +774,26 @@ void MainWindow::togglePlayback()
         qInfo("VCS_TOGGLE %s", playing ? "pause" : "play");
     }
     if (playing) {
-        playWhenReady_ = false;
-        masterClock_.pause();
-        for (int i = 0; i < activeSlotCount_; ++i) {
-            if (!slotLoaded_[i]) continue;
-            sourceClocks_[i].pause();
-            decoders_[i].setPlaying(false);
-        }
-        timeline_->setPlaying(false);
+        pausePlayback();
         statusBar()->showMessage(QStringLiteral("Paused · Space to play"), 1500);
         return;
     }
     resumePlayback();
     statusBar()->showMessage(QStringLiteral("Playing · Space to pause"), 1500);
+}
+
+void MainWindow::pausePlayback()
+{
+    playWhenReady_ = false;
+    masterClock_.pause();
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i]) continue;
+        // Independent sources own their clock, so pause it explicitly; a
+        // master-clock pause alone would leave them running.
+        sourceClocks_[i].pause();
+        decoders_[i].setPlaying(false);
+    }
+    timeline_->setPlaying(false);
 }
 
 void MainWindow::resumePlayback()

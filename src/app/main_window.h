@@ -52,6 +52,7 @@ public:
     void startPlayback();
     void togglePlayback();
     void resumePlayback();
+    void pausePlayback();
     void stepFrames(int delta);
     // Unattended export used by the --export-* command line. Loads both files,
     // waits for the first decoded frame of each, exports, then exits the
