@@ -387,14 +387,7 @@ void MainWindow::buildUi()
 
     connect(timeline_, &TimelineWidget::playToggled, this, [this](bool playing) {
         if (playing) {
-            deferredGlobalStep_ = 0;
-            if (anyStartSeekPending()) {
-                playWhenReady_ = true;
-                timeline_->setPlaying(false);
-                statusBar()->showMessage("Waiting for all source start frames to be ready…", 3000);
-                return;
-            }
-            beginPlaybackWhenReady();
+            resumePlayback();
         } else {
             playWhenReady_ = false;
             masterClock_.pause();
@@ -796,22 +789,34 @@ void MainWindow::togglePlayback()
         statusBar()->showMessage(QStringLiteral("Paused · Space to play"), 1500);
         return;
     }
+    resumePlayback();
+    statusBar()->showMessage(QStringLiteral("Playing · Space to pause"), 1500);
+}
+
+void MainWindow::resumePlayback()
+{
     deferredGlobalStep_ = 0;
     if (anyStartSeekPending()) {
         playWhenReady_ = true;
+        timeline_->setPlaying(false);
         statusBar()->showMessage(QStringLiteral("Waiting for all source start frames to be ready…"), 3000);
         return;
     }
     beginPlaybackWhenReady();
+    // A source that was stepped independently is not driven by the master
+    // clock; resume its own clock so Play continues from the shown frame.
     for (int i = 0; i < activeSlotCount_; ++i) {
         if (!slotLoaded_[i] || !sourceLocal_[i]) continue;
         if (decoders_[i].isTerminal() && !decoders_[i].hasQueuedFrames()) {
             seekLocalSource(i, 0.0);
+        } else if (!sourceClocks_[i].isPlaying() && currentFrames_[i]) {
+            // Frame stepping moves the picture but not the clock; continue from
+            // the frame the user is actually looking at.
+            sourceClocks_[i].seek(currentFrames_[i]->timelinePtsUs / 1000000.0);
         }
         sourceClocks_[i].play();
         decoders_[i].setPlaying(true);
     }
-    statusBar()->showMessage(QStringLiteral("Playing · Space to pause"), 1500);
 }
 
 void MainWindow::addMediaFiles(const QStringList& paths)

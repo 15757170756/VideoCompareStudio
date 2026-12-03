@@ -51,6 +51,7 @@ public:
     // Starts master-clock playback once all sources finish their start-frame seek.
     void startPlayback();
     void togglePlayback();
+    void resumePlayback();
     void stepFrames(int delta);
     // Unattended export used by the --export-* command line. Loads both files,
     // waits for the first decoded frame of each, exports, then exits the
