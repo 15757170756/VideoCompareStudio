@@ -105,6 +105,8 @@ private:
     int appliedGridCount_ = -1;
     void setSourceOffset(int slot, int milliseconds);
     void startExport(const VideoExportRequest& request);
+    qint64 slotFrameNumber(int slot) const;
+    qint64 slotTotalFrames(int slot) const;
     double exportSourceOffsetSeconds(int slot) const;
     double exportEndSeconds() const;
     ViewTransform activeViewTransform(int slot) const;

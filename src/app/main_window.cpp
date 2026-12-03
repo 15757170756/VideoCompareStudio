@@ -1681,14 +1681,17 @@ void MainWindow::updateTimeline()
         }
         if (auto* info = sourceInfoLabels_[i]; info && slotMedia_[i].durationSeconds > 0.0) {
             const double duration = slotMedia_[i].durationSeconds;
-            const qint64 totalFrames = slotMedia_[i].frameRate > 0.0
-                ? qRound64(duration * slotMedia_[i].frameRate) : 0;
-            const QString text = totalFrames > 0
-                ? QStringLiteral("%1 · %2 帧%3")
-                      .arg(formatClock(duration))
-                      .arg(totalFrames)
-                      .arg(slotMedia_[i].variableFrameRate ? QStringLiteral(" (VFR)") : QString())
-                : formatClock(duration);
+            const double current = currentFrames_[i]
+                ? currentFrames_[i]->timelinePtsUs / 1000000.0 : 0.0;
+            const qint64 totalFrames = slotTotalFrames(i);
+            const qint64 frameNumber = slotFrameNumber(i);
+            QString text = QStringLiteral("%1 / %2")
+                .arg(formatClock(current), formatClock(duration));
+            if (frameNumber > 0 && totalFrames > 0) {
+                text += QStringLiteral(" · frame %1 / %2").arg(frameNumber).arg(totalFrames);
+            } else if (slotMedia_[i].variableFrameRate) {
+                text += QStringLiteral(" · VFR");
+            }
             if (info->text() != text) info->setText(text);
         }
         videoGrid_->setPlaybackActive(i, localPlaying);
@@ -1744,13 +1747,31 @@ void MainWindow::updateTimeline()
     updateFullResolutionRoi();
     updateComparisonPreview();
     timeline_->setCurrentTime(masterClock_.currentTime());
-    const auto& referenceFrame = currentFrames_[referenceSlot_];
-    timeline_->setFrameNumber(referenceFrame && referenceFrame->displayOrdinal >= 0
-        ? referenceFrame->displayOrdinal + 1 : -1);
+    timeline_->setFrameNumber(slotFrameNumber(referenceSlot_));
+    timeline_->setTotalFrames(slotTotalFrames(referenceSlot_));
     if (!masterClock_.isPlaying()) {
         timeline_->setPlaying(false);
     }
     updateDecoderStatus();
+}
+
+qint64 MainWindow::slotFrameNumber(int slot) const
+{
+    if (!slotHasMedia(slot) || slot >= static_cast<int>(currentFrames_.size())) return -1;
+    const auto& frame = currentFrames_[slot];
+    if (!frame) return -1;
+    if (frame->displayOrdinal >= 0) return frame->displayOrdinal + 1;
+    const auto& media = slotMedia_[slot];
+    if (media.frameRate <= 0.0 || media.variableFrameRate) return -1;
+    return qRound64(frame->timelinePtsUs * media.frameRate / 1e6) + 1;
+}
+
+qint64 MainWindow::slotTotalFrames(int slot) const
+{
+    if (!slotHasMedia(slot)) return 0;
+    const auto& media = slotMedia_[slot];
+    if (media.frameRate <= 0.0 || media.durationSeconds <= 0.0) return 0;
+    return qRound64(media.durationSeconds * media.frameRate);
 }
 
 double MainWindow::exportSourceOffsetSeconds(int slot) const

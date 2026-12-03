@@ -895,11 +895,7 @@ void D3D11VideoWidget::drawOverlay()
     }
     // Exact display-order number when the decoder has one; a plain time seek
     // still yields the exact frame for constant-frame-rate sources.
-    const qint64 frameNumber = overlayFrameNumber_;
-    if (frameNumber > 0) {
-        firstLine += (firstLine.isEmpty() ? QString() : QStringLiteral(" · "))
-            + QStringLiteral("frame %1").arg(frameNumber);
-    }
+
     QString secondLine = QStringLiteral("%1×%2 → %3×%4 · %5% · %6×")
         .arg(sourceWidth)
         .arg(sourceHeight)

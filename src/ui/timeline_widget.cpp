@@ -120,9 +120,17 @@ void TimelineWidget::updateTimeLabel()
     QString text = QStringLiteral("%1 / %2")
         .arg(formatTime(currentSeconds_), formatTime(durationSeconds_));
     if (frameNumber_ >= 0) {
-        text += QStringLiteral(" · frame %1").arg(frameNumber_);
+        text += totalFrames_ > 0
+            ? QStringLiteral(" · frame %1 / %2").arg(frameNumber_).arg(totalFrames_)
+            : QStringLiteral(" · frame %1").arg(frameNumber_);
     }
     timeLabel_->setText(text);
+}
+
+void TimelineWidget::setTotalFrames(qint64 totalFrames)
+{
+    totalFrames_ = qMax<qint64>(0, totalFrames);
+    updateTimeLabel();
 }
 
 void TimelineWidget::setPlaying(bool playing)
