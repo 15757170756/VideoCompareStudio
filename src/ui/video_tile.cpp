@@ -230,6 +230,11 @@ void VideoTile::setOverlayEnabled(bool enabled)
     if (previewWidget_) previewWidget_->setOverlayEnabled(enabled);
 }
 
+void VideoTile::setPlaybackActive(bool active)
+{
+    if (previewWidget_) previewWidget_->setPlaybackActive(active);
+}
+
 QSize VideoTile::previewContentSize() const
 {
     return previewWidget_ ? previewWidget_->contentSizeHint() : QSize();

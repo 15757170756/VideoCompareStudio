@@ -27,7 +27,7 @@ The source tree contains:
 - `Link zoom/pan` in the media panel (synced with the Inspector View tab): uncheck it to zoom and pan each video independently.
 - Standard transport buttons (system play/pause/step icons), compact bottom bar, styled sliders and scrollbars.
 - Top toolbar toggles the Media panel, Inspector and Timeline; `Fullscreen (F11)` / `Esc` gives a video-only fullscreen view.
-- `Space` toggles play/pause for the whole session (independent sources included); `←` / `→` step exactly one displayed frame in either direction. Both are ignored while a text field or spin box has focus. Each tile's HUD shows its own presented frame rate and current display-order frame number.
+- `Space` toggles play/pause for the whole session (independent sources included); `←` / `→` step exactly one displayed frame in either direction. Both are ignored while a text field or spin box has focus. Each tile's HUD shows its own presented frame rate (or `paused`) and current display-order frame number; the number stays exact after a seek for constant-frame-rate sources. Multi-source tiles also caption the duration and total frame count under their slider.
 - Embedded application icon (`resources/app_icon.ico` for the exe, `resources/app_icon.png` for the window/taskbar).
 - Up to eight FFmpeg decoder sessions coordinated by one master clock.
 - Per-source start-frame selection by exact decoded display order, with a verified in-memory index for repeat seeks.

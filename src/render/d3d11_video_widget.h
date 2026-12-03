@@ -52,6 +52,7 @@ public:
     void setFillMode(bool fill);
     void setLabelPrefix(const QString& prefix);
     void setOverlayEnabled(bool enabled);
+    void setPlaybackActive(bool active);
     // Used only to estimate a frame number after a plain time seek; exact
     // display-order numbers always win when the decoder knows them.
     void setMediaFrameRate(double fps, bool variable);
@@ -150,7 +151,10 @@ private:
     qint64 overlayFpsFrames_ = 0;
     double overlayFps_ = 0.0;
     qint64 overlayFrameNumber_ = -1;
+    qint64 overlayLastPtsUs_ = -1;
+    bool overlaySnapshotPending_ = true;
     bool overlayEnabled_ = true;
+    bool playbackActive_ = false;
     double mediaFrameRate_ = 0.0;
     bool mediaVariableFrameRate_ = false;
 

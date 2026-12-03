@@ -148,6 +148,7 @@ private:
     std::array<bool, MaxSources> sourceLocal_{};
     std::array<int, MaxSources> deferredLocalStep_{};
     std::array<QSlider*, MaxSources> sourcePositionSliders_{};
+    std::array<QLabel*, MaxSources> sourceInfoLabels_{};
     std::array<QToolButton*, MaxSources> sourcePlayButtons_{};
     std::array<QToolButton*, MaxSources> sourceSyncButtons_{};
     std::array<QWidget*, MaxSources> sourceOffsetCells_{};

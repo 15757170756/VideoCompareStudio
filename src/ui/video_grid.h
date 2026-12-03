@@ -42,6 +42,7 @@ public:
     void setViewTransform(int slotIndex, const ViewTransform& transform);
     void setFillMode(bool fill);
     void setOverlayEnabled(bool enabled);
+    void setPlaybackActive(int slotIndex, bool active);
     void setHdrOutputPreference(int mode);
     int hdrActiveCount() const;
     bool anyHdrOutputRejected() const;

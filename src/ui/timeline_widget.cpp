@@ -33,6 +33,7 @@ TimelineWidget::TimelineWidget(QWidget* parent)
     root->setSpacing(3);
 
     slider_ = new QSlider(Qt::Horizontal, this);
+    slider_->setAccessibleName(QStringLiteral("Timeline position"));
     slider_->setRange(0, 10000);
     // A groove click should be a useful seek step, not 0.1% of the clip.
     slider_->setPageStep(500);

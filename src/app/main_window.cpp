@@ -47,6 +47,29 @@ extern "C" {
 
 
 namespace vcs {
+namespace {
+
+// Compact media clock for the small per-source caption under each slider.
+QString formatClock(double seconds)
+{
+    const qint64 totalMs = qMax<qint64>(0, qRound64(seconds * 1000.0));
+    const qint64 hours = totalMs / 3600000;
+    const qint64 minutes = (totalMs / 60000) % 60;
+    const qint64 secs = (totalMs / 1000) % 60;
+    const qint64 millis = totalMs % 1000;
+    return hours > 0
+        ? QStringLiteral("%1:%2:%3.%4")
+              .arg(hours)
+              .arg(minutes, 2, 10, QLatin1Char('0'))
+              .arg(secs, 2, 10, QLatin1Char('0'))
+              .arg(millis, 3, 10, QLatin1Char('0'))
+        : QStringLiteral("%1:%2.%3")
+              .arg(minutes, 2, 10, QLatin1Char('0'))
+              .arg(secs, 2, 10, QLatin1Char('0'))
+              .arg(millis, 3, 10, QLatin1Char('0'));
+}
+
+} // namespace
 
 MainWindow::MainWindow(
     const QString& ffmpegVersion,
@@ -307,6 +330,12 @@ void MainWindow::buildUi()
         sourcePositionSliders_[slot] = position;
         sourcePlayButtons_[slot] = play;
         sourceSyncButtons_[slot] = sync;
+        auto* info = new QLabel(cell);
+        info->setStyleSheet("color: #8a94a4; font-size: 9px;");
+        info->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        info->setTextInteractionFlags(Qt::NoTextInteraction);
+        sourceInfoLabels_[slot] = info;
+        info->setContentsMargins(0, 0, 6, 0);
         connect(position, &QSlider::valueChanged, this, [this, slot](int value) {
             seekLocalSource(slot, slotMedia_[slot].durationSeconds * value / 100000.0);
         });
@@ -346,6 +375,8 @@ void MainWindow::buildUi()
             });
         }
         column->addLayout(transport);
+        // Duration and total frame count sit directly under the slider.
+        column->addWidget(sourceInfoLabels_[slot]);
         offsetGrid->addWidget(cell, slot / 4, slot % 4);
         cell->setVisible(false);
         sourceOffsetCells_[slot] = cell;
@@ -1648,6 +1679,19 @@ void MainWindow::updateTimeline()
             const double seconds = currentFrames_[i] ? currentFrames_[i]->timelinePtsUs / 1000000.0 : 0.0;
             position->setValue(qRound(qBound(0.0, seconds / slotMedia_[i].durationSeconds, 1.0) * 100000));
         }
+        if (auto* info = sourceInfoLabels_[i]; info && slotMedia_[i].durationSeconds > 0.0) {
+            const double duration = slotMedia_[i].durationSeconds;
+            const qint64 totalFrames = slotMedia_[i].frameRate > 0.0
+                ? qRound64(duration * slotMedia_[i].frameRate) : 0;
+            const QString text = totalFrames > 0
+                ? QStringLiteral("%1 · %2 帧%3")
+                      .arg(formatClock(duration))
+                      .arg(totalFrames)
+                      .arg(slotMedia_[i].variableFrameRate ? QStringLiteral(" (VFR)") : QString())
+                : formatClock(duration);
+            if (info->text() != text) info->setText(text);
+        }
+        videoGrid_->setPlaybackActive(i, localPlaying);
         videoGrid_->setPlaybackStatus(i, decoders_[i].statusMessage());
     }
 

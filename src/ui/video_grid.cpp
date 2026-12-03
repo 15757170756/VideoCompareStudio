@@ -371,6 +371,11 @@ void VideoGrid::setOverlayEnabled(bool enabled)
     }
 }
 
+void VideoGrid::setPlaybackActive(int slotIndex, bool active)
+{
+    if (slotIndex >= 0 && slotIndex < tiles_.size()) tiles_[slotIndex]->setPlaybackActive(active);
+}
+
 void VideoGrid::onTileViewTransformChanged(int slotIndex, const ViewTransform& transform)
 {
     const QString readout = slotIndex >= 0 && slotIndex < tiles_.size()

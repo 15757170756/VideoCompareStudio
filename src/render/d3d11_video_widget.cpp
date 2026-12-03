@@ -159,6 +159,15 @@ D3D11VideoWidget::~D3D11VideoWidget() = default;
 
 void D3D11VideoWidget::setFrame(const DecodedFramePtr& frame)
 {
+    // A seek or a frame step can land anywhere; refresh the HUD immediately
+    // instead of waiting for the two-per-second sampling window.
+    if (frame) {
+        if (overlayLastPtsUs_ < 0 || frame->timelinePtsUs < overlayLastPtsUs_
+            || frame->timelinePtsUs - overlayLastPtsUs_ > 200000) {
+            overlaySnapshotPending_ = true;
+        }
+        overlayLastPtsUs_ = frame->timelinePtsUs;
+    }
     currentFrame_ = frame;
     update();
 }
@@ -809,6 +818,15 @@ void D3D11VideoWidget::setOverlayEnabled(bool enabled)
     update();
 }
 
+void D3D11VideoWidget::setPlaybackActive(bool active)
+{
+    if (playbackActive_ == active) return;
+    playbackActive_ = active;
+    // The rate is meaningless while paused; repaint the strip with "paused".
+    overlaySnapshotPending_ = true;
+    update();
+}
+
 void D3D11VideoWidget::setMediaFrameRate(double fps, bool variable)
 {
     mediaFrameRate_ = fps;
@@ -849,26 +867,38 @@ void D3D11VideoWidget::drawOverlay()
         overlayFps_ = 1000.0 * static_cast<double>(overlayFpsFrames_) / fpsElapsed;
         overlayFpsFrames_ = 0;
         overlayFpsTimer_.restart();
+    }
+    if (fpsElapsed >= 500 || overlaySnapshotPending_) {
         // Snapshot the frame counter at the same cadence; sampling it per frame
-        // would invalidate the cached HUD strip on every frame.
-        overlayFrameNumber_ = currentFrame_->displayOrdinal >= 0
-            ? currentFrame_->displayOrdinal + 1 : -1;
+        // would invalidate the cached HUD strip on every frame. A seek forces
+        // one snapshot so a paused player still shows the landed frame.
+        if (currentFrame_->displayOrdinal >= 0) {
+            overlayFrameNumber_ = currentFrame_->displayOrdinal + 1;
+        } else if (mediaFrameRate_ > 0.0 && !mediaVariableFrameRate_) {
+            overlayFrameNumber_ = qRound64(currentFrame_->timelinePtsUs * mediaFrameRate_ / 1e6) + 1;
+        } else {
+            overlayFrameNumber_ = -1;
+        }
+        overlaySnapshotPending_ = false;
     }
     // Two short lines read better than one truncated line in a 4-up grid.
     QString firstLine;
     if (!labelPrefix_.isEmpty()) firstLine += labelPrefix_;
-    if (overlayFps_ > 0.0) {
+    if (playbackActive_) {
+        if (overlayFps_ > 0.0) {
+            firstLine += (firstLine.isEmpty() ? QString() : QStringLiteral(" · "))
+                + QStringLiteral("%1 fps").arg(overlayFps_, 0, 'f', 1);
+        }
+    } else {
         firstLine += (firstLine.isEmpty() ? QString() : QStringLiteral(" · "))
-            + QStringLiteral("%1 fps").arg(overlayFps_, 0, 'f', 1);
+            + QStringLiteral("paused");
     }
-    const qint64 frameNumber = overlayFrameNumber_ > 0
-        ? overlayFrameNumber_
-        : (mediaFrameRate_ > 0.0 && !mediaVariableFrameRate_
-               ? qRound64(currentFrame_->timelinePtsUs * mediaFrameRate_ / 1e6) + 1 : -1);
+    // Exact display-order number when the decoder has one; a plain time seek
+    // still yields the exact frame for constant-frame-rate sources.
+    const qint64 frameNumber = overlayFrameNumber_;
     if (frameNumber > 0) {
         firstLine += (firstLine.isEmpty() ? QString() : QStringLiteral(" · "))
-            + (overlayFrameNumber_ > 0 ? QStringLiteral("frame %1") : QStringLiteral("≈frame %1"))
-                  .arg(frameNumber);
+            + QStringLiteral("frame %1").arg(frameNumber);
     }
     QString secondLine = QStringLiteral("%1×%2 → %3×%4 · %5% · %6×")
         .arg(sourceWidth)

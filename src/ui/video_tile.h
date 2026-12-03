@@ -35,6 +35,7 @@ public:
     ViewTransform viewTransform() const;
     void setFillMode(bool fill);
     void setOverlayEnabled(bool enabled);
+    void setPlaybackActive(bool active);
     void setHdrOutputPreference(int mode);
     bool hdrOutputActive() const;
     bool hdrOutputRejected() const;
