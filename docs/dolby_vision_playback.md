@@ -1,100 +1,36 @@
-# Dolby Vision playback status (updated 2026-11-29)
+# Dolby Vision playback verification
 
-## Test source
+The normal HDR path decodes with D3D11VA when supported, transfers the pixels to system memory, and copies the frame properties (including parsed Dolby Vision side data) before the FFmpeg libplacebo graph. The graph enables `apply_dolbyvision=1`. The separate native D3D11 HDR-to-SDR experiment deliberately bypasses Dolby Vision sources and leaves them on this graph.
 
-`E:\HuaWei\dji_pocket4p\dji_export_20260712_105316_1783824796171_compose_0.MOV`
+Profile 5 has no compatible base-layer preview. The player recognizes it from the stream configuration even when conventional color tags are absent, and does not display an unmapped frame if RPU processing is unavailable. Profile 8 status distinguishes the compatible base layer. Profile 7 enhancement-layer reconstruction is not verified.
 
-| Property | Value |
-|---|---|
-| Container / codec | MOV, HEVC Main10 |
-| Resolution / rate | 3840×2160 @ 60 fps, 66.4 s |
-| Pixel format | yuv420p10le, TV range |
-| Transfer / primaries | HLG (`arib-std-b67`) / BT.2020 |
-| Dolby Vision | **Profile 8**, level 7, BL present, EL absent, RPU present, compatibility id 4 |
+## P8.4 native SDR preview pacing on RTX 4060 Ti
 
-## What the application does today
+The 3840×2160 60 fps DJI P8.4 clip (`dji_export_20260712_105316_1783824796171_compose_0.MOV`) was played for 75 seconds, crossing one loop. The native D3D11 route applied RPU without a CPU upload in the presentation trace. `scripts/measure_dv_present.ps1` recorded 55.81 distinct source frames/s, 307 skipped source timestamps, and a 24 ms P95 interval between successful Present returns (not physical scan-out). Forcing the 8 ms Qt UI timer to `Qt::PreciseTimer` did not improve the result: 55.59 fps, 323 skipped, 24 ms P95. The timer experiment was reverted. These runs do not isolate the remaining loss to decoder starvation, GUI scheduling, or swap-chain contention.
 
-The file loads, decodes, and the tile shows a normal SDR picture:
+An opt-in `VCS_NATIVE_PRESENT_IMMEDIATE=1` experiment submits native SDR previews at sync interval 0 (no tearing flag). In consecutive 24-second runs on the same clip, distinct Present submissions rose from 56.45 to 58.99 fps and queue drops went from 66 to 23. DWM can replace submissions before scan-out, so this is not evidence of equivalent displayed frame rates and the default remains sync interval 1. A later 75-second Release-build interval-0 run crossed one loop with 57.04 distinct submissions/s, 218 skipped timestamps and P95 30 ms; it did not reproduce the shorter run’s improvement. The earlier Release portable interval-1 run registered 57.31 fps, 198 skipped and P95 24 ms. These were separate runs, not measured scan-out.
 
-- FFmpeg reports the DOVI configuration record and exports per-frame DOVI side
-  data (RPU + parsed Dolby Vision metadata); the application counts it but does
-  not parse or validate it.
-- HDR sources are planned as **software decode** so decoded frames are available
-  to the libplacebo filter graph. The tile reads
-  `CPU decode · software · HDR→SDR`.
-- Each source owns its own `buffer → libplacebo → buffersink` graph in
-  `src/media/hdr_tonemapper.*`:
+A separate 24-second sync-interval-1 A/B tested two versus three swap-chain buffers. Three buffers reduced queue drops (66 to 57) and the maximum Present call duration (37.22 to 15.17 ms), but submission rate only rose from 56.75 to 57.06 fps, while P95 submission interval regressed from 22 to 24 ms. The experiment was reverted; it did not establish an improvement in overall pacing.
 
-  ```
-  tonemapping=bt.2390
-  :colorspace=bt709
-  :color_primaries=bt709
-  :color_trc=bt709
-  :range=tv
-  :format=bgra
-  :apply_dolbyvision=false
-  ```
+## Profile 5 playback control regression
 
-  `apply_dolbyvision=false` is deliberate. This milestone tone-maps the **HLG
-  base layer** only; it does not claim Dolby Vision rendering.
-- The SDR BGRA frame still goes through the existing
-  `sws_scale → QImage (1280×720)` software-preview path and is presented by
-  `D3D11VideoWidget`. SDR sources never construct a tone-map graph.
-- The status line reports `HDR→SDR BT.709 tone map (libplacebo) · DV RPU not
-  processed`.
+A complete short Profile 5 segment was stream-copied 30 times to make an 8.48-second, 480-frame fixture (Profile 5 configuration retained). With the default FFmpeg/libplacebo route, `scripts/validate_hdr_tonemap.ps1 -Runs 1 -Clip <fixture> -ExpectedDecoderStatus 'DV P5'` passed all 13 checks, including playback, pause, nonzero seek and forward/backward step. This is a repeated-segment transport test, not an arbitrary long-clip or real-time throughput guarantee. Profile 5 still does not use the native D3D11 tone mapper in the application.
 
-![Application output](images/dv_app_sdr.png)
+## Numeric checks on RTX 4060 Ti
 
-## Verification against the libplacebo CLI reference
+The [validation script](../scripts/validate_hdr10_frame.ps1) compares the first 10-bit PQ output frame against FFmpeg libplacebo references with RPU enabled and disabled. These are code-value checks, not an HDR monitor or Dolby Vision output certification.
 
-Reference command (the `apply_dolbyvision=false` matches the application; using
-the CLI default would also apply the DOVI metadata and produce a different
-image):
+| Input | Tested path | Checks | MAE, RPU on | MAE, RPU off |
+|---|---|---:|---:|---:|
+| P5, Dolby Glass Blowing | D3D11VA | 6/6 | 0.00 | 122.46 |
+| P8.1, Dolby Glass Blowing | D3D11VA | 6/6 | 0.00 | 4.87 |
+| P8.4, DJI HLG | D3D11VA | 6/6 | 0.00 | 115.38 |
+| P8.4, DJI HLG | Software | 6/6 | 0.34 | 115.38 |
 
-```
-ffmpeg -ss 0 -i input.MOV -frames:v 1 ^
-  -vf "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:apply_dolbyvision=false,format=bgra" ^
-  reference.png
+Hardware output matched all sampled channels against the RPU-enabled reference on each clip. P8.1 and P8.4 were also tested separately for HDR-to-SDR playback, pause, seek and frame stepping (12/12 each); that P8.1 playback test used [dovi_tool's regular.mkv](https://github.com/quietvoid/dovi_tool/blob/main/assets/hevc_tests/regular.mkv). The Glass Blowing numeric fixtures were short remuxes of the complete initial packets from [Chromium media test data](https://chromium.googlesource.com/chromium/src/+/b18d1379d18fdd7a4fcd39f32104314b2452d2e0/media/test/data/README.md#7). They are not bundled with the application.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\validate_hdr10_frame.ps1 -Clip 'D:\media\dv-p81.mp4' -HardwareOnly
 ```
 
-![libplacebo tone-mapped reference](images/dv_libplacebo_reference.png)
-
-Measured on 2026-11-29 with the final Release build:
-
-| Measurement | Result |
-|---|---|
-| Tone-mapped 1280×720 preview vs CLI reference | means `[136.70, 145.19, 133.09]` vs `[136.71, 145.17, 133.08]`, MAE 2.08, PSNR 36.13 dB |
-| On-screen preview (screenshot) vs CLI reference | means `[136.70, 145.11, 133.06]` vs `[136.73, 145.11, 133.01]`; MAE 12.85 comes from the existing 4K→1280×720→tile scaling, not from the tone map |
-| Previous non-tone-mapped preview (`docs/images/dv_app_sdr.png` before this change) | mean `[72.8, 75.9, 79.6]`, MAE 122.9 against the same reference — flat grey-green |
-
-`scripts/validate_hdr_tonemap.ps1` runs the file three times and checks the HDR
-marker, playback, pause, timeline seek, forward/backward frame steps, memory
-bound and clean close (36/36 checks). 68 HDR-sample launches after a clean rebuild
-(quick stress plus validation runs) did not crash.
-
-## What is still missing
-
-1. **Dolby Vision RPU handling.** The application neither parses nor validates
-   the RPU / DOVI metadata, and the graph explicitly disables libplacebo's
-   Dolby Vision path. Profile-specific behaviour for P5, P8.1, P8.4 and P7
-   MEL/FEL is **not** implemented or claimed.
-2. **HDR10+ / HDR Vivid (CUVA).** No dynamic-metadata processing.
-3. **HDR output.** The preview is fixed SDR BT.709. The inspector Output mode /
-   Target peak / Tone mapping controls are preferences only.
-4. **libplacebo D3D11 zero-copy.** The graph consumes system-memory frames, so a
-   hardware D3D11VA surface has to be downloaded (and HDR sources are planned as
-   software decode). No `pl_d3d11` sharing of the application device yet.
-5. **Performance.** For the 4K60 HLG sample the complete FFmpeg chain
-   (software decode + libplacebo 4K BT.2390 + BGRA output) runs at ~45 fps
-   (0.755× real time) on the RTX 4060 Ti; the app preview is slower (~0.4×) and
-   one HDR source uses ~1.4 GB. Playback falls behind the master clock, and
-   8 simultaneous HDR sources are not practical. See TASKS P4.8.
-6. **Display validation.** Colour was verified numerically against a libplacebo
-   reference, not against a calibrated HDR display or the P4 acceptance matrix.
-
-## Conclusion
-
-**The application can decode a Dolby Vision Profile 8 file, tone-map its HLG base
-layer to SDR BT.709, and apply the decoder-provided RPU through libplacebo
-(`apply_dolbyvision=1`).** It is not full Dolby Vision rendering: P5/P8.1/P8.4/P7
-profiles, HDR10+ and CUVA metadata, and HDR/scRGB output are not implemented.
+Still unverified: Profile 7 MEL/FEL reconstruction, sustained P5 playback and visual validation on a calibrated HDR display. Output is SDR, HDR10 PQ or scRGB as configured, not native Dolby Vision signaling.

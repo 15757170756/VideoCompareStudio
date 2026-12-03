@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QMimeData>
+#include <QRegularExpression>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <utility>
@@ -149,6 +150,7 @@ void VideoTile::clear()
     decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
     decoderStatusLabel_->setToolTip(QString());
     lastPlaybackStatus_.clear();
+    nativePreviewShown_ = vividStatisticsShown_ = nativeDoviRpuShown_ = false;
     setAccessibleName(titleLabel_->text());
     updateHudPrefix();
 }
@@ -158,6 +160,9 @@ void VideoTile::setMedia(const MediaMetadata& metadata)
     const QChar slot = QChar(static_cast<ushort>('A' + slotIndex_));
     sourceWidth_ = metadata.width;
     sourceHeight_ = metadata.height;
+    if (previewWidget_) {
+        previewWidget_->setMediaFrameRate(metadata.frameRate, metadata.variableFrameRate);
+    }
     titleLabel_->setText(QStringLiteral("%1  %2").arg(slot, metadata.fileName));
     QString details = QStringLiteral("%1×%2 · %3 fps · %4 · %5 · %6-bit")
         .arg(metadata.width)
@@ -177,6 +182,7 @@ void VideoTile::setMedia(const MediaMetadata& metadata)
     decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
     decoderStatusLabel_->setToolTip("Waiting for decoder initialization and first-frame validation.");
     lastPlaybackStatus_.clear();
+    nativePreviewShown_ = vividStatisticsShown_ = nativeDoviRpuShown_ = false;
     previewWidget_->setFrame({});
     setAccessibleName(titleLabel_->text());
     updateHudPrefix();
@@ -193,6 +199,40 @@ void VideoTile::setFrame(const DecodedFramePtr& frame)
         previewWidget_->setOutputMode(mode);
     }
     previewWidget_->setFrame(frame);
+    const bool native = frame && frame->nativeSdrPreview;
+    const bool vivid = native && frame->vividStatisticsUsed;
+    const bool dovi = native && frame->nativeDoviRpuUsed;
+    if (native != nativePreviewShown_ || vivid != vividStatisticsShown_ || dovi != nativeDoviRpuShown_) {
+        nativePreviewShown_ = native;
+        vividStatisticsShown_ = vivid;
+        nativeDoviRpuShown_ = dovi;
+        updateNativePreviewStatus();
+        updateHudPrefix();
+    }
+}
+
+void VideoTile::updateNativePreviewStatus()
+{
+    const QString nativeMarker = QStringLiteral(" · native libplacebo");
+    const QString vividMarker = QStringLiteral(" · CUVA stats applied");
+    QString text = decoderStatusLabel_->text();
+    const QString doviMarker = QStringLiteral(" · DV RPU applied on GPU");
+    text.remove(nativeMarker).remove(vividMarker).remove(doviMarker);
+    if (nativePreviewShown_) text += nativeMarker;
+    if (vividStatisticsShown_) text += vividMarker;
+    if (nativeDoviRpuShown_) text += doviMarker;
+    decoderStatusLabel_->setText(text);
+}
+
+void VideoTile::setOverlayEnabled(bool enabled)
+{
+    overlayEnabled_ = enabled;
+    if (previewWidget_) previewWidget_->setOverlayEnabled(enabled);
+}
+
+QSize VideoTile::previewContentSize() const
+{
+    return previewWidget_ ? previewWidget_->contentSizeHint() : QSize();
 }
 
 void VideoTile::setPlaybackStatus(const QString& status)
@@ -230,6 +270,10 @@ void VideoTile::setPlaybackStatus(const QString& status)
         decoderStatusLabel_->setText(
             decoderStatusLabel_->text() + QStringLiteral(" · HDR unmapped"));
     }
+    const auto dvProfile = QRegularExpression(QStringLiteral(R"(\bDV P\d+(?:\.\d+)?\b)")).match(status);
+    if (dvProfile.hasMatch() && !decoderStatusLabel_->text().contains(dvProfile.captured())) {
+        decoderStatusLabel_->setText(decoderStatusLabel_->text() + QStringLiteral(" · ") + dvProfile.captured());
+    }
     if (status.contains(QStringLiteral("CUVA"))
         && !decoderStatusLabel_->text().contains(QStringLiteral("CUVA"))) {
         decoderStatusLabel_->setText(
@@ -239,6 +283,7 @@ void VideoTile::setPlaybackStatus(const QString& status)
         decoderStatusLabel_->setText(
             decoderStatusLabel_->text() + QStringLiteral(" · HDR10+"));
     }
+    updateNativePreviewStatus();
     updateHudPrefix();
 }
 
@@ -255,11 +300,12 @@ void VideoTile::clearComparisonImage()
 
 void VideoTile::setComparisonPair(
     const QImage& reference, const QImage& candidate,
-    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate)
+    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate,
+    ViewTransform referenceView, ViewTransform candidateView)
 {
     if (previewWidget_) {
         previewWidget_->setComparisonPair(
-            reference, candidate, mode, wipePosition, overlayOpacity, blinkShowCandidate);
+            reference, candidate, mode, wipePosition, overlayOpacity, blinkShowCandidate, referenceView, candidateView);
     }
 }
 
@@ -284,7 +330,11 @@ void VideoTile::setFillMode(bool fill)
 
 void VideoTile::setHdrOutputPreference(int mode)
 {
+    if (hdrPreference_ != mode && previewWidget_) previewWidget_->clearHdrOutputRejection();
     hdrPreference_ = mode;
+    if (mode < 2 && previewWidget_) {
+        previewWidget_->setOutputMode(D3D11VideoWidget::DisplayOutput::Sdr);
+    }
 }
 
 qint64 VideoTile::frameCount() const
@@ -295,6 +345,11 @@ qint64 VideoTile::frameCount() const
 bool VideoTile::hdrOutputActive() const
 {
     return previewWidget_ && (previewWidget_->hdr10Active() || previewWidget_->scrgbActive());
+}
+
+bool VideoTile::hdrOutputRejected() const
+{
+    return previewWidget_ && previewWidget_->hdrOutputRejected();
 }
 
 QString VideoTile::scaleReadout() const

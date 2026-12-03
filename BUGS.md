@@ -2,6 +2,25 @@
 
 > This file intentionally distinguishes confirmed defects from known incomplete features and unverified risks. Do not promote a suspected issue to a confirmed bug without reproduction steps and logs.
 
+## Independent review P0
+
+- Fixed: incorrect endianness in real-time SDR RGBA64 analysis; packed PQ is also no longer exposed as an SDR QImage.
+- Fixed and verified by D3D11 readback: HDR10 channel order, scRGB gamut conversion, PQ ROI, incompatible SDR content on HDR swap chains, and physical client sizing.
+- Still unverified: actual HDR monitor colorimetry and Windows mixed-DPI cross-monitor transitions. The DPI checks use effective Qt DPR simulation; they do not substitute for physical-monitor acceptance.
+
+## Confirmed: multi-stream HDR throughput (2026-12-03)
+
+Measured on RTX 4060 Ti with the P8.4 4K60 clip, native D3D11 preview:
+
+| Tiles | Presents/s per tile | Max shared-context wait |
+|---|---|---|
+| 1 | 58.5 | 19 ms |
+| 4 | 29–34 | 65–103 ms |
+
+Non-native (default MSVC build without libplacebo-on-D3D11) reaches only ~15 fps for one 4K HDR stream; the native path is now enabled by default in builds that link it (`VCS_NATIVE_PLACEBO_D3D11=0` forces the old path).
+
+Eliminated as the cause: tone-map pixel cost (display-sized output changed nothing), UI-thread paint time (only 3 ticks over 8 ms in 12 s), and swap-chain blocking (`DXGI_PRESENT_DO_NOT_WAIT` changed nothing). The remaining limit is 4 decoders serialising on the one shared immediate context; each waits ~16–20 ms on average. Next step is the single-swapchain compositor path (or per-decoder devices) rather than more per-tile tuning.
+
 ## A. Confirmed incomplete features / limitations
 
 | ID | Severity | Area | Current limitation | Required action |

@@ -25,13 +25,13 @@ struct HdrDynamicInfo {
     bool hdr10Plus = false;
     bool vivid = false;
     double hdr10PlusPeakNits = 0.0;
-    double vividPeakNits = 0.0;
+    double vividTargetPeakNormalized = 0.0;
 };
 
 HdrDynamicInfo parseHdrDynamic(const AVFrame* frame);
 
 // User-facing Dolby Vision status. Only Profile 8 applies RPUs through the
 // current libplacebo graph; other profiles are reported as base-layer-only.
-QString doviStatusText(int profile);
+QString doviStatusText(int profile, int baseLayerCompatibilityId = -1);
 
 } // namespace vcs

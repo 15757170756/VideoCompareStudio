@@ -51,6 +51,10 @@ public:
     // Does not enable readback by itself. Only controls the size of a preview
     // already needed for software presentation or CPU comparison.
     bool setFullResolutionPreview(bool enabled);
+    // Native SDR preview target size in physical display pixels. Empty keeps
+    // the source raster. Zoomed inspection always requests the source raster so
+    // ROI sampling keeps full detail.
+    void setNativePreviewTargetSize(QSize size);
     // High-precision Difference input. Only generated for sources that already
     // need a software preview; adds a 16-bit conversion of the same pixels.
     void setAnalysisPreviewRequired(bool required);
@@ -59,7 +63,7 @@ public:
     void setHdrToneMapAlgorithm(int algorithm);
     // 0=SDR BT.709 preview, 1=HDR10 PQ (10-bit X2RGB10LE). The HDR10 target is
     // decoded-side only; no HDR swap chain is created yet.
-    void setHdrOutputTarget(int target);
+    bool setHdrOutputTarget(int target);
 
     bool tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame);
     bool tryTakeNextFrame(DecodedFramePtr& frame);
@@ -91,7 +95,8 @@ private:
     bool frameNeedsToneMapping(const AVFrame* frame) const;
     HdrSourceFormat resolveHdrFormat(const AVFrame* frame) const;
     DecodedFramePtr makeDecodedFrame(
-        std::shared_ptr<AVFrame> rawFrame, QString& error, bool toneMapped = false);
+        std::shared_ptr<AVFrame> rawFrame, QString& error, bool toneMapped = false,
+        bool nativePreviewOnly = false);
     bool fallbackToSoftware(qint64 resumeAtPtsUs, QString& error);
     void pushFrame(const DecodedFramePtr& frame);
     void clearFrames();
@@ -120,6 +125,8 @@ private:
     std::atomic<qint64> lastQueuedPtsUs_{-1};
     std::atomic<bool> previewRequired_{false};
     std::atomic<bool> fullResolutionPreview_{false};
+    std::atomic<int> nativePreviewTargetWidth_{0};
+    std::atomic<int> nativePreviewTargetHeight_{0};
     std::atomic<bool> analysisPreviewRequired_{false};
     std::atomic<int> toneMapAlgorithm_{1};
     std::atomic<int> hdrOutputTarget_{0};
@@ -151,6 +158,7 @@ private:
     PtsMapper ptsMapper_;
     qint64 lastSourcePts_ = 0;
     qint64 frameIndex_ = 0;
+    qint64 nextDisplayOrdinal_ = 0;
     DisplayFrameIndex displayFrameIndex_;
     bool hasTimestampOrigin_ = false;
     bool demuxEof_ = false;
@@ -171,7 +179,7 @@ private:
     qint64 hdr10PlusFrameCount_ = 0;
     qint64 vividFrameCount_ = 0;
     double hdr10PlusPeakNits_ = 0.0;
-    double vividPeakNits_ = 0.0;
+    double vividTargetPeakNormalized_ = 0.0;
     QString toneMapFailure_;
     int appliedToneMapAlgorithm_ = 1;
     int appliedHdrOutputTarget_ = 0;

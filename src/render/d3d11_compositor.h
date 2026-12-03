@@ -3,6 +3,7 @@
 #include <QString>
 
 #include <vector>
+#include <array>
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -32,6 +33,9 @@ public:
         float overlayOpacity = 0.5f;
         float differenceGain = 4.0f;
         bool blinkShowCandidate = false;
+        // UV crop: x/y offset followed by width/height, independently per source.
+        std::array<float, 4> referenceCrop{0, 0, 1, 1};
+        std::array<float, 4> candidateCrop{0, 0, 1, 1};
     };
 
     D3D11Compositor() = default;

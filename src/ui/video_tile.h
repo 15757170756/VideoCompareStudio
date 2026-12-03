@@ -27,15 +27,19 @@ public:
     void setComparisonImage(const QImage& image);
     void setComparisonPair(const QImage& reference, const QImage& candidate,
                            int mode, double wipePosition, double overlayOpacity,
-                           bool blinkShowCandidate);
+                           bool blinkShowCandidate,
+                           ViewTransform referenceView = {}, ViewTransform candidateView = {});
     void clearComparisonPair();
     void clearComparisonImage();
     void setViewTransform(const ViewTransform& transform);
     ViewTransform viewTransform() const;
     void setFillMode(bool fill);
+    void setOverlayEnabled(bool enabled);
     void setHdrOutputPreference(int mode);
     bool hdrOutputActive() const;
+    bool hdrOutputRejected() const;
     qint64 frameCount() const;
+    QSize previewContentSize() const;
     QString scaleReadout() const;
     void setViewTransformCallback(std::function<void(int, const ViewTransform&)> callback);
     // Called with the slot index and a local file path when a video is dropped
@@ -49,6 +53,11 @@ protected:
 
 private:
     void updateHudPrefix();
+    void updateNativePreviewStatus();
+    bool nativePreviewShown_ = false;
+    bool overlayEnabled_ = true;
+    bool vividStatisticsShown_ = false;
+    bool nativeDoviRpuShown_ = false;
     int slotIndex_ = 0;
     QLabel* titleLabel_ = nullptr;
     D3D11VideoWidget* previewWidget_ = nullptr;

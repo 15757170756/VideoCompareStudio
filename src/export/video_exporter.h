@@ -22,7 +22,10 @@ struct VideoExportRequest {
     CompareMode mode = CompareMode::Wipe;
     double wipePosition = 0.5;
     double overlayOpacity = 0.5;
-    // Export timeline in seconds, relative to each stream's first timestamp.
+    // Input time = export timeline time + this source's alignment offset.
+    double referenceOffsetSeconds = 0.0;
+    double candidateOffsetSeconds = 0.0;
+    // Export timeline in seconds.
     double startSeconds = 0.0;
     double endSeconds = 2.0;
     // 0 selects the reference stream frame rate. The final value is clamped

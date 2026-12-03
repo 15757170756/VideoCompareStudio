@@ -50,10 +50,11 @@ public:
     void openFileInSlot(int slotIndex, const QString& path);
     // Starts master-clock playback once all sources finish their start-frame seek.
     void startPlayback();
+    void togglePlayback();
+    void stepFrames(int delta);
     // Unattended export used by the --export-* command line. Loads both files,
     // waits for the first decoded frame of each, exports, then exits the
     // application with status 0 (success) or 1 (failure).
-    bool startCommandLineExport(const VideoExportRequest& request);
     // 0=auto/SDR, 2=scRGB, 3=HDR10. Used by --hdr-output and the Color tab.
     void setHdrOutputMode(int mode);
     // Applies a CompareMode value (0=Grid .. 5=Difference) without the combo.
@@ -71,7 +72,6 @@ private slots:
     void loadFileIntoTile(int slotIndex, const QString& path);
     void chooseAndStartExport();
     void onExportFinished();
-    void maybeStartCommandLineExport();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -91,14 +91,21 @@ private:
     void updateUnifiedTile(int slot, const DecodedFramePtr& frame);
     void restartPlaybackLoop();
     bool anyStartSeekPending() const;
+    void dispatchGlobalStep();
+    void dispatchLocalStep(int slot);
     bool slotHasMedia(int slot) const;
     int loadedSourceCount() const;
     void updatePanelVisibility();
     void toggleFullscreen();
     void updateSourceOffsetBar();
+    void updateGridLayout();
+    int appliedSoloTile_ = -2;
+    int appliedGridCount_ = -1;
     void setSourceOffset(int slot, int milliseconds);
-    void startExport(const VideoExportRequest& request, bool commandLine);
-    double exportDurationSeconds() const;
+    void startExport(const VideoExportRequest& request);
+    double exportSourceOffsetSeconds(int slot) const;
+    double exportEndSeconds() const;
+    ViewTransform activeViewTransform(int slot) const;
 
     static constexpr int MaxSources = 8;
         qint64 lastHdrStatusMs_ = 0;
@@ -120,6 +127,7 @@ private:
     QToolButton* timelineToggle_ = nullptr;
     QToolButton* fullscreenToggle_ = nullptr;
     QToolButton* fillToggle_ = nullptr;
+    QToolButton* infoToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
     QLabel* hdrStatusLabel_ = nullptr;
     QLabel* fpsLabel_ = nullptr;
@@ -129,17 +137,17 @@ private:
     bool abPreviewPersistent_ = false;
     bool loopPlayback_ = true;
     std::array<QString, MaxSources> unifiedLabels_;
-    std::array<bool, MaxSources> unifiedHardwareSeen_{};
     void seekLocalSource(int slot, double seconds);
     void enterLocalSource(int slot);
     QWidget* sourceOffsetBar_ = nullptr;
+    QWidget* sourceTopBar_ = nullptr;
+    int transportLayoutCount_ = 0;
     std::array<MasterClock, MaxSources> sourceClocks_{};
     std::array<bool, MaxSources> sourceLocal_{};
+    std::array<int, MaxSources> deferredLocalStep_{};
     std::array<QSlider*, MaxSources> sourcePositionSliders_{};
     std::array<QToolButton*, MaxSources> sourcePlayButtons_{};
     std::array<QToolButton*, MaxSources> sourceSyncButtons_{};
-    std::array<QSlider*, MaxSources> sourceOffsetSliders_{};
-    std::array<QLabel*, MaxSources> sourceOffsetValues_{};
     std::array<QWidget*, MaxSources> sourceOffsetCells_{};
     std::array<qint64, MaxSources> sourceOffsetUs_{};
     bool mediaPanelEnabled_ = true;
@@ -169,14 +177,11 @@ private:
     QFutureWatcher<VideoExportResult>* exportWatcher_ = nullptr;
     QToolButton* exportButton_ = nullptr;
     bool exportRunning_ = false;
-    bool exportCommandLine_ = false;
-    std::optional<VideoExportRequest> pendingCommandLineExport_;
-    QTimer* commandLineExportTimer_ = nullptr;
-    int commandLineWaitMs_ = 0;
 
     bool playWhenReady_ = false;
     bool autoPlayRequested_ = false;
     bool stepAnchorPending_ = false;
+    int deferredGlobalStep_ = 0;
     bool abFlickerEnabled_ = true;
     bool shiftHeld_ = false;
     int compareMode_ = static_cast<int>(CompareMode::Grid);
@@ -185,11 +190,17 @@ private:
     double wipePosition_ = 0.5;
     double overlayOpacity_ = 0.5;
     int hdrOutputMode_ = 0;
+    int effectiveHdrOutputMode_ = 0;
+    quintptr hdrMonitor_ = 0;
+    bool hdrSwapChainRejected_ = false;
+    bool hdrMonitorEnabled_ = false;
+    bool windowDisplayHdrEnabled(quintptr* monitorId = nullptr) const;
     int hdrTargetPeakNits_ = 600;
     int hdrToneMapMode_ = 0;
-    qint64 lastCompareReferencePts_ = -1;
-    qint64 lastCompareTargetPts_ = -1;
+    qint64 lastCompareReferenceImageKey_ = -1;
+    qint64 lastCompareTargetImageKey_ = -1;
     int lastCompareMode_ = -1;
+    bool lastCompareHighDepth_ = false;
     bool lastBlinkState_ = false;
     bool hasLastCompareViews_ = false;
     ViewTransform lastCompareReferenceView_;

@@ -21,6 +21,7 @@ public:
     // Shows the first count tiles with a layout that expands with the source
     // count (1: 1x1, 2: 1x2, 3: 1x3, 4: 2x2, 5-6: 2x3, 7-8: 2x4).
     void setActiveTileCount(int count);
+    void setSoloTile(int slot);
     int activeTileCount() const;
     void setTileMedia(int slotIndex, const MediaMetadata& metadata);
     void clearTile(int slotIndex);
@@ -29,7 +30,8 @@ public:
     void setComparisonImage(int slotIndex, const QImage& image);
     void setComparisonPair(int slotIndex, const QImage& reference,
                            const QImage& candidate, int mode, double wipePosition,
-                           double overlayOpacity, bool blinkShowCandidate);
+                           double overlayOpacity, bool blinkShowCandidate,
+                           ViewTransform referenceView = {}, ViewTransform candidateView = {});
     void clearComparisonImages();
     void setABComparePair(int referenceSlot, int candidateSlot);
     void setABSwapActive(bool active);
@@ -39,9 +41,12 @@ public:
     void resetAllViews();
     void setViewTransform(int slotIndex, const ViewTransform& transform);
     void setFillMode(bool fill);
+    void setOverlayEnabled(bool enabled);
     void setHdrOutputPreference(int mode);
     int hdrActiveCount() const;
+    bool anyHdrOutputRejected() const;
     qint64 frameCount() const;
+    QSize previewContentSize(int slotIndex) const;
     ViewTransform viewTransform(int slotIndex) const;
     void clear();
 
@@ -51,6 +56,9 @@ signals:
     void viewTransformReadout(const QString& text);
 
 private:
+    int soloTile_ = -1;
+    ViewTransform comparisonReferenceTransform_;
+    ViewTransform comparisonCandidateTransform_;
     void onTileViewTransformChanged(int slotIndex, const ViewTransform& transform);
     void refreshTileDisplay(int slotIndex);
 
@@ -58,6 +66,7 @@ private:
     int activeTileCount_ = 2;
     bool linkedViews_ = true;
     bool fillMode_ = false;
+    bool overlayEnabled_ = true;
     bool gpuComparisonActive_ = false;
     int gpuComparisonSlot_ = -1;
     QImage gpuComparisonReference_;

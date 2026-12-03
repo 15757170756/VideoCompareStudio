@@ -4,10 +4,13 @@
 #include "render/view_transform.h"
 
 #include <QWidget>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QRectF>
 #include "render/d3d11_compositor.h"
-#include <QPoint>
+#include <QPointF>
+#include <QSize>
+#include <array>
 #include <functional>
 #include <wrl/client.h>
 #include <d3d11.h>
@@ -36,7 +39,8 @@ public:
     // D3D11 pass instead of CompareEngine::compose().
     void setComparisonPair(const QImage& reference, const QImage& candidate,
                            int mode, double wipePosition, double overlayOpacity,
-                           bool blinkShowCandidate);
+                           bool blinkShowCandidate,
+                           ViewTransform referenceView = {}, ViewTransform candidateView = {});
     void clearComparisonPair();
     // Presents a sub-rectangle of an externally composed texture (hybrid path:
     // one compositor produces a shared texture, each tile shows its region).
@@ -47,19 +51,30 @@ public:
     qint64 frameCount() const { return frameCount_; }
     void setFillMode(bool fill);
     void setLabelPrefix(const QString& prefix);
+    void setOverlayEnabled(bool enabled);
+    // Used only to estimate a frame number after a plain time seek; exact
+    // display-order numbers always win when the decoder knows them.
+    void setMediaFrameRate(double fps, bool variable);
     bool fillMode() const;
+    // Exact on-screen content box for the current geometry, in physical pixels.
+    // Decoders render the SDR preview at this size so a 4K tone map costs no
+    // more than the pixels actually displayed.
+    QSize contentSizeHint() const;
     // Requests HDR presentation. Hdr10 uses R10G10B10A2 + G2084/P2020; ScRgb
     // uses R16G16B16A16_FLOAT + G10/P709 with a PQ->linear shader. Falls back
     // to SDR if the output does not support the colour space.
     enum class DisplayOutput { Sdr = 0, Hdr10 = 1, ScRgb = 2 };
     void setOutputMode(DisplayOutput mode);
-    DisplayOutput outputMode() const;
+    DisplayOutput outputMode() const; // requested mode; see hdr10Active()/scrgbActive() for the surface
     bool hdr10Active() const;
     bool scrgbActive() const;
+    bool hdrOutputRejected() const { return rejectedHdrMode_ != DisplayOutput::Sdr; }
+    void clearHdrOutputRejection() { rejectedHdrMode_ = DisplayOutput::Sdr; }
     void setViewTransformCallback(std::function<void(const ViewTransform&)> callback);
     QString renderStatus() const;
 
 protected:
+    bool event(QEvent* event) override;
     QPaintEngine* paintEngine() const override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -69,13 +84,25 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
-    bool ensureSwapChain();
+    ViewTransform comparisonReferenceTransform_;
+    ViewTransform comparisonCandidateTransform_;
+    enum class TextureEncoding { SdrVideo, SdrHud, Pq };
+    QSize physicalClientSize();
+    bool ensureSwapChain(DisplayOutput mode);
+    void releaseSwapChain();
     bool createRenderTarget();
-    bool createSoftwarePipeline();
-    bool ensurePqScRgbShader();
+    ID3D11PixelShader* textureShader(TextureEncoding encoding);
+    bool ensureTexturePipeline();
+    bool drawTextureRegion(ID3D11ShaderResourceView* view, const QRectF& source,
+                           const QRectF& destination, TextureEncoding encoding);
+    void videoGeometry(int sourceWidth, int sourceHeight, bool applyViewTransform,
+                       QRectF& source, QRectF& destination) const;
+    void presentClear(const QString& status);
+    HRESULT present(UINT interval = 1);
+    bool captureBackBuffer(QImage& image);
     bool renderComparisonPair();
-    bool ensureComposedPipeline();
     bool renderCompositionView();
+    bool renderNativeSdrPreview();
     bool renderSoftwareImage(const QImage& image, bool applyViewTransform = true);
     bool renderPqFrame(const AVFrame* frame);
     bool renderHardwareFrame(const AVFrame* frame);
@@ -95,22 +122,37 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> softwareTexture_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> softwareTextureView_;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> pqScRgbShader_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, 5> textureShaders_;
+    std::array<bool, 5> textureShaderTried_{};
+    Microsoft::WRL::ComPtr<ID3D11Buffer> textureParams_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> overlayTexture_;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlayTextureView_;    Microsoft::WRL::ComPtr<ID3D11BlendState> overlayBlend_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> overlayTextureView_;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> overlayBlend_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> pqTexture_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pqTextureView_;
     int pqTextureWidth_ = 0;
     int pqTextureHeight_ = 0;
-    bool hdr10Requested_ = false;
-    bool hdr10Active_ = false;
+    DisplayOutput rejectedHdrMode_ = DisplayOutput::Sdr;
     DisplayOutput outputMode_ = DisplayOutput::Sdr;
-    bool scrgbActive_ = false;
-    bool pqScRgbShaderTried_ = false;
+    DisplayOutput surfaceMode_ = DisplayOutput::Sdr;
+    QSize surfaceSize_;
+    QImage* captureImage_ = nullptr; // non-owning, only during synchronous repaint()
     int overlayTextureWidth_ = 0;
     int overlayTextureHeight_ = 0;
+    // Rebuilding the GDI text strip per frame dominated CPU time on several
+    // tiles. Cache it until the text, size or output encoding changes.
+    QString overlayStripText_;
+    QSize overlayStripSize_;
+    DisplayOutput overlayStripMode_ = DisplayOutput::Sdr;
+    double overlayStripDpr_ = 0.0;
+    QElapsedTimer overlayFpsTimer_;
+    qint64 overlayFpsFrames_ = 0;
+    double overlayFps_ = 0.0;
+    qint64 overlayFrameNumber_ = -1;
+    bool overlayEnabled_ = true;
+    double mediaFrameRate_ = 0.0;
+    bool mediaVariableFrameRate_ = false;
 
     Microsoft::WRL::ComPtr<ID3D11VideoDevice> videoDevice_;
     Microsoft::WRL::ComPtr<ID3D11VideoContext> videoContext_;
@@ -143,17 +185,17 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> comparisonCandidateView_;
     int comparisonTextureWidth_ = 0;
     int comparisonTextureHeight_ = 0;
+    bool comparisonTextureHighDepth_ = false;
+    qint64 comparisonReferenceUploadKey_ = 0;
+    qint64 comparisonCandidateUploadKey_ = 0;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> compositionView_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> composedShader_;
-    Microsoft::WRL::ComPtr<ID3D11Buffer> composedParams_;
     QRectF compositionRect_;
     bool compositionActive_ = false;
-    bool composedPipelineTried_ = false;
     ViewTransform viewTransform_;
     bool fillMode_ = false;
     std::function<void(const ViewTransform&)> viewTransformCallback_;
     bool dragging_ = false;
-    QPoint lastMousePosition_;
+    QPointF lastMousePosition_;
 };
 
 } // namespace vcs

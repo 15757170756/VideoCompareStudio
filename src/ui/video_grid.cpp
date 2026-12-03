@@ -27,6 +27,12 @@ VideoGrid::VideoGrid(D3D11Context* context, QWidget* parent)
     setActiveTileCount(2);
 }
 
+void VideoGrid::setSoloTile(int slot)
+{
+    soloTile_ = slot;
+    setActiveTileCount(activeTileCount_);
+}
+
 void VideoGrid::setActiveTileCount(int count)
 {
     activeTileCount_ = qBound(1, count, 8);
@@ -35,9 +41,10 @@ void VideoGrid::setActiveTileCount(int count)
         return;
     }
 
+    const bool solo = soloTile_ >= 0 && soloTile_ < activeTileCount_;
     int rows = 1;
     int columns = 1;
-    if (activeTileCount_ == 1) {
+    if (solo || activeTileCount_ == 1) {
         rows = 1; columns = 1;
     } else if (activeTileCount_ == 2) {
         rows = 1; columns = 2;
@@ -61,8 +68,8 @@ void VideoGrid::setActiveTileCount(int count)
     // Re-adding an existing widget moves it to the new cell; do not remove it
     // first, otherwise accessibility trees can accumulate stale duplicates.
     for (int index = 0; index < tiles_.size(); ++index) {
-        if (index < activeTileCount_) {
-            grid->addWidget(tiles_[index], index / columns, index % columns);
+        if (solo ? index == soloTile_ : index < activeTileCount_) {
+            grid->addWidget(tiles_[index], solo ? 0 : index / columns, solo ? 0 : index % columns);
             tiles_[index]->show();
         } else {
             tiles_[index]->hide();
@@ -128,8 +135,11 @@ void VideoGrid::setComparisonImage(int slotIndex, const QImage& image)
 
 void VideoGrid::setComparisonPair(
     int slotIndex, const QImage& reference, const QImage& candidate,
-    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate)
+    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate,
+    ViewTransform referenceView, ViewTransform candidateView)
 {
+    comparisonReferenceTransform_ = referenceView;
+    comparisonCandidateTransform_ = candidateView;
     if (slotIndex < 0 || slotIndex >= tiles_.size()) {
         return;
     }
@@ -143,7 +153,7 @@ void VideoGrid::setComparisonPair(
     gpuComparisonBlink_ = blinkShowCandidate;
     comparisonImages_[static_cast<std::size_t>(slotIndex)] = {};
     tiles_[slotIndex]->setComparisonPair(
-        reference, candidate, mode, wipePosition, overlayOpacity, blinkShowCandidate);
+        reference, candidate, mode, wipePosition, overlayOpacity, blinkShowCandidate, referenceView, candidateView);
 }
 
 void VideoGrid::clearComparisonImages()
@@ -240,7 +250,7 @@ void VideoGrid::refreshTileDisplay(int slotIndex)
     if (gpuComparisonActive_ && slotIndex == gpuComparisonSlot_) {
         tiles_[slotIndex]->setComparisonPair(
             gpuComparisonReference_, gpuComparisonCandidate_, gpuComparisonMode_,
-            gpuComparisonWipe_, gpuComparisonOpacity_, gpuComparisonBlink_);
+            gpuComparisonWipe_, gpuComparisonOpacity_, gpuComparisonBlink_, comparisonReferenceTransform_, comparisonCandidateTransform_);
         return;
     }
     const QImage& comparison = comparisonImages_[static_cast<std::size_t>(slotIndex)];
@@ -318,6 +328,12 @@ qint64 VideoGrid::frameCount() const
     return total;
 }
 
+QSize VideoGrid::previewContentSize(int slotIndex) const
+{
+    if (slotIndex < 0 || slotIndex >= tiles_.size()) return {};
+    return tiles_[slotIndex]->previewContentSize();
+}
+
 int VideoGrid::hdrActiveCount() const
 {
     int count = 0;
@@ -329,6 +345,14 @@ int VideoGrid::hdrActiveCount() const
     return count;
 }
 
+bool VideoGrid::anyHdrOutputRejected() const
+{
+    for (VideoTile* tile : tiles_) {
+        if (tile && tile->hdrOutputRejected()) return true;
+    }
+    return false;
+}
+
 void VideoGrid::setFillMode(bool fill)
 {
     fillMode_ = fill;
@@ -336,6 +360,14 @@ void VideoGrid::setFillMode(bool fill)
         if (tile) {
             tile->setFillMode(fill);
         }
+    }
+}
+
+void VideoGrid::setOverlayEnabled(bool enabled)
+{
+    overlayEnabled_ = enabled;
+    for (VideoTile* tile : tiles_) {
+        if (tile) tile->setOverlayEnabled(enabled);
     }
 }
 

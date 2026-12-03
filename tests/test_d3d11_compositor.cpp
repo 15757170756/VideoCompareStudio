@@ -310,6 +310,15 @@ int main()
             }
     }
 
-    std::printf("\nD3D11 compositor checks: %d/15 passed\n", 15 - failures);
+    vcs::D3D11Compositor::Params cropParams;
+    cropParams.referenceCrop = {0.375f, 0, 0, 1}; // center of green stripe
+    cropParams.candidateCrop = {0.625f, 0, 0, 1}; // center of blue stripe
+    const bool cropped = compositor.compose(context.Get(), stripeView.Get(), stripeView.Get(),
+        targetView.Get(), cropParams, 0, 0, 8, 4);
+    check(cropped && readPixel(1, 1, r, g, b) && g > 240 && r < 10
+        && readPixel(6, 1, r, g, b) && b > 240 && g < 10,
+        "comparison samples independent source crops");
+
+    std::printf("\nD3D11 compositor checks: %d/16 passed\n", 16 - failures);
     return failures == 0 ? 0 : 1;
 }

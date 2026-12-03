@@ -65,8 +65,11 @@ int main(int argc, char** argv)
         std::printf("%s  %s\n", condition ? "PASS" : "FAIL", label);
         if (!condition) ++failures;
     };
-    check(captured.size() == QSize(320, 180), "captured size matches the widget");
-    const auto pixel = [&](int x, int y) { return captured.pixelColor(x, y); };
+    RECT client{};
+    check(GetClientRect(reinterpret_cast<HWND>(grid.winId()), &client)
+        && captured.size() == QSize(client.right - client.left, client.bottom - client.top),
+        "captured size matches the physical client rect");
+    const auto pixel = [&](int x, int y) { return captured.pixelColor(x * captured.width() / 320, y * captured.height() / 180); };
     const QColor tl = pixel(80, 45);
     const QColor tr = pixel(240, 45);
     const QColor bl = pixel(80, 135);
@@ -107,7 +110,7 @@ int main(int argc, char** argv)
     bool hudFound = false;
     for (int y = 4; y < 30 && !hudFound; ++y) {
         for (int x = 0; x < 160; ++x) {
-            const QColor c = captured.pixelColor(x, y);
+            const QColor c = captured.pixelColor(x * captured.width() / 320, y * captured.height() / 180);
             if (c.blue() > 150 && c.red() > 150) { hudFound = true; break; }
         }
     }
@@ -154,7 +157,7 @@ int main(int argc, char** argv)
     QApplication::processEvents();
     QImage blended;
     if (grid.readBackBuffer(blended)) {
-        const QColor c = blended.pixelColor(80, 45);
+        const QColor c = blended.pixelColor(80 * blended.width() / 320, 45 * blended.height() / 180);
         check(c.red() > 90 && c.red() < 170 && c.green() > 90 && c.green() < 170,
               "comparison composites inside the target cell");
     } else {
@@ -167,7 +170,7 @@ int main(int argc, char** argv)
     QApplication::processEvents();
     QImage restored2;
     if (grid.readBackBuffer(restored2)) {
-        const QColor c = restored2.pixelColor(80, 45);
+        const QColor c = restored2.pixelColor(80 * restored2.width() / 320, 45 * restored2.height() / 180);
         check(c.red() > 180 && c.green() < 80, "clearing restores the tile image");
     } else {
         check(false, "clearing restores the tile image");
@@ -209,22 +212,24 @@ int main(int argc, char** argv)
             }
             context.immediateContext()->Unmap(uploadTexture.Get(), 0);
             context.immediateContext()->CopyResource(hardwareTexture.Get(), uploadTexture.Get());
-            AVFrame hardwareFrame{};
-            hardwareFrame.format = AV_PIX_FMT_D3D11;
-            hardwareFrame.width = 16;
-            hardwareFrame.height = 16;
-            hardwareFrame.data[0] = reinterpret_cast<uint8_t*>(hardwareTexture.Get());
-            hardwareFrame.data[1] = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0));
-            grid.setTileHardwareFrame(1, &hardwareFrame);
+            auto hardwareFrame = std::make_shared<AVFrame>();
+            hardwareFrame->format = AV_PIX_FMT_D3D11;
+            hardwareFrame->width = 16;
+            hardwareFrame->height = 16;
+            hardwareFrame->data[0] = reinterpret_cast<uint8_t*>(hardwareTexture.Get());
+            hardwareFrame->data[1] = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0));
+            const std::weak_ptr<AVFrame> retainedFrame = hardwareFrame;
+            grid.setTileHardwareFrame(1, hardwareFrame);
+            hardwareFrame.reset();
             grid.repaint();
             QApplication::processEvents();
             grid.repaint();
             QApplication::processEvents();
             QImage hardwareCapture;
             if (grid.readBackBuffer(hardwareCapture)) {
-                const QColor c = hardwareCapture.pixelColor(240, 45);
+                const QColor c = hardwareCapture.pixelColor(240 * hardwareCapture.width() / 320, 45 * hardwareCapture.height() / 180);
                 std::printf("hw pixel %d %d %d · status %s\n", c.red(), c.green(), c.blue(), grid.status().toUtf8().constData());
-                check(c.red() > 180 && c.green() < 90 && c.blue() < 90,
+                check(!retainedFrame.expired() && c.red() > 180 && c.green() < 90 && c.blue() < 90,
                       "hardware frame renders through the video processor");
             } else {
                 check(false, "hardware frame renders through the video processor");
@@ -234,12 +239,120 @@ int main(int argc, char** argv)
                 image.fill(QColor(20, 220, 40));
                 return image;
             }());
+            check(retainedFrame.expired(), "replacing hardware preview releases its decoder frame");
         }
     } else {
         check(false, "hardware NV12 texture created");
     }
 
-    std::printf("\nUnified grid checks: %d/15 passed · %s\n", 15 - failures,
+    D3D11_TEXTURE2D_DESC previewDesc{};
+    previewDesc.Width = 16;
+    previewDesc.Height = 9;
+    previewDesc.MipLevels = previewDesc.ArraySize = previewDesc.SampleDesc.Count = 1;
+    previewDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    previewDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    std::array<uint32_t, 16 * 9> previewPixels;
+    previewPixels.fill(0xffe04020);
+    D3D11_SUBRESOURCE_DATA previewData{previewPixels.data(), 16 * 4, 0};
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> previewTexture;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> previewView;
+    if (SUCCEEDED(context.device()->CreateTexture2D(&previewDesc, &previewData, previewTexture.GetAddressOf()))
+        && SUCCEEDED(context.device()->CreateShaderResourceView(previewTexture.Get(), nullptr, previewView.GetAddressOf()))) {
+        grid.setTileGpuPreview(1, previewView.Get(), 16, 9);
+        previewTexture.Reset();
+        previewView.Reset();
+        grid.repaint();
+        QApplication::processEvents();
+        grid.repaint();
+        QApplication::processEvents();
+        QImage capture;
+        const bool read = grid.readBackBuffer(capture);
+        const QColor pixel = read ? capture.pixelColor(240 * capture.width() / 320, 45 * capture.height() / 180) : QColor();
+        std::printf("GPU preview pixel %d %d %d\n", pixel.red(), pixel.green(), pixel.blue());
+        check(read && pixel.blue() > 200 && pixel.red() < 60,
+              "unified grid samples a caller-owned RGBA GPU preview");
+    } else {
+        check(false, "unified grid samples a caller-owned RGBA GPU preview");
+    }
+
+    QImage highA(16, 9, QImage::Format_RGBA64);
+    QImage highB(16, 9, QImage::Format_RGBA64);
+    for (int y = 0; y < highA.height(); ++y) {
+        auto* a = reinterpret_cast<QRgba64*>(highA.scanLine(y));
+        auto* b = reinterpret_cast<QRgba64*>(highB.scanLine(y));
+        for (int x = 0; x < highA.width(); ++x) {
+            a[x] = QRgba64::fromRgba64(32768, 32768, 32768, 65535);
+            b[x] = QRgba64::fromRgba64(32848, 32768, 32768, 65535);
+        }
+    }
+    const auto differenceRed = [&](const QImage& a, const QImage& b) {
+        grid.setComparisonPair(1, a, b, 5, 0.5, 0.5, false);
+        for (int i = 0; i < 3; ++i) {
+            grid.repaint();
+            QApplication::processEvents();
+        }
+        QImage capture;
+        return grid.readBackBuffer(capture) ? capture.pixelColor(240 * capture.width() / 320, 45 * capture.height() / 180).red() : -1;
+    };
+    const int preciseRed = differenceRed(highA, highB);
+    const int quantizedRed = differenceRed(highA.convertToFormat(QImage::Format_ARGB32),
+                                           highB.convertToFormat(QImage::Format_ARGB32));
+    check(preciseRed > 0 && quantizedRed == 0, "unified Difference preserves a sub-8-bit input change");
+
+    grid.setComparisonPair(1, highA, highB, 3, 0.5, 0.5, false);
+    grid.setTileCount(1);
+    grid.setTileCount(4);
+    for (int i = 0; i < 3; ++i) {
+        grid.repaint();
+        QApplication::processEvents();
+    }
+    QImage resizedCapture;
+    const bool capturedAfterResize = grid.readBackBuffer(resizedCapture);
+    check(capturedAfterResize && resizedCapture.pixelColor(240 * resizedCapture.width() / 320, 45 * resizedCapture.height() / 180) == QColor(Qt::black),
+          "re-expanding the grid does not restore removed previews or comparisons");
+
+    QImage splitInput(32, 18, QImage::Format_ARGB32);
+    for (int y = 0; y < splitInput.height(); ++y) {
+        auto* row = reinterpret_cast<QRgb*>(splitInput.scanLine(y));
+        for (int x = 0; x < splitInput.width(); ++x) row[x] = x < 16 ? qRgb(255, 0, 0) : qRgb(0, 255, 0);
+    }
+    grid.setComparisonPair(1, splitInput, splitInput, 2, 0.5, 0.5, false,
+                           {2.0, 0.25, 0.0}, {2.0, -0.25, 0.0});
+    for (int i = 0; i < 3; ++i) {
+        grid.repaint();
+        QApplication::processEvents();
+    }
+    QImage croppedWipe;
+    check(grid.readBackBuffer(croppedWipe) && croppedWipe.pixelColor(200 * croppedWipe.width() / 320, 45 * croppedWipe.height() / 180).green() > 240
+        && croppedWipe.pixelColor(280 * croppedWipe.width() / 320, 45 * croppedWipe.height() / 180).red() > 240,
+        "unified Wipe uses independent source view transforms");
+
+    grid.clearComparison();
+    QImage updated(32, 18, QImage::Format_ARGB32);
+    for (const auto color : {QColor(Qt::magenta), QColor(Qt::cyan)}) {
+        updated.fill(color);
+        grid.setTileImage(1, updated);
+        grid.repaint();
+        QApplication::processEvents();
+        grid.repaint();
+        QApplication::processEvents();
+        QImage capture;
+        check(grid.readBackBuffer(capture) && capture.pixelColor(240 * capture.width() / 320, 45 * capture.height() / 180) == color,
+              "same-size software preview updates the cached GPU texture");
+    }
+    grid.setSoloTile(1);
+    for (int i = 0; i < 3; ++i) { grid.repaint(); QApplication::processEvents(); }
+    QImage solo;
+    check(grid.readBackBuffer(solo) && solo.pixelColor(80 * solo.width() / 320, 90 * solo.height() / 180) == QColor(Qt::cyan)
+        && solo.pixelColor(240 * solo.width() / 320, 90 * solo.height() / 180) == QColor(Qt::cyan),
+        "single-source presentation fills both halves using a non-first slot");
+    grid.setSoloTile(-1);
+    for (int i = 0; i < 3; ++i) { grid.repaint(); QApplication::processEvents(); }
+    QImage restored;
+    check(grid.readBackBuffer(restored) && restored.pixelColor(240 * restored.width() / 320, 45 * restored.height() / 180) == QColor(Qt::cyan)
+        && restored.pixelColor(80 * restored.width() / 320, 45 * restored.height() / 180) != QColor(Qt::cyan),
+        "exiting single-source presentation restores the grid");
+    std::printf("\nUnified grid checks: %d/24 passed · %s\n", 24 - failures,
                 grid.status().toUtf8().constData());
     grid.close();
     return failures == 0 ? 0 : 1;

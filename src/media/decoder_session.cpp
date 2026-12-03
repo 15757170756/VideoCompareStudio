@@ -83,6 +83,7 @@ bool DecoderSession::start(
     timestampOriginPts_ = 0;
     lastSourcePts_ = 0;
     frameIndex_ = 0;
+    nextDisplayOrdinal_ = 0;
     displayFrameIndex_ = DisplayFrameIndex{};
     hasTimestampOrigin_ = false;
     demuxEof_ = false;
@@ -210,9 +211,18 @@ void DecoderSession::setHdrToneMapAlgorithm(int algorithm)
     toneMapAlgorithm_.store(qBound(0, algorithm, 4));
 }
 
-void DecoderSession::setHdrOutputTarget(int target)
+void DecoderSession::setNativePreviewTargetSize(QSize size)
 {
-    hdrOutputTarget_.store(qBound(0, target, 1));
+    const int w = qBound(0, size.width(), 8192);
+    const int h = qBound(0, size.height(), 8192);
+    nativePreviewTargetWidth_.store(w < 2 || h < 2 ? 0 : w);
+    nativePreviewTargetHeight_.store(w < 2 || h < 2 ? 0 : h);
+}
+
+bool DecoderSession::setHdrOutputTarget(int target)
+{
+    target = qBound(0, target, 1);
+    return hdrOutputTarget_.exchange(target) != target;
 }
 
 void DecoderSession::step(int frameDelta, qint64 currentDisplayedPtsUs)
@@ -241,6 +251,8 @@ bool DecoderSession::tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& fr
     }
 
     while (frames_.size() >= 2 && frames_[1]->timelinePtsUs <= targetPtsUs) {
+        static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+        if (trace) qInfo("VCS_QUEUE_DROP %lld", static_cast<long long>(frames_.front()->timelinePtsUs));
         frames_.pop_front();
     }
 
@@ -469,6 +481,7 @@ bool DecoderSession::seekToSourcePts(qint64 targetPts)
         return false;
     }
 
+    nextDisplayOrdinal_ = targetPts == timestampOriginPts_ ? 0 : -1;
     avcodec_flush_buffers(codecContext_);
     avformat_flush(formatContext_);
     av_packet_unref(packet_);
@@ -503,6 +516,16 @@ bool DecoderSession::tryIndexedFrame(
             return false;
         }
         candidate->decodeOrdinal = ordinal;
+        candidate->displayOrdinal = ordinal;
+        next->displayOrdinal = ordinal + 1;
+        // The target and successor verified the landing. Continue absolute
+        // numbering for already buffered filter output and subsequent frames.
+        nextDisplayOrdinal_ = ordinal + 2;
+        for (auto& pending : decodedPending_) {
+            pending->displayOrdinal = nextDisplayOrdinal_++;
+            displayFrameIndex_.observe(pending->displayOrdinal, pending->sourcePts,
+                                       pending->synthesizedTimestamp);
+        }
         // Return the lookahead to the decoder; playback still sees every frame.
         decodedPending_.push_front(std::move(next));
         selected = std::move(candidate);
@@ -523,12 +546,16 @@ AVPixelFormat DecoderSession::chooseHardwarePixelFormat(
 }
 
 DecodedFramePtr DecoderSession::makeDecodedFrame(
-    std::shared_ptr<AVFrame> rawFrame, QString& error, bool toneMapped)
+    std::shared_ptr<AVFrame> rawFrame, QString& error, bool toneMapped, bool nativePreviewOnly)
 {
     if (!rawFrame) {
         return {};
     }
     AVFrame* frame = rawFrame.get();
+    if (doviProfile_ == 5 && !toneMapped) {
+        error = QStringLiteral("Dolby Vision Profile 5 requires RPU tone mapping; no compatible base preview.");
+        return {};
+    }
 
     auto result = std::make_shared<DecodedFrame>();
     result->nativeFrame = std::move(rawFrame);
@@ -570,9 +597,19 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
     // Frames before the first displayable source timestamp can appear when
     // seeking to a preceding keyframe. They are decoder preroll, not user frames.
     result->decodeOrdinal = sourcePts < timestampOriginPts_ ? -1 : frameIndex_++;
+    if (result->decodeOrdinal >= 0) {
+        if (nextDisplayOrdinal_ == 0 && sourcePts != timestampOriginPts_) nextDisplayOrdinal_ = -1;
+        if (nextDisplayOrdinal_ >= 0) {
+            result->displayOrdinal = nextDisplayOrdinal_++;
+            displayFrameIndex_.observe(result->displayOrdinal, sourcePts, result->synthesizedTimestamp);
+        } else if (!result->synthesizedTimestamp) {
+            result->displayOrdinal = displayFrameIndex_.ordinalForPts(sourcePts).value_or(-1);
+        }
+    }
 
 
-    if (!result->hardwareFrame || previewRequired_.load()) {
+    // A packed PQ frame is not an SDR QImage, even if swscale can unpack it.
+    if (!nativePreviewOnly && !result->toneMappedHdr10 && (!result->hardwareFrame || previewRequired_.load())) {
         AVFrame* transferredFrame = nullptr;
         const AVFrame* previewSource = frame;
         if (result->hardwareFrame) {
@@ -652,7 +689,7 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
                 if (analysisPreviewRequired_.load() && !toneMapped) {
                     swsAnalysisContext_ = sws_getCachedContext(
                         swsAnalysisContext_, previewSource->width, previewSource->height,
-                        sourceFormat, previewWidth, previewHeight, AV_PIX_FMT_RGBA64BE,
+                        sourceFormat, previewWidth, previewHeight, AV_PIX_FMT_RGBA64LE,
                         SWS_BILINEAR | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
                     if (swsAnalysisContext_) {
                         sws_setColorspaceDetails(
@@ -698,6 +735,9 @@ bool DecoderSession::frameNeedsToneMapping(const AVFrame* frame) const
 {
     if (!frame) {
         return false;
+    }
+    if (doviProfile_ == 5) {
+        return detectDynamicHdr(frame).dovi;
     }
     if (HdrToneMapper::isHdrTransfer(frame->color_trc)) {
         return true;
@@ -799,8 +839,8 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     if (dynamicInfo.hdr10PlusPeakNits > 0.0) {
         hdr10PlusPeakNits_ = dynamicInfo.hdr10PlusPeakNits;
     }
-    if (dynamicInfo.vividPeakNits > 0.0) {
-        vividPeakNits_ = dynamicInfo.vividPeakNits;
+    if (dynamicInfo.vividTargetPeakNormalized > 0.0) {
+        vividTargetPeakNormalized_ = dynamicInfo.vividTargetPeakNormalized;
     }
 
     if (toneMapDisabled_ || !frameNeedsToneMapping(rawFrame)) {
@@ -812,13 +852,84 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         return true;
     }
 
-    // libplacebo filter graphs consume system-memory frames. D3D11VA surfaces
-    // are downloaded first; the HDR preview is software either way, which the
-    // decode planner also selects for HDR sources up front.
+#ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
+    // SDR GPU previews only, including single-layer P8.1/P8.4 with parsed RPU.
+    // CPU comparison, HDR output and other DV profiles retain the filter path.
+    // Native GPU preview is the default when this build links libplacebo on
+    // D3D11; set VCS_NATIVE_PLACEBO_D3D11=0 to fall back to the CPU filter graph.
+    static const bool nativePreviewEnabled =
+        qEnvironmentVariable("VCS_NATIVE_PLACEBO_D3D11") != QStringLiteral("0");
+    if (nativePreviewEnabled
+        && d3d11Context_ && rawFrame->format == AV_PIX_FMT_D3D11
+        && ((doviProfile_ <= 0 && !dynamicHdr.dovi && doviMetadataFrameCount_ == 0)
+            || (doviProfile_ == 8 && (doviCompatibilityId_ == 1 || doviCompatibilityId_ == 4)
+                && !doviElPresent_ && dynamicHdr.dovi))
+        && !previewRequired_.load() && rawFrame->width > 0 && rawFrame->height > 0
+        && hdrOutputTarget_.load() == 0 && toneMapAlgorithm_.load() == 1) {
+        // Tone-map straight to the displayed pixel count when the tile is not
+        // zoomed; the source raster is kept for ROI inspection.
+        int targetWidth = rawFrame->width;
+        int targetHeight = rawFrame->height;
+        if (!fullResolutionPreview_.load()) {
+            const int hintedWidth = nativePreviewTargetWidth_.load();
+            const int hintedHeight = nativePreviewTargetHeight_.load();
+            if (hintedWidth >= 2 && hintedHeight >= 2
+                && hintedWidth < rawFrame->width && hintedHeight < rawFrame->height) {
+                targetWidth = hintedWidth;
+                targetHeight = hintedHeight;
+            }
+        }
+        static const bool traceTarget = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+        static thread_local int loggedWidth = -1;
+        if (traceTarget && loggedWidth != targetWidth) {
+            loggedWidth = targetWidth;
+            qInfo("VCS_TARGET %dx%d", targetWidth, targetHeight);
+        }
+        D3D11_TEXTURE2D_DESC output{};
+        output.Width = static_cast<UINT>(targetWidth);
+        output.Height = static_cast<UINT>(targetHeight);
+        output.MipLevels = output.ArraySize = output.SampleDesc.Count = 1;
+        output.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        output.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+        auto* device = d3d11Context_->device();
+        bool vividStatisticsUsed = false;
+        static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+        const auto started = std::chrono::steady_clock::now();
+        const bool allocated = SUCCEEDED(device->CreateTexture2D(&output, nullptr, texture.GetAddressOf()))
+            && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf()));
+        const auto allocatedAt = std::chrono::steady_clock::now();
+        const bool rendered = allocated && d3d11Context_->renderNativeHdrPreview(rawFrame, texture.Get(), vividStatisticsUsed);
+        if (trace) {
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+            if (elapsed >= std::chrono::milliseconds(10)) {
+                qInfo("VCS_NATIVE_SLOW alloc_us=%lld total_us=%lld",
+                      static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(allocatedAt - started).count()),
+                      static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()));
+            }
+        }
+        if (rendered) {
+            auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
+            if (!decoded) return false;
+            decoded->nativeSdrPreview = {view.Detach(), [](ID3D11ShaderResourceView* p) { p->Release(); }};
+            decoded->nativeSdrPreviewSize = QSize(output.Width, output.Height);
+            decoded->vividStatisticsUsed = vividStatisticsUsed;
+            decoded->nativeDoviRpuUsed = dynamicHdr.dovi;
+            toneMapActive_ = true;
+            decodedPending_.push_back(std::move(decoded));
+            return true;
+        }
+    }
+#endif
+
+    // The fallback FFmpeg libplacebo graph consumes system-memory frames.
     std::shared_ptr<AVFrame> toneInput = ownedFrame;
     if (rawFrame->format == AV_PIX_FMT_D3D11) {
         AVFrame* transferred = av_frame_alloc();
-        if (!transferred || av_hwframe_transfer_data(transferred, rawFrame, 0) < 0) {
+        // Hardware transfer copies pixels, not timing, color tags or RPU/HDR side data.
+        if (!transferred || av_hwframe_transfer_data(transferred, rawFrame, 0) < 0
+            || av_frame_copy_props(transferred, rawFrame) < 0) {
             if (transferred) {
                 av_frame_free(&transferred);
             }
@@ -834,15 +945,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             return true;
         }
         toneInput = ownFrame(transferred);
-        // av_hwframe_transfer_data does not always copy timing fields from a
-        // D3D11VA surface; without them the filter output has no PTS and every
-        // tone-mapped frame looks like timestamp 0 downstream.
-        if (toneInput && rawFrame->pts != AV_NOPTS_VALUE) {
-            toneInput->pts = rawFrame->pts;
-        }
-        if (toneInput && rawFrame->best_effort_timestamp != AV_NOPTS_VALUE) {
-            toneInput->best_effort_timestamp = rawFrame->best_effort_timestamp;
-        }
+
     }
 
     const HdrSourceFormat format = resolveHdrFormat(toneInput.get());
@@ -1249,12 +1352,27 @@ void DecoderSession::workerMain()
     // The tone-map graph is configured on the first HDR frame. Report what is
     // true: an SDR tone map is applied and Dolby Vision RPUs are consumed when
     // the decoder attaches them.
-    if (toneMapper_ && toneMapper_->isConfigured()) {
+    if (firstFrame->nativeSdrPreview) {
+        activeText += QStringLiteral(" · HDR→SDR tone map (native libplacebo D3D11)");
+        if (doviMetadataFrameCount_ > 0) {
+            activeText += QStringLiteral(" · DV RPU applied on GPU");
+        }
+        if (vividFrameCount_ > 0) {
+            activeText += qEnvironmentVariableIntValue("VCS_CUVA_SCENE_STATISTICS") == 1
+                ? QStringLiteral(" | CUVA detected; scene statistics only when valid")
+                : QStringLiteral(" | CUVA metadata not applied");
+        }
+        if (hdr10PlusFrameCount_ > 0) {
+            activeText += qEnvironmentVariableIntValue("VCS_HDR10PLUS_AUTHORED_CURVE") == 1
+                ? QStringLiteral(" | HDR10+ detected; authored curve when valid")
+                : QStringLiteral(" | HDR10+ detected; scene luminance only when valid");
+        }
+    } else if (toneMapper_ && toneMapper_->isConfigured()) {
         activeText += QStringLiteral(" · HDR→SDR BT.709 tone map (libplacebo)");
         if (doviMetadataFrameCount_ > 0) {
-            const QString doviText = doviStatusText(doviProfile_);
+            const QString doviText = doviStatusText(doviProfile_, doviCompatibilityId_);
             activeText += doviText.isEmpty()
-                ? QStringLiteral(" · DV RPU applied (profile unknown)")
+                ? QStringLiteral(" · DV RPU detected (profile unknown)")
                 : doviText;
         }
         if (hdr10PlusFrameCount_ > 0) {
@@ -1264,9 +1382,9 @@ void DecoderSession::workerMain()
                 : QStringLiteral(" | HDR10+ metadata not applied");
         }
         if (vividFrameCount_ > 0) {
-            activeText += vividPeakNits_ > 0.0
+            activeText += vividTargetPeakNormalized_ > 0.0
                 ? QStringLiteral(" | CUVA peak %1 normalized (not applied)")
-                      .arg(vividPeakNits_, 0, 'f', 0)
+                      .arg(vividTargetPeakNormalized_, 0, 'f', 4)
                 : QStringLiteral(" | CUVA/HDR Vivid metadata not applied");
         }
     } else if (metadata_.isHdr) {
@@ -1345,16 +1463,12 @@ void DecoderSession::workerMain()
                 if (selected->decodeOrdinal < 0) {
                     continue;
                 }
-                displayFrameIndex_.observe(selected->decodeOrdinal, selected->sourcePts,
-                                           selected->synthesizedTimestamp);
                 if (selected->decodeOrdinal >= requestedIndex) {
                     // Learn the successor before publishing so repeated exact
                     // seeks to this frame can use the verified timestamp pair.
                     DecodedFramePtr next;
                     QString lookaheadError;
                     if (decodeNextFrame(next, lookaheadError) == ReadResult::Frame) {
-                        displayFrameIndex_.observe(next->decodeOrdinal, next->sourcePts,
-                                                   next->synthesizedTimestamp);
                         decodedPending_.push_front(std::move(next));
                     }
                     terminal_.store(false);
@@ -1433,7 +1547,11 @@ void DecoderSession::workerMain()
             }
             const qint64 target = stepRequest > 0
                 ? stepBasePts + 1 : qMax<qint64>(0, stepBasePts - 1);
-            if (!seekTo(target)) {
+            // A microsecond before a displayed frame can round back to its
+            // own source tick. Exclude that tick when stepping backwards.
+            const bool sought = stepRequest > 0 ? seekTo(target)
+                : hasTimestampOrigin_ && seekToSourcePts(ptsMapper_.toSourcePts(stepBasePts) - 1);
+            if (!sought) {
                 terminal_.store(true);
                 continue;
             }

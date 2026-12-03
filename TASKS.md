@@ -4,6 +4,14 @@
 
 Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!]` blocked.
 
+## Independent review — Phase 1 P0
+
+- [x] Fix decoder RGBA64 byte order and verify RGB10 real-time Difference against decoded MP4 export with encoding tolerance.
+- [x] Verify PQ shader channel order, HDR ROI, SDR-to-HDR encoding and SDR comparison fallback using back-buffer pixels.
+- [x] Use physical HWND sizing; verify per-tile and unified rendering at effective DPR 1, 1.25, 1.5 and 2.
+- [x] Keep test assertions active in Release and mark absent GPU capabilities as formal CTest skips.
+- [ ] Validate calibrated HDR display output and an OS mixed-DPI monitor transition on appropriate hardware.
+
 ## P0 — Make the existing baseline build and run
 
 - [x] **P0.1 — Environment inventory**

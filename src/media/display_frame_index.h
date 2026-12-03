@@ -2,12 +2,14 @@
 
 #include <QtGlobal>
 
+#include <algorithm>
 #include <optional>
 #include <vector>
 
 namespace vcs {
 
-// Only feed frames from a contiguous, display-order scan from the origin.
+// Feed contiguous display-order frames from the origin, or after an indexed
+// landing has been verified against both the target and its successor.
 // Raw PTS ticks avoid the loss of precision of a microsecond round trip.
 class DisplayFrameIndex {
 public:
@@ -43,6 +45,16 @@ public:
         }
         const auto index = static_cast<std::size_t>(ordinal);
         return Landing{points_[index], points_[index + 1]};
+    }
+
+    [[nodiscard]] std::optional<qint64> ordinalForPts(qint64 pts) const
+    {
+        if (points_.size() < 2) return std::nullopt;
+        // As with forward lookup, the latest point needs a successor witness.
+        const auto end = std::prev(points_.end());
+        const auto found = std::lower_bound(points_.begin(), end, pts);
+        if (found == end || *found != pts) return std::nullopt;
+        return static_cast<qint64>(found - points_.begin());
     }
 
 private:

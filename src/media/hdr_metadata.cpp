@@ -44,18 +44,29 @@ HdrDynamicInfo parseHdrDynamic(const AVFrame* frame)
             info.vivid = true;
             const AVRational peak =
                 vivid->params[0].tm_params[0].targeted_system_display_maximum_luminance;
-            if (peak.den > 0) {
-                info.vividPeakNits = static_cast<double>(peak.num) / peak.den;
+            if (vivid->num_windows == 1 && vivid->params[0].tone_mapping_mode_flag == 1
+                && vivid->params[0].tone_mapping_param_num > 0
+                && vivid->params[0].tone_mapping_param_num <= 2
+                && peak.den > 0 && peak.num >= 0 && peak.num <= peak.den) {
+                info.vividTargetPeakNormalized = static_cast<double>(peak.num) / peak.den;
             }
         }
     }
     return info;
 }
 
-QString doviStatusText(int profile)
+QString doviStatusText(int profile, int baseLayerCompatibilityId)
 {
     if (profile == 8) {
-        return QStringLiteral(" · DV P8 RPU applied");
+        switch (baseLayerCompatibilityId) {
+        case 1: return QStringLiteral(" · DV P8.1 (HDR10 base) RPU enabled");
+        case 2: return QStringLiteral(" · DV P8.2 (SDR base) RPU enabled");
+        case 4: return QStringLiteral(" · DV P8.4 (HLG base) RPU enabled");
+        default: return QStringLiteral(" · DV P8 RPU enabled");
+        }
+    }
+    if (profile == 5) {
+        return QStringLiteral(" · DV P5 RPU enabled (no compatible base layer)");
     }
     if (profile > 0) {
         return QStringLiteral(" · DV P%1 base layer only (RPU not validated)").arg(profile);

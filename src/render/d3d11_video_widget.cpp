@@ -1,5 +1,7 @@
 #include "render/d3d11_video_widget.h"
 
+#include <QElapsedTimer>
+
 #include "render/d3d11_context.h"
 
 #include <QPaintEvent>
@@ -54,38 +56,53 @@ VSOutput VSMain(uint vertexId : SV_VertexID) {
 Texture2D videoTexture : register(t0);
 SamplerState linearSampler : register(s0);
 
-float4 PSMain(VSOutput input) : SV_TARGET {
-    return videoTexture.Sample(linearSampler, input.uv);
-}
-)";
-
-constexpr char kComposedShader[] = R"(
-struct VSOutput {
-    float4 position : SV_POSITION;
-    float2 uv : TEXCOORD0;
-};
-
-Texture2D videoTexture : register(t0);
-SamplerState linearSampler : register(s0);
-
-cbuffer RectParams : register(b0) {
+cbuffer TextureParams : register(b0) {
     float4 sourceRect;
+    float isHud;
 };
 
-float4 PSComposed(VSOutput input) : SV_TARGET {
-    const float2 uv = sourceRect.xy + input.uv * sourceRect.zw;
-    return videoTexture.Sample(linearSampler, uv);
+float4 SampleTexture(VSOutput input) {
+    return videoTexture.Sample(linearSampler, sourceRect.xy + input.uv * sourceRect.zw);
 }
-)";
 
-constexpr char kPqScRgbShader[] = R"(
-struct VSOutput {
-    float4 position : SV_POSITION;
-    float2 uv : TEXCOORD0;
-};
+float4 PSSdr(VSOutput input) : SV_TARGET {
+    float4 sdr = SampleTexture(input);
+    return float4(sdr.rgb, isHud > 0.5 ? sdr.a : 1.0);
+}
 
-Texture2D videoTexture : register(t0);
-SamplerState linearSampler : register(s0);
+float3 SdrToLinear(float3 value) {
+    // SDR video is displayed as nominal gamma 2.2 BT.709. GDI HUD colors are sRGB.
+    if (isHud > 0.5) {
+        return lerp(value / 12.92, pow((value + 0.055) / 1.055, 2.4), step(0.04045, value));
+    }
+    return pow(value, 2.2);
+}
+
+float4 PSSdrToScRgb(VSOutput input) : SV_TARGET {
+    float4 sdr = SampleTexture(input);
+    // Fixed SDR reference white of 80 nits, i.e. 1.0 in scRGB.
+    return float4(SdrToLinear(sdr.rgb), isHud > 0.5 ? sdr.a : 1.0);
+}
+
+float3 LinearToPq(float3 value) {
+    const float m1 = 0.1593017578125;
+    const float m2 = 78.84375;
+    const float c1 = 0.8359375;
+    const float c2 = 18.8515625;
+    const float c3 = 18.6875;
+    float3 p = pow(max(value, 0.0), m1);
+    return pow((c1 + c2 * p) / (1.0 + c3 * p), m2);
+}
+
+float4 PSSdrToHdr10(VSOutput input) : SV_TARGET {
+    float4 sdr = SampleTexture(input);
+    const float3x3 bt709To2020 = float3x3(
+        0.627404, 0.329283, 0.043313,
+        0.069097, 0.919540, 0.011362,
+        0.016391, 0.088013, 0.895595);
+    if (isHud > 0.5) clip(sdr.a - 0.5);
+    return float4(LinearToPq(mul(bt709To2020, SdrToLinear(sdr.rgb)) * (80.0 / 10000.0)), 1.0);
+}
 
 float3 PqToLinear(float3 e) {
     const float m1 = 0.1593017578125;
@@ -99,12 +116,23 @@ float3 PqToLinear(float3 e) {
     return pow(max(num / den, 0.0), 1.0 / m1);
 }
 
+float4 PSPqToHdr10(VSOutput input) : SV_TARGET {
+    // FFmpeg X2RGB10LE stores red in bits 20..29; DXGI samples those as blue.
+    return float4(SampleTexture(input).bgr, 1.0);
+}
+
 float4 PSPqToScRgb(VSOutput input) : SV_TARGET {
     // R10G10B10A2 samples as PQ code/1023; PQ covers 0..10000 nits.
     // scRGB uses 1.0 == 80 nits, so highlights may exceed 1.0 in FP16.
-    float3 pq = videoTexture.Sample(linearSampler, input.uv).rgb;
+    float3 pq = SampleTexture(input).bgr;
     float3 lin = PqToLinear(pq) * (10000.0 / 80.0);
-    return float4(lin, 1.0);
+    // The PQ buffer is BT.2020; scRGB uses linear BT.709 primaries.
+    // Preserve negative components and super-white in the floating target.
+    const float3x3 bt2020To709 = float3x3(
+         1.660491, -0.587641, -0.072850,
+        -0.124550,  1.132900, -0.008349,
+        -0.018151, -0.100579,  1.118730);
+    return float4(mul(bt2020To709, lin), 1.0);
 }
 )";
 
@@ -144,16 +172,21 @@ void D3D11VideoWidget::setComparisonImage(const QImage& image)
 
 void D3D11VideoWidget::setComparisonPair(
     const QImage& reference, const QImage& candidate,
-    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate)
+    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate,
+    ViewTransform referenceView, ViewTransform candidateView)
 {
+    comparisonReferenceTransform_ = referenceView;
+    comparisonCandidateTransform_ = candidateView;
     if (reference.isNull() || candidate.isNull()) {
         clearComparisonPair();
         return;
     }
-    QImage referenceImage = reference.format() == QImage::Format_ARGB32
-        ? reference : reference.convertToFormat(QImage::Format_ARGB32);
-    QImage candidateImage = candidate.format() == QImage::Format_ARGB32
-        ? candidate : candidate.convertToFormat(QImage::Format_ARGB32);
+    const bool highDepth = D3D11Compositor::fromCompareMode(mode) == D3D11Compositor::Mode::Difference
+        && reference.format() == QImage::Format_RGBA64 && candidate.format() == QImage::Format_RGBA64
+        && reference.size() == candidate.size();
+    const auto format = highDepth ? QImage::Format_RGBA64 : QImage::Format_ARGB32;
+    QImage referenceImage = reference.convertToFormat(format);
+    QImage candidateImage = candidate.convertToFormat(format);
     if (candidateImage.size() != referenceImage.size()) {
         candidateImage = candidateImage.scaled(referenceImage.size(),
             Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
@@ -217,16 +250,12 @@ bool D3D11VideoWidget::fillMode() const
 
 void D3D11VideoWidget::setOutputMode(DisplayOutput mode)
 {
-    if (outputMode_ == mode) {
-        return;
+    if (outputMode_ != mode) {
+        outputMode_ = mode;
+        swapChainFailed_ = false;
+        // Select the actual surface on paint, under the immediate-context lock.
+        update();
     }
-    outputMode_ = mode;
-    hdr10Active_ = false;
-    scrgbActive_ = false;
-    swapChain_.Reset();
-    renderTargetView_.Reset();
-    swapChainFailed_ = false;
-    update();
 }
 
 D3D11VideoWidget::DisplayOutput D3D11VideoWidget::outputMode() const
@@ -236,12 +265,12 @@ D3D11VideoWidget::DisplayOutput D3D11VideoWidget::outputMode() const
 
 bool D3D11VideoWidget::hdr10Active() const
 {
-    return hdr10Active_;
+    return swapChain_ && surfaceMode_ == DisplayOutput::Hdr10;
 }
 
 bool D3D11VideoWidget::scrgbActive() const
 {
-    return scrgbActive_;
+    return swapChain_ && surfaceMode_ == DisplayOutput::ScRgb;
 }
 
 void D3D11VideoWidget::setViewTransformCallback(
@@ -253,6 +282,18 @@ void D3D11VideoWidget::setViewTransformCallback(
 QString D3D11VideoWidget::renderStatus() const
 {
     return renderStatus_;
+}
+
+bool D3D11VideoWidget::event(QEvent* event)
+{
+    if (event->type() == QEvent::ScreenChangeInternal
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        || event->type() == QEvent::DevicePixelRatioChange
+#endif
+    ) {
+        update();
+    }
+    return QWidget::event(event);
 }
 
 QPaintEngine* D3D11VideoWidget::paintEngine() const
@@ -270,7 +311,7 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
         painter.fillRect(rect(), QColor(14, 17, 22));
         const QImage fallbackImage = !comparisonImage_.isNull()
             ? comparisonImage_
-            : (currentFrame_ ? currentFrame_->softwarePreview : QImage{});
+            : (currentFrame_ && !currentFrame_->toneMappedHdr10 ? currentFrame_->softwarePreview : QImage{});
         if (!fallbackImage.isNull()) {
             QRect sourceRect = fallbackImage.rect();
             if (comparisonImage_.isNull() && viewTransform_.scale > 1.000001) {
@@ -295,35 +336,55 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
     ++frameCount_;
     // FFmpeg D3D11VA decode and the video processor share the immediate context.
     // The same recursive mutex is registered as FFmpeg's D3D11VA lock callback.
+    static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+    QElapsedTimer lockWait;
+    if (trace && currentFrame_ && currentFrame_->nativeSdrPreview) lockWait.start();
     std::lock_guard<std::recursive_mutex> contextLock(context_->immediateContextMutex());
-    // Empty tiles still own a native window. Create the swap chain and present a
-    // dark clear so the default white HWND background never shows through.
-    if (!ensureSwapChain() || !createRenderTarget()) {
+    if (lockWait.isValid()) {
+        qInfo("VCS_CONTEXT_WAIT %lld", static_cast<long long>(lockWait.nsecsElapsed() / 1000));
+    }
+    const bool pair = comparisonPairActive_ && !comparisonReference_.isNull()
+        && !comparisonCandidate_.isNull();
+    const bool composition = compositionActive_ && compositionView_;
+    const bool hardware = !composition && comparisonImage_.isNull() && currentFrame_
+        && currentFrame_->hardwareFrame && currentFrame_->nativeFrame && !currentFrame_->toneMappedHdr10
+        && !currentFrame_->nativeSdrPreview
+        && !(currentFrame_->toneMapped && !currentFrame_->softwarePreview.isNull());
+    // The pair compositor (including Difference) and the video processor output
+    // SDR codes directly. Keep them on an actual SDR surface, without rejecting
+    // the user's HDR request. SDR textures have explicit output shaders instead.
+    if (!ensureSwapChain(pair || hardware ? DisplayOutput::Sdr : outputMode_)) return;
+
+    if (pair) {
+        if (!renderComparisonPair()) presentClear(QStringLiteral("GPU SDR comparison failed"));
         return;
     }
-
-    if ((hdr10Active_ || scrgbActive_) && comparisonImage_.isNull() && currentFrame_
-        && currentFrame_->toneMappedHdr10 && currentFrame_->nativeFrame) {
-        if (renderPqFrame(currentFrame_->nativeFrame.get())) {
-            return;
-        }
-    }
-
-    if (comparisonPairActive_ && !comparisonReference_.isNull()
-        && !comparisonCandidate_.isNull()) {
-        if (renderComparisonPair()) {
-            return;
-        }
-    }
-
-    if (compositionActive_ && compositionView_) {
-        if (renderCompositionView()) {
-            return;
-        }
-    }
-
     if (!comparisonImage_.isNull()) {
-        renderSoftwareImage(comparisonImage_, false);
+        if (!renderSoftwareImage(comparisonImage_, false)) {
+            presentClear(QStringLiteral("Comparison image presentation failed"));
+        }
+        return;
+    }
+    if (composition) {
+        if (!renderCompositionView()) presentClear(QStringLiteral("Composition region presentation failed"));
+        return;
+    }
+    if (currentFrame_ && currentFrame_->toneMappedHdr10 && surfaceMode_ != DisplayOutput::Sdr) {
+        if (!renderPqFrame(currentFrame_->nativeFrame.get())) {
+            presentClear(QStringLiteral("HDR PQ frame presentation failed"));
+        }
+        return;
+    }
+    if (currentFrame_ && currentFrame_->nativeSdrPreview) {
+        if (!renderNativeSdrPreview()) presentClear(QStringLiteral("Native SDR preview presentation failed"));
+        return;
+    }
+    if (currentFrame_ && currentFrame_->toneMappedHdr10) {
+        // A queued PQ frame may outlive an HDR→SDR transition. Its optional
+        // softwarePreview can be a swscale copy of PQ codes, not an SDR tone map.
+        presentClear(rejectedHdrMode_ == outputMode_ && outputMode_ != DisplayOutput::Sdr
+            ? QStringLiteral("HDR output unavailable; waiting for SDR preview")
+            : QStringLiteral("Waiting for SDR preview"));
         return;
     }
 
@@ -380,10 +441,19 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
             renderSoftwareImage(currentFrame_->softwarePreview);
         }
     } else {
-        const float clear[4] = {0.055f, 0.067f, 0.086f, 1.0f};
-        context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), clear);
-        swapChain_->Present(1, 0);
+        presentClear(QStringLiteral("No video frame"));
     }
+}
+
+void D3D11VideoWidget::presentClear(const QString& status)
+{
+    // Keep the historical dark tile in SDR; black is valid in both HDR encodings.
+    const float sdrClear[4] = {0.055f, 0.067f, 0.086f, 1.0f};
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(),
+        surfaceMode_ == DisplayOutput::Sdr ? sdrClear : black);
+    const HRESULT result = present();
+    renderStatus_ = FAILED(result) ? status + QStringLiteral(": %1").arg(hresultText(result)) : status;
 }
 
 void D3D11VideoWidget::wheelEvent(QWheelEvent* event)
@@ -404,7 +474,7 @@ void D3D11VideoWidget::mousePressEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton && viewTransform_.scale > 1.000001) {
         dragging_ = true;
-        lastMousePosition_ = event->position().toPoint();
+        lastMousePosition_ = event->position();
         setCursor(Qt::ClosedHandCursor);
         event->accept();
         return;
@@ -420,8 +490,10 @@ void D3D11VideoWidget::mousePressEvent(QMouseEvent* event)
 void D3D11VideoWidget::mouseMoveEvent(QMouseEvent* event)
 {
     if (dragging_) {
-        const QPoint current = event->position().toPoint();
-        const QPoint delta = current - lastMousePosition_;
+        // Qt mouse positions and widget dimensions are both logical pixels;
+        // their ratio is normalized for the physical-pixel render viewport.
+        const QPointF current = event->position();
+        const QPointF delta = current - lastMousePosition_;
         lastMousePosition_ = current;
         ViewTransform next = viewTransform_;
         next.panX -= static_cast<double>(delta.x()) / qMax(1, width()) / next.scale;
@@ -448,25 +520,67 @@ void D3D11VideoWidget::mouseReleaseEvent(QMouseEvent* event)
 void D3D11VideoWidget::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    if (swapChain_) {
-        renderTargetView_.Reset();
-        releaseVideoProcessor();
-        const HRESULT result = swapChain_->ResizeBuffers(
-            0, static_cast<UINT>(qMax(1, width())), static_cast<UINT>(qMax(1, height())),
-            DXGI_FORMAT_UNKNOWN, 0);
-        if (FAILED(result)) {
-            setRenderError(QStringLiteral("Swap-chain resize failed: %1").arg(hresultText(result)));
-            return;
-        }
-        createRenderTarget();
-    }
+    swapChainFailed_ = false;
+    // Qt resize events are logical and may precede the HWND size change.
+    // Synchronize the real client size at draw time under the context lock.
     update();
 }
 
-bool D3D11VideoWidget::ensureSwapChain()
+QSize D3D11VideoWidget::physicalClientSize()
 {
+    RECT client{};
+    if (!GetClientRect(reinterpret_cast<HWND>(winId()), &client)) return {};
+    return QSize(client.right - client.left, client.bottom - client.top);
+}
+
+QSize D3D11VideoWidget::contentSizeHint() const
+{
+    if (!currentFrame_ || currentFrame_->width <= 0 || currentFrame_->height <= 0
+        || surfaceSize_.isEmpty()) {
+        return {};
+    }
+    QRectF source, destination;
+    videoGeometry(currentFrame_->width, currentFrame_->height, true, source, destination);
+    const int width = qMax(2, qRound(destination.width()) & ~1);
+    const int height = qMax(2, qRound(destination.height()) & ~1);
+    if (width >= currentFrame_->width && height >= currentFrame_->height) return {};
+    return QSize(width, height);
+}
+
+void D3D11VideoWidget::releaseSwapChain()
+{
+    // A flip-model HWND can own only one live chain. Flush deferred destruction
+    // before replacing it, but never ClearState() on the shared decode context.
+    auto* immediate = context_->immediateContext();
+    immediate->OMSetRenderTargets(0, nullptr, nullptr);
+    renderTargetView_.Reset();
+    releaseVideoProcessor();
+    swapChain_.Reset();
+    surfaceSize_ = {};
+    surfaceMode_ = DisplayOutput::Sdr;
+    immediate->Flush();
+}
+
+bool D3D11VideoWidget::ensureSwapChain(DisplayOutput mode)
+{
+    const QSize client = physicalClientSize();
+    if (client.isEmpty()) return false;
+    if (mode == rejectedHdrMode_) mode = DisplayOutput::Sdr;
+    if (swapChain_ && surfaceMode_ != mode) releaseSwapChain();
     if (swapChain_) {
-        return true;
+        if (surfaceSize_ != client) {
+            context_->immediateContext()->OMSetRenderTargets(0, nullptr, nullptr);
+            renderTargetView_.Reset();
+            releaseVideoProcessor();
+            const HRESULT result = swapChain_->ResizeBuffers(0, static_cast<UINT>(client.width()),
+                static_cast<UINT>(client.height()), DXGI_FORMAT_UNKNOWN, 0);
+            if (FAILED(result)) {
+                setRenderError(QStringLiteral("Swap-chain resize failed: %1").arg(hresultText(result)));
+                return false;
+            }
+            surfaceSize_ = client;
+        }
+        return createRenderTarget();
     }
     if (swapChainFailed_ || !context_ || !context_->device()) {
         return false;
@@ -489,19 +603,17 @@ bool D3D11VideoWidget::ensureSwapChain()
     }
 
     DXGI_SWAP_CHAIN_DESC1 description{};
-    description.Width = static_cast<UINT>(qMax(1, width()));
-    description.Height = static_cast<UINT>(qMax(1, height()));
+    description.Width = static_cast<UINT>(client.width());
+    description.Height = static_cast<UINT>(client.height());
     DXGI_FORMAT swapChainFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
     DXGI_COLOR_SPACE_TYPE outputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-    bool wantHdrOutput = false;
-    if (outputMode_ == DisplayOutput::Hdr10) {
+    const bool wantHdrOutput = mode != DisplayOutput::Sdr;
+    if (mode == DisplayOutput::Hdr10) {
         swapChainFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
         outputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-        wantHdrOutput = true;
-    } else if (outputMode_ == DisplayOutput::ScRgb) {
+    } else if (mode == DisplayOutput::ScRgb) {
         swapChainFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
         outputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
-        wantHdrOutput = true;
     }
     description.Format = swapChainFormat;
     description.SampleDesc.Count = 1;
@@ -515,33 +627,34 @@ bool D3D11VideoWidget::ensureSwapChain()
         context_->device(), reinterpret_cast<HWND>(winId()), &description,
         nullptr, nullptr, swapChain_.GetAddressOf());
     if (FAILED(result)) {
+        if (wantHdrOutput) {
+            rejectedHdrMode_ = mode;
+            if (swapChain_) releaseSwapChain();
+            return ensureSwapChain(DisplayOutput::Sdr);
+        }
         swapChainFailed_ = true;
         setRenderError(QStringLiteral("CreateSwapChainForHwnd failed: %1").arg(hresultText(result)));
         return false;
     }
     factory->MakeWindowAssociation(reinterpret_cast<HWND>(winId()), DXGI_MWA_NO_ALT_ENTER);
-    hdr10Active_ = false;
-    scrgbActive_ = false;
     if (wantHdrOutput) {
         Microsoft::WRL::ComPtr<IDXGISwapChain3> swapChain3;
-        if (SUCCEEDED(swapChain_.As(&swapChain3))) {
-            UINT support = 0;
-            if (SUCCEEDED(swapChain3->CheckColorSpaceSupport(outputColorSpace, &support))
-                && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0
-                && SUCCEEDED(swapChain3->SetColorSpace1(outputColorSpace))) {
-                hdr10Active_ = outputMode_ == DisplayOutput::Hdr10;
-                scrgbActive_ = outputMode_ == DisplayOutput::ScRgb;
-            }
+        UINT support = 0;
+        const bool accepted = SUCCEEDED(swapChain_.As(&swapChain3))
+            && SUCCEEDED(swapChain3->CheckColorSpaceSupport(outputColorSpace, &support))
+            && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0
+            && SUCCEEDED(swapChain3->SetColorSpace1(outputColorSpace));
+        if (!accepted) {
+            rejectedHdrMode_ = mode;
+            swapChain3.Reset();
+            releaseSwapChain();
+            return ensureSwapChain(DisplayOutput::Sdr);
         }
-        if (!hdr10Active_ && !scrgbActive_) {
-            // The output cannot present this colour space: recreate the swap
-            // chain in SDR instead of presenting HDR values as SDR.
-            outputMode_ = DisplayOutput::Sdr;
-            swapChain_.Reset();
-            renderTargetView_.Reset();
-            return ensureSwapChain();
-        }
+        // A successfully activated preference supersedes older HDR rejections.
+        rejectedHdrMode_ = DisplayOutput::Sdr;
     }
+    surfaceMode_ = mode;
+    surfaceSize_ = client;
     return createRenderTarget();
 }
 
@@ -563,43 +676,21 @@ bool D3D11VideoWidget::createRenderTarget()
     return true;
 }
 
-bool D3D11VideoWidget::createSoftwarePipeline()
+bool D3D11VideoWidget::ensureTexturePipeline()
 {
-    if (vertexShader_ && pixelShader_ && sampler_) {
-        return true;
-    }
+    if (vertexShader_ && sampler_ && textureParams_) return true;
 
     Microsoft::WRL::ComPtr<ID3DBlob> vertexByteCode;
-    Microsoft::WRL::ComPtr<ID3DBlob> pixelByteCode;
-    Microsoft::WRL::ComPtr<ID3DBlob> errors;
     HRESULT result = D3DCompile(
         kVideoShader, sizeof(kVideoShader) - 1, "VideoRender.hlsl", nullptr, nullptr,
-        "VSMain", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
-        vertexByteCode.GetAddressOf(), errors.GetAddressOf());
-    if (FAILED(result)) {
-        setRenderError(QStringLiteral("Vertex shader compilation failed: %1").arg(hresultText(result)));
-        return false;
-    }
-    errors.Reset();
-    result = D3DCompile(
-        kVideoShader, sizeof(kVideoShader) - 1, "VideoRender.hlsl", nullptr, nullptr,
-        "PSMain", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
-        pixelByteCode.GetAddressOf(), errors.GetAddressOf());
-    if (FAILED(result)) {
-        setRenderError(QStringLiteral("Pixel shader compilation failed: %1").arg(hresultText(result)));
-        return false;
-    }
-
-    result = context_->device()->CreateVertexShader(
-        vertexByteCode->GetBufferPointer(), vertexByteCode->GetBufferSize(),
-        nullptr, vertexShader_.GetAddressOf());
+        "VSMain", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, vertexByteCode.GetAddressOf(), nullptr);
     if (SUCCEEDED(result)) {
-        result = context_->device()->CreatePixelShader(
-            pixelByteCode->GetBufferPointer(), pixelByteCode->GetBufferSize(),
-            nullptr, pixelShader_.GetAddressOf());
+        result = context_->device()->CreateVertexShader(
+            vertexByteCode->GetBufferPointer(), vertexByteCode->GetBufferSize(),
+            nullptr, vertexShader_.ReleaseAndGetAddressOf());
     }
     if (FAILED(result)) {
-        setRenderError(QStringLiteral("Could not create video shaders: %1").arg(hresultText(result)));
+        setRenderError(QStringLiteral("Could not create video vertex shader: %1").arg(hresultText(result)));
         return false;
     }
 
@@ -609,13 +700,42 @@ bool D3D11VideoWidget::createSoftwarePipeline()
     samplerDescription.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
     samplerDescription.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     samplerDescription.MaxLOD = D3D11_FLOAT32_MAX;
-    result = context_->device()->CreateSamplerState(
-        &samplerDescription, sampler_.GetAddressOf());
-    if (FAILED(result)) {
-        setRenderError(QStringLiteral("Could not create video sampler: %1").arg(hresultText(result)));
-        return false;
+    result = context_->device()->CreateSamplerState(&samplerDescription, sampler_.ReleaseAndGetAddressOf());
+    if (FAILED(result)) return false;
+
+    D3D11_BUFFER_DESC description{};
+    description.ByteWidth = 32; // two 16-byte HLSL constant-buffer registers
+    description.Usage = D3D11_USAGE_DYNAMIC;
+    description.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    description.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    return SUCCEEDED(context_->device()->CreateBuffer(
+        &description, nullptr, textureParams_.ReleaseAndGetAddressOf()));
+}
+
+ID3D11PixelShader* D3D11VideoWidget::textureShader(TextureEncoding encoding)
+{
+    constexpr std::array entryPoints{"PSSdr", "PSSdrToHdr10", "PSSdrToScRgb", "PSPqToHdr10", "PSPqToScRgb"};
+    if (encoding == TextureEncoding::Pq && surfaceMode_ == DisplayOutput::Sdr) return nullptr;
+    const auto index = static_cast<size_t>(surfaceMode_) + (encoding == TextureEncoding::Pq ? 2 : 0);
+    auto& shader = textureShaders_[index];
+    if (!textureShaderTried_[index]) {
+        textureShaderTried_[index] = true;
+        Microsoft::WRL::ComPtr<ID3DBlob> byteCode;
+        Microsoft::WRL::ComPtr<ID3DBlob> errors;
+        HRESULT result = D3DCompile(
+            kVideoShader, sizeof(kVideoShader) - 1, "VideoRender.hlsl", nullptr, nullptr,
+            entryPoints[index], "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+            byteCode.GetAddressOf(), errors.GetAddressOf());
+        if (SUCCEEDED(result)) {
+            result = context_->device()->CreatePixelShader(
+                byteCode->GetBufferPointer(), byteCode->GetBufferSize(), nullptr, shader.GetAddressOf());
+        }
+        if (FAILED(result)) {
+            setRenderError(errors ? QString::fromLocal8Bit(static_cast<const char*>(errors->GetBufferPointer()),
+                static_cast<int>(errors->GetBufferSize())) : hresultText(result));
+        }
     }
-    return true;
+    return shader.Get();
 }
 
 bool D3D11VideoWidget::ensureOverlayResources(const unsigned char* bits, int width, int height)
@@ -645,7 +765,7 @@ bool D3D11VideoWidget::ensureOverlayResources(const unsigned char* bits, int wid
         }
     }
 
-    if (!overlayTexture_ || overlayTextureWidth_ != width || overlayTextureHeight_ != height) {
+    if (!overlayTextureView_ || overlayTextureWidth_ != width || overlayTextureHeight_ != height) {
         overlayTexture_.Reset();
         overlayTextureView_.Reset();
         D3D11_TEXTURE2D_DESC description{};
@@ -682,15 +802,29 @@ bool D3D11VideoWidget::ensureOverlayResources(const unsigned char* bits, int wid
     return true;
 }
 
+void D3D11VideoWidget::setOverlayEnabled(bool enabled)
+{
+    if (overlayEnabled_ == enabled) return;
+    overlayEnabled_ = enabled;
+    update();
+}
+
+void D3D11VideoWidget::setMediaFrameRate(double fps, bool variable)
+{
+    mediaFrameRate_ = fps;
+    mediaVariableFrameRate_ = variable;
+    update();
+}
+
 void D3D11VideoWidget::drawOverlay()
 {
-    if (!context_ || !context_->isInitialized() || !swapChain_ || !currentFrame_) {
+    if (!overlayEnabled_ || !context_ || !context_->isInitialized() || !swapChain_ || !currentFrame_) {
         return;
     }
     const int sourceWidth = currentFrame_->width;
     const int sourceHeight = currentFrame_->height;
-    const int boxWidth = width();
-    const int boxHeight = height();
+    const int boxWidth = surfaceSize_.width();
+    const int boxHeight = surfaceSize_.height();
     if (sourceWidth <= 0 || sourceHeight <= 0 || boxWidth <= 0 || boxHeight <= 0) {
         return;
     }
@@ -706,27 +840,68 @@ void D3D11VideoWidget::drawOverlay()
     }
     const double percent = 100.0 * contentWidth / sourceWidth;
     const double zoom = viewTransform_.scale;
-    QString text;
-    if (!labelPrefix_.isEmpty()) {
-        text += labelPrefix_ + QStringLiteral(" · ");
+    const qreal dpr = devicePixelRatioF();
+    // Presented frames per second for this tile, refreshed twice a second.
+    ++overlayFpsFrames_;
+    if (!overlayFpsTimer_.isValid()) overlayFpsTimer_.start();
+    const qint64 fpsElapsed = overlayFpsTimer_.elapsed();
+    if (fpsElapsed >= 500) {
+        overlayFps_ = 1000.0 * static_cast<double>(overlayFpsFrames_) / fpsElapsed;
+        overlayFpsFrames_ = 0;
+        overlayFpsTimer_.restart();
+        // Snapshot the frame counter at the same cadence; sampling it per frame
+        // would invalidate the cached HUD strip on every frame.
+        overlayFrameNumber_ = currentFrame_->displayOrdinal >= 0
+            ? currentFrame_->displayOrdinal + 1 : -1;
     }
-    text += QStringLiteral("%1×%2 → %3×%4 · display %5% · zoom %6×")
+    // Two short lines read better than one truncated line in a 4-up grid.
+    QString firstLine;
+    if (!labelPrefix_.isEmpty()) firstLine += labelPrefix_;
+    if (overlayFps_ > 0.0) {
+        firstLine += (firstLine.isEmpty() ? QString() : QStringLiteral(" · "))
+            + QStringLiteral("%1 fps").arg(overlayFps_, 0, 'f', 1);
+    }
+    const qint64 frameNumber = overlayFrameNumber_ > 0
+        ? overlayFrameNumber_
+        : (mediaFrameRate_ > 0.0 && !mediaVariableFrameRate_
+               ? qRound64(currentFrame_->timelinePtsUs * mediaFrameRate_ / 1e6) + 1 : -1);
+    if (frameNumber > 0) {
+        firstLine += (firstLine.isEmpty() ? QString() : QStringLiteral(" · "))
+            + (overlayFrameNumber_ > 0 ? QStringLiteral("frame %1") : QStringLiteral("≈frame %1"))
+                  .arg(frameNumber);
+    }
+    QString secondLine = QStringLiteral("%1×%2 → %3×%4 · %5% · %6×")
         .arg(sourceWidth)
         .arg(sourceHeight)
         .arg(contentWidth)
         .arg(contentHeight)
-        .arg(percent, 0, 'f', 1)
+        .arg(percent, 0, 'f', 0)
         .arg(zoom, 0, 'f', 2);
     if (zoom > 1.0001) {
-        text += QStringLiteral(" · visible %1×%2 · effective %3%")
+        secondLine += QStringLiteral(" · visible %1×%2")
             .arg(qMax(1, qRound(sourceWidth / zoom)))
-            .arg(qMax(1, qRound(sourceHeight / zoom)))
-            .arg(percent * zoom, 0, 'f', 1);
+            .arg(qMax(1, qRound(sourceHeight / zoom)));
     }
-    const std::wstring wideText = text.toStdWString();
-
+    const QString text = firstLine + QLatin1Char('\n') + secondLine;
     const int stripWidth = boxWidth;
-    const int stripHeight = 26;
+    const int lineHeight = qMax(1, qRound(24 * dpr));
+    const int stripHeight = qMin(boxHeight, qMin(qMax(1, qRound(50 * dpr)), lineHeight * 2));
+    const QSize stripSize(stripWidth, stripHeight);
+    // Static text and geometry make the GDI strip reusable across frames.
+    if (overlayTextureView_ && text == overlayStripText_ && stripSize == overlayStripSize_
+        && surfaceMode_ == overlayStripMode_ && qFuzzyCompare(dpr, overlayStripDpr_)) {
+        auto* immediate = context_->immediateContext();
+        if (surfaceMode_ != DisplayOutput::Hdr10) {
+            immediate->OMSetBlendState(overlayBlend_.Get(), nullptr, 0xffffffffu);
+        }
+        drawTextureRegion(overlayTextureView_.Get(), QRectF(0, 0, 1, 1),
+                          QRectF(0, 0, stripWidth, stripHeight), TextureEncoding::SdrHud);
+        immediate->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+        return;
+    }
+    const std::wstring wideFirst = firstLine.toStdWString();
+    const std::wstring wideSecond = secondLine.toStdWString();
+
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = stripWidth;
@@ -748,14 +923,30 @@ void D3D11VideoWidget::drawOverlay()
     HGDIOBJ oldBitmap = SelectObject(memory, bitmap);
     std::memset(bits, 0, static_cast<size_t>(stripWidth) * stripHeight * 4);
     SetBkMode(memory, TRANSPARENT);
+    const int padding = qRound(8 * dpr);
+    // Line 1: identity, frame rate and frame number. Line 2: geometry, smaller
+    // and dimmer so the numbers dominate.
     SetTextColor(memory, RGB(240, 245, 252));
-    HFONT font = CreateFontW(-16, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+    HFONT font = CreateFontW(-qMax(1, qRound(15 * dpr)), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                              ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     HGDIOBJ oldFont = SelectObject(memory, font);
-    RECT rectangle{8, 0, stripWidth - 8, stripHeight};
-    DrawTextW(memory, wideText.c_str(), -1, &rectangle,
+    RECT firstRect{padding, 0, stripWidth - padding, lineHeight};
+    DrawTextW(memory, wideFirst.c_str(), -1, &firstRect,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (stripHeight > lineHeight + 2) {
+        SetTextColor(memory, RGB(176, 188, 204));
+        HFONT detailFont = CreateFontW(-qMax(1, qRound(12 * dpr)), 0, 0, 0, FW_NORMAL, FALSE, FALSE,
+                                       FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH,
+                                       L"Segoe UI");
+        HGDIOBJ previous = SelectObject(memory, detailFont);
+        RECT secondRect{padding, lineHeight, stripWidth - padding, stripHeight};
+        DrawTextW(memory, wideSecond.c_str(), -1, &secondRect,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        SelectObject(memory, previous);
+        DeleteObject(detailFont);
+    }
     SelectObject(memory, oldFont);
     DeleteObject(font);
 
@@ -776,73 +967,26 @@ void D3D11VideoWidget::drawOverlay()
     DeleteDC(memory);
     ReleaseDC(nullptr, screen);
 
-    if (!uploaded || !overlayTextureView_ || !overlayBlend_ || !createSoftwarePipeline()) {
-        return;
-    }
+    if (!uploaded || !overlayTextureView_ || !overlayBlend_) return;
+    overlayStripText_ = text;
+    overlayStripSize_ = stripSize;
+    overlayStripMode_ = surfaceMode_;
+    overlayStripDpr_ = dpr;
 
-    ID3D11DeviceContext* immediate = context_->immediateContext();
-    ID3D11RenderTargetView* renderTarget = renderTargetView_.Get();
-    immediate->OMSetRenderTargets(1, &renderTarget, nullptr);
-    D3D11_VIEWPORT viewport{};
-    viewport.Width = static_cast<float>(stripWidth);
-    viewport.Height = static_cast<float>(stripHeight);
-    viewport.MaxDepth = 1.0f;
-    immediate->RSSetViewports(1, &viewport);
-    immediate->VSSetShader(vertexShader_.Get(), nullptr, 0);
-    immediate->PSSetShader(pixelShader_.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* resource = overlayTextureView_.Get();
-    immediate->PSSetShaderResources(0, 1, &resource);
-    ID3D11SamplerState* sampler = sampler_.Get();
-    immediate->PSSetSamplers(0, 1, &sampler);
-    const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    immediate->OMSetBlendState(overlayBlend_.Get(), blendFactor, 0xffffffffu);
-    immediate->Draw(3, 0);
+    auto* immediate = context_->immediateContext();
+    // PQ is nonlinear: never alpha-blend into it. The HDR10 HUD shader masks
+    // transparent pixels and writes already encoded, opaque glyph pixels.
+    if (surfaceMode_ != DisplayOutput::Hdr10) {
+        immediate->OMSetBlendState(overlayBlend_.Get(), nullptr, 0xffffffffu);
+    }
+    drawTextureRegion(overlayTextureView_.Get(), QRectF(0, 0, 1, 1),
+        QRectF(0, 0, stripWidth, stripHeight), TextureEncoding::SdrHud);
     immediate->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
-    ID3D11ShaderResourceView* nullView = nullptr;
-    immediate->PSSetShaderResources(0, 1, &nullView);
-
-    D3D11_VIEWPORT fullViewport{};
-    fullViewport.Width = static_cast<float>(qMax(1, boxWidth));
-    fullViewport.Height = static_cast<float>(qMax(1, boxHeight));
-    fullViewport.MaxDepth = 1.0f;
-    immediate->RSSetViewports(1, &fullViewport);
 }
-
-bool D3D11VideoWidget::ensurePqScRgbShader()
-{
-    if (pqScRgbShader_) {
-        return true;
-    }
-    if (pqScRgbShaderTried_ || !context_ || !context_->device()) {
-        return false;
-    }
-    pqScRgbShaderTried_ = true;
-    Microsoft::WRL::ComPtr<ID3DBlob> byteCode;
-    Microsoft::WRL::ComPtr<ID3DBlob> errors;
-    const HRESULT result = D3DCompile(
-        kPqScRgbShader, sizeof(kPqScRgbShader) - 1, "PqScRgb.hlsl", nullptr, nullptr,
-        "PSPqToScRgb", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
-        byteCode.GetAddressOf(), errors.GetAddressOf());
-    if (FAILED(result)) {
-        if (errors && errors->GetBufferSize() > 0) {
-            setRenderError(QString::fromLocal8Bit(
-                static_cast<const char*>(errors->GetBufferPointer()),
-                static_cast<int>(errors->GetBufferSize())));
-        }
-        return false;
-    }
-    return SUCCEEDED(context_->device()->CreatePixelShader(
-        byteCode->GetBufferPointer(), byteCode->GetBufferSize(), nullptr,
-        pqScRgbShader_.GetAddressOf()));
-}
-
 bool D3D11VideoWidget::renderPqFrame(const AVFrame* frame)
 {
     if (!frame || frame->format != AV_PIX_FMT_X2RGB10LE || frame->width <= 0
-        || frame->height <= 0 || !createSoftwarePipeline()) {
-        return false;
-    }
-    if (!ensureSwapChain() || !createRenderTarget() || !renderTargetView_) {
+        || frame->height <= 0 || !frame->data[0] || frame->linesize[0] < frame->width * 4) {
         return false;
     }
     ID3D11Device* device = context_->device();
@@ -850,7 +994,7 @@ bool D3D11VideoWidget::renderPqFrame(const AVFrame* frame)
     if (!device || !immediate) {
         return false;
     }
-    if (!pqTexture_ || pqTextureWidth_ != frame->width || pqTextureHeight_ != frame->height) {
+    if (!pqTextureView_ || pqTextureWidth_ != frame->width || pqTextureHeight_ != frame->height) {
         pqTextureView_.Reset();
         pqTexture_.Reset();
         D3D11_TEXTURE2D_DESC description{};
@@ -877,46 +1021,17 @@ bool D3D11VideoWidget::renderPqFrame(const AVFrame* frame)
 
     const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     immediate->ClearRenderTargetView(renderTargetView_.Get(), clear);
-    immediate->OMSetRenderTargets(1, renderTargetView_.GetAddressOf(), nullptr);
-    const double aspect = static_cast<double>(frame->width) / qMax(1, frame->height);
-    const double widgetAspect = static_cast<double>(qMax(1, width())) / qMax(1, height());
-    D3D11_VIEWPORT viewport{};
-    if (widgetAspect > aspect) {
-        viewport.Height = static_cast<float>(qMax(1, height()));
-        viewport.Width = static_cast<float>(viewport.Height * aspect);
-        viewport.TopLeftX = (static_cast<float>(width()) - viewport.Width) * 0.5f;
-    } else {
-        viewport.Width = static_cast<float>(qMax(1, width()));
-        viewport.Height = static_cast<float>(viewport.Width / aspect);
-        viewport.TopLeftY = (static_cast<float>(height()) - viewport.Height) * 0.5f;
-    }
-    viewport.MaxDepth = 1.0f;
-    immediate->RSSetViewports(1, &viewport);
-    immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    immediate->VSSetShader(vertexShader_.Get(), nullptr, 0);
-    ID3D11PixelShader* pixelShader = pixelShader_.Get();
-    if (outputMode_ == DisplayOutput::ScRgb) {
-        if (!ensurePqScRgbShader()) {
-            return false;
-        }
-        pixelShader = pqScRgbShader_.Get();
-    }
-    immediate->PSSetShader(pixelShader, nullptr, 0);
-    ID3D11ShaderResourceView* resource = pqTextureView_.Get();
-    immediate->PSSetShaderResources(0, 1, &resource);
-    ID3D11SamplerState* sampler = sampler_.Get();
-    immediate->PSSetSamplers(0, 1, &sampler);
-    immediate->Draw(3, 0);
-    ID3D11ShaderResourceView* nullView = nullptr;
-    immediate->PSSetShaderResources(0, 1, &nullView);
-
-    const HRESULT presentResult = swapChain_->Present(1, 0);
+    QRectF source, destination;
+    videoGeometry(frame->width, frame->height, true, source, destination);
+    if (!drawTextureRegion(pqTextureView_.Get(), source, destination, TextureEncoding::Pq)) return false;
+    drawOverlay();
+    const HRESULT presentResult = present();
     if (FAILED(presentResult)) {
         setRenderError(QStringLiteral("HDR10 swap-chain present failed: %1")
                            .arg(hresultText(presentResult)));
         return false;
     }
-    renderStatus_ = outputMode_ == DisplayOutput::ScRgb
+    renderStatus_ = surfaceMode_ == DisplayOutput::ScRgb
         ? QStringLiteral("HDR scRGB frame presented (R16G16B16A16_FLOAT)")
         : QStringLiteral("HDR10 PQ frame presented (R10G10B10A2)");
     return true;
@@ -942,8 +1057,10 @@ bool D3D11VideoWidget::renderComparisonPair()
         return false;
     }
     ID3D11Device* device = context_->device();
-    if (!comparisonReferenceTexture_ || !comparisonCandidateTexture_
-        || comparisonTextureWidth_ != width || comparisonTextureHeight_ != height) {
+    const bool highDepth = comparisonReference_.format() == QImage::Format_RGBA64;
+    if (!comparisonReferenceView_ || !comparisonCandidateView_
+        || comparisonTextureWidth_ != width || comparisonTextureHeight_ != height
+        || comparisonTextureHighDepth_ != highDepth) {
         comparisonReferenceView_.Reset();
         comparisonReferenceTexture_.Reset();
         comparisonCandidateView_.Reset();
@@ -953,7 +1070,7 @@ bool D3D11VideoWidget::renderComparisonPair()
         description.Height = static_cast<UINT>(height);
         description.MipLevels = 1;
         description.ArraySize = 1;
-        description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        description.Format = highDepth ? DXGI_FORMAT_R16G16B16A16_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
         description.SampleDesc.Count = 1;
         description.Usage = D3D11_USAGE_DEFAULT;
         description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -972,45 +1089,44 @@ bool D3D11VideoWidget::renderComparisonPair()
         }
         comparisonTextureWidth_ = width;
         comparisonTextureHeight_ = height;
+        comparisonTextureHighDepth_ = highDepth;
+        comparisonReferenceUploadKey_ = comparisonCandidateUploadKey_ = 0;
     }
-    context_->immediateContext()->UpdateSubresource(
-        comparisonReferenceTexture_.Get(), 0, nullptr,
-        comparisonReference_.constBits(),
-        static_cast<UINT>(comparisonReference_.bytesPerLine()), 0);
-    context_->immediateContext()->UpdateSubresource(
-        comparisonCandidateTexture_.Get(), 0, nullptr,
-        comparisonCandidate_.constBits(),
-        static_cast<UINT>(comparisonCandidate_.bytesPerLine()), 0);
+    const auto uploadIfChanged = [this](ID3D11Texture2D* texture, const QImage& image, qint64& key) {
+        if (key == image.cacheKey()) return;
+        context_->immediateContext()->UpdateSubresource(
+            texture, 0, nullptr, image.constBits(), static_cast<UINT>(image.bytesPerLine()), 0);
+        key = image.cacheKey();
+    };
+    uploadIfChanged(comparisonReferenceTexture_.Get(), comparisonReference_, comparisonReferenceUploadKey_);
+    uploadIfChanged(comparisonCandidateTexture_.Get(), comparisonCandidate_, comparisonCandidateUploadKey_);
 
-    if (!ensureSwapChain() || !createRenderTarget()) {
-        return false;
-    }
-    const double aspect = static_cast<double>(width) / qMax(1, height);
-    const double widgetAspect = static_cast<double>(qMax(1, this->width()))
-        / qMax(1, this->height());
-    int viewportWidth = qMax(1, this->width());
-    int viewportHeight = qMax(1, this->height());
-    int viewportX = 0;
-    int viewportY = 0;
-    if (widgetAspect > aspect) {
-        viewportWidth = qRound(viewportHeight * aspect);
-        viewportX = (this->width() - viewportWidth) / 2;
-    } else {
-        viewportHeight = qRound(viewportWidth / aspect);
-        viewportY = (this->height() - viewportHeight) / 2;
-    }
-
+    // The compositor applies the two independent view transforms itself. Its
+    // result is fitted to the physical tile with the original source aspect.
+    const double aspect = static_cast<double>(width) / height;
+    const int targetWidth = surfaceSize_.width();
+    const int targetHeight = surfaceSize_.height();
+    const int viewportWidth = qBound(1, qRound(targetHeight * aspect), targetWidth);
+    const int viewportHeight = qBound(1, qRound(targetWidth / aspect), targetHeight);
+    const int viewportX = (targetWidth - viewportWidth) / 2;
+    const int viewportY = (targetHeight - viewportHeight) / 2;
     D3D11Compositor::Params params;
     params.mode = D3D11Compositor::fromCompareMode(comparisonMode_);
     params.wipePosition = static_cast<float>(comparisonWipePosition_);
     params.overlayOpacity = static_cast<float>(comparisonOverlayOpacity_);
     params.blinkShowCandidate = comparisonBlinkCandidate_;
-    compositor_.compose(
-        context_->immediateContext(), comparisonReferenceView_.Get(),
-        comparisonCandidateView_.Get(), renderTargetView_.Get(),
-        params,
-        viewportX, viewportY, viewportWidth, viewportHeight);
-    const HRESULT presentResult = swapChain_->Present(1, 0);
+    params.referenceCrop = comparisonReferenceTransform_.normalizedCrop();
+    params.candidateCrop = comparisonCandidateTransform_.normalizedCrop();
+    const float black[4] = {0, 0, 0, 1};
+    context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), black);
+    if (!compositor_.compose(
+            context_->immediateContext(), comparisonReferenceView_.Get(),
+            comparisonCandidateView_.Get(), renderTargetView_.Get(),
+            params, viewportX, viewportY, viewportWidth, viewportHeight)) {
+        setRenderError(QStringLiteral("GPU comparison draw failed"));
+        return false;
+    }
+    const HRESULT presentResult = present();
     if (FAILED(presentResult)) {
         setRenderError(QStringLiteral("Comparison present failed: %1")
                            .arg(hresultText(presentResult)));
@@ -1030,86 +1146,145 @@ void D3D11VideoWidget::setCompositionView(
     update();
 }
 
-bool D3D11VideoWidget::ensureComposedPipeline()
+void D3D11VideoWidget::videoGeometry(int sourceWidth, int sourceHeight, bool applyViewTransform,
+                                     QRectF& source, QRectF& destination) const
 {
-    if (composedShader_ && composedParams_) {
-        return true;
+    const double w = surfaceSize_.width();
+    const double h = surfaceSize_.height();
+    const double aspect = static_cast<double>(qMax(1, sourceWidth)) / qMax(1, sourceHeight);
+    const auto view = applyViewTransform ? viewTransform_ : ViewTransform{};
+    double cropW = 1.0 / view.scale;
+    double cropH = cropW;
+    destination = QRectF(0, 0, w, h);
+    if (fillMode_) {
+        if (aspect > w / h) cropW *= w / h / aspect;
+        else cropH *= aspect / (w / h);
+    } else if (aspect > w / h) {
+        destination.setHeight(w / aspect);
+        destination.moveTop((h - destination.height()) / 2);
+    } else {
+        destination.setWidth(h * aspect);
+        destination.moveLeft((w - destination.width()) / 2);
     }
-    if (composedPipelineTried_ || !context_ || !context_->device()) {
-        return composedShader_ != nullptr;
-    }
-    composedPipelineTried_ = true;
-    if (!createSoftwarePipeline()) {
-        return false;
-    }
-    Microsoft::WRL::ComPtr<ID3DBlob> byteCode;
-    Microsoft::WRL::ComPtr<ID3DBlob> errors;
-    if (FAILED(D3DCompile(
-            kComposedShader, sizeof(kComposedShader) - 1, "Composed.hlsl", nullptr, nullptr,
-            "PSComposed", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
-            byteCode.GetAddressOf(), errors.GetAddressOf()))) {
-        return false;
-    }
-    if (FAILED(context_->device()->CreatePixelShader(
-            byteCode->GetBufferPointer(), byteCode->GetBufferSize(), nullptr,
-            composedShader_.GetAddressOf()))) {
-        return false;
-    }
-    D3D11_BUFFER_DESC description{};
-    description.ByteWidth = 16;
-    description.Usage = D3D11_USAGE_DYNAMIC;
-    description.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    description.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    return SUCCEEDED(context_->device()->CreateBuffer(
-        &description, nullptr, composedParams_.GetAddressOf()));
+    source = QRectF(qBound(0.0, 0.5 + view.panX - cropW / 2, 1.0 - cropW),
+                    qBound(0.0, 0.5 + view.panY - cropH / 2, 1.0 - cropH), cropW, cropH);
+}
+
+bool D3D11VideoWidget::drawTextureRegion(ID3D11ShaderResourceView* view, const QRectF& source,
+                                         const QRectF& destination, TextureEncoding encoding)
+{
+    if (!view || !ensureTexturePipeline()) return false;
+    auto* shader = textureShader(encoding);
+    if (!shader) return false;
+    auto* immediate = context_->immediateContext();
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(immediate->Map(textureParams_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+    const float params[8] = {
+        static_cast<float>(source.x()), static_cast<float>(source.y()),
+        static_cast<float>(source.width()), static_cast<float>(source.height()),
+        encoding == TextureEncoding::SdrHud ? 1.0f : 0.0f};
+    std::memcpy(mapped.pData, params, sizeof(params));
+    immediate->Unmap(textureParams_.Get(), 0);
+
+    D3D11_VIEWPORT viewport{};
+    viewport.TopLeftX = static_cast<float>(destination.x());
+    viewport.TopLeftY = static_cast<float>(destination.y());
+    viewport.Width = static_cast<float>(destination.width());
+    viewport.Height = static_cast<float>(destination.height());
+    viewport.MaxDepth = 1.0f;
+    immediate->RSSetViewports(1, &viewport);
+    immediate->IASetInputLayout(nullptr);
+    immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    immediate->OMSetRenderTargets(1, renderTargetView_.GetAddressOf(), nullptr);
+    immediate->VSSetShader(vertexShader_.Get(), nullptr, 0);
+    immediate->PSSetShader(shader, nullptr, 0);
+    immediate->PSSetShaderResources(0, 1, &view);
+    ID3D11SamplerState* sampler = sampler_.Get();
+    immediate->PSSetSamplers(0, 1, &sampler);
+    ID3D11Buffer* buffer = textureParams_.Get();
+    immediate->PSSetConstantBuffers(0, 1, &buffer);
+    immediate->Draw(3, 0);
+    ID3D11ShaderResourceView* nullView = nullptr;
+    immediate->PSSetShaderResources(0, 1, &nullView);
+    return true;
 }
 
 bool D3D11VideoWidget::renderCompositionView()
 {
-    if (!compositionActive_ || !compositionView_ || !context_
-        || !context_->immediateContext()) {
-        return false;
-    }
-    if (!ensureComposedPipeline() || !ensureSwapChain() || !createRenderTarget()) {
-        return false;
-    }
-    ID3D11DeviceContext* immediate = context_->immediateContext();
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(immediate->Map(composedParams_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        return false;
-    }
-    const float rect[4] = {
-        static_cast<float>(compositionRect_.x()),
-        static_cast<float>(compositionRect_.y()),
-        static_cast<float>(compositionRect_.width()),
-        static_cast<float>(compositionRect_.height())};
-    std::memcpy(mapped.pData, rect, sizeof(rect));
-    immediate->Unmap(composedParams_.Get(), 0);
-
-    D3D11_VIEWPORT viewport{};
-    viewport.Width = static_cast<float>(qMax(1, width()));
-    viewport.Height = static_cast<float>(qMax(1, height()));
-    viewport.MaxDepth = 1.0f;
-    immediate->RSSetViewports(1, &viewport);
-    immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    immediate->OMSetRenderTargets(1, renderTargetView_.GetAddressOf(), nullptr);
-    immediate->VSSetShader(vertexShader_.Get(), nullptr, 0);
-    immediate->PSSetShader(composedShader_.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* view = compositionView_.Get();
-    immediate->PSSetShaderResources(0, 1, &view);
-    ID3D11SamplerState* sampler = sampler_.Get();
-    immediate->PSSetSamplers(0, 1, &sampler);
-    ID3D11Buffer* buffer = composedParams_.Get();
-    immediate->PSSetConstantBuffers(0, 1, &buffer);
-    immediate->Draw(3, 0);
-    if (FAILED(swapChain_->Present(1, 0))) {
-        return false;
-    }
+    if (!drawTextureRegion(compositionView_.Get(), compositionRect_,
+            QRectF(QPointF(0, 0), QSizeF(surfaceSize_)), TextureEncoding::SdrVideo)
+        || FAILED(present())) return false;
     renderStatus_ = QStringLiteral("Composition region presented");
     return true;
 }
 
+bool D3D11VideoWidget::renderNativeSdrPreview()
+{
+    const QSize previewSize = currentFrame_->nativeSdrPreviewSize;
+    // A display-sized preview is already tone-mapped for this exact content
+    // box; draw it 1:1 instead of cropping and resampling it again.
+    const bool contentSized = previewSize.isValid()
+        && previewSize != QSize(currentFrame_->width, currentFrame_->height);
+    QRectF source, destination;
+    videoGeometry(currentFrame_->width, currentFrame_->height, !contentSized, source, destination);
+    if (contentSized) source = QRectF(0, 0, 1, 1);
+    const float black[] = {0, 0, 0, 1};
+    context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), black);
+    if (!drawTextureRegion(currentFrame_->nativeSdrPreview.get(), source, destination,
+                           TextureEncoding::SdrVideo)) return false;
+    drawOverlay();
+    static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+    QElapsedTimer presentTimer;
+    if (trace) presentTimer.start();
+    // Experimental: let DWM choose the latest submitted SDR preview at vblank.
+    static const bool unpaced = qEnvironmentVariableIntValue("VCS_NATIVE_PRESENT_IMMEDIATE") == 1;
+    const HRESULT presentResult = present(unpaced ? 0 : 1);
+    if (FAILED(presentResult)) return false;
+    if (presentTimer.isValid() && presentResult == S_OK) {
+        const auto waitUs = static_cast<long long>(presentTimer.nsecsElapsed() / 1000);
+        qInfo("VCS_PRESENT native %lld %lld", static_cast<long long>(currentFrame_->timelinePtsUs), waitUs);
+        DXGI_FRAME_STATISTICS stats{};
+        UINT submitted = 0;
+        if (swapChain_->GetLastPresentCount(&submitted) == S_OK
+            && swapChain_->GetFrameStatistics(&stats) == S_OK) {
+            qInfo("VCS_DXGI_STATS %u %u %u", submitted, stats.PresentCount, stats.PresentRefreshCount);
+        }
+    }
+    renderStatus_ = QStringLiteral("Native libplacebo D3D11 preview presented");
+    return true;
+}
+
 bool D3D11VideoWidget::readBackBuffer(QImage& image)
+{
+    image = {};
+    if (captureImage_ || !isVisible()) return false;
+    // Flip discard invalidates the presented buffer. Capture on demand before
+    // Present, under paintEvent's lock; normal playback performs no readback.
+    captureImage_ = &image;
+    repaint();
+    captureImage_ = nullptr;
+    return !image.isNull();
+}
+
+HRESULT D3D11VideoWidget::present(UINT interval)
+{
+    if (captureImage_) captureBackBuffer(*captureImage_);
+    static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+    QElapsedTimer timer;
+    if (trace) timer.start();
+    // Never block the UI thread inside the shared context lock. With several
+    // flip-model chains a blocking Present can stall decoding for a whole
+    // vblank each; leaving the frame in the back buffer is enough.
+    HRESULT result = swapChain_->Present(interval, DXGI_PRESENT_DO_NOT_WAIT);
+    if (result == DXGI_ERROR_WAS_STILL_DRAWING) result = S_FALSE;
+    if (trace) {
+        qInfo("VCS_TILE_PRESENT %s %lld", qPrintable(labelPrefix_),
+              static_cast<long long>(timer.nsecsElapsed() / 1000));
+    }
+    return result;
+}
+
+bool D3D11VideoWidget::captureBackBuffer(QImage& image)
 {
     image = {};
     if (!swapChain_ || !context_ || !context_->device()) {
@@ -1121,6 +1296,16 @@ bool D3D11VideoWidget::readBackBuffer(QImage& image)
     }
     D3D11_TEXTURE2D_DESC description{};
     backBuffer->GetDesc(&description);
+    QImage::Format imageFormat;
+    switch (description.Format) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM: imageFormat = QImage::Format_ARGB32; break;
+    case DXGI_FORMAT_R10G10B10A2_UNORM: imageFormat = QImage::Format_BGR30; break;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: imageFormat = QImage::Format_RGBA16FPx4; break;
+    default: return false;
+    }
+    QImage result(static_cast<int>(description.Width), static_cast<int>(description.Height), imageFormat);
+    if (result.isNull()) return false;
+    description.MiscFlags = 0;
     description.Usage = D3D11_USAGE_STAGING;
     description.BindFlags = 0;
     description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -1135,12 +1320,10 @@ bool D3D11VideoWidget::readBackBuffer(QImage& image)
             staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
         return false;
     }
-    QImage result(static_cast<int>(description.Width), static_cast<int>(description.Height),
-                  QImage::Format_ARGB32);
     for (UINT y = 0; y < description.Height; ++y) {
         std::memcpy(result.scanLine(static_cast<int>(y)),
                     static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch,
-                    static_cast<size_t>(description.Width) * 4);
+                    static_cast<size_t>(result.bytesPerLine()));
     }
     context_->immediateContext()->Unmap(staging.Get(), 0);
     image = result;
@@ -1149,46 +1332,12 @@ bool D3D11VideoWidget::readBackBuffer(QImage& image)
 
 bool D3D11VideoWidget::renderSoftwareImage(const QImage& sourceImage, bool applyViewTransform)
 {
-    if (sourceImage.isNull() || !createSoftwarePipeline()) {
-        return false;
-    }
-
-    QImage image = sourceImage.format() == QImage::Format_ARGB32
+    if (sourceImage.isNull()) return false;
+    const QImage image = sourceImage.format() == QImage::Format_ARGB32
         ? sourceImage : sourceImage.convertToFormat(QImage::Format_ARGB32);
-    if (image.isNull()) {
-        return false;
-    }
+    if (image.isNull()) return false;
 
-    if (applyViewTransform && viewTransform_.scale > 1.000001) {
-        const double scale = viewTransform_.scale;
-        const int cropWidth = qMax(1, qRound(image.width() / scale));
-        const int cropHeight = qMax(1, qRound(image.height() / scale));
-        const double centerX = 0.5 + viewTransform_.panX;
-        const double centerY = 0.5 + viewTransform_.panY;
-        const int left = qBound(0, qRound(centerX * image.width() - cropWidth * 0.5),
-                                qMax(0, image.width() - cropWidth));
-        const int top = qBound(0, qRound(centerY * image.height() - cropHeight * 0.5),
-                               qMax(0, image.height() - cropHeight));
-        image = image.copy(QRect(left, top, cropWidth, cropHeight));
-    }
-
-    // Fill mode crops the frame to the widget aspect instead of letterboxing it.
-    if (fillMode_ && !image.isNull()) {
-        const double targetAspect = static_cast<double>(qMax(1, width())) / qMax(1, height());
-        const double imageAspect = static_cast<double>(image.width()) / qMax(1, image.height());
-        int croppedWidth = image.width();
-        int croppedHeight = image.height();
-        if (imageAspect > targetAspect) {
-            croppedWidth = qMax(1, qRound(image.height() * targetAspect));
-        } else {
-            croppedHeight = qMax(1, qRound(image.width() / targetAspect));
-        }
-        image = image.copy((image.width() - croppedWidth) / 2,
-                           (image.height() - croppedHeight) / 2,
-                           croppedWidth, croppedHeight);
-    }
-
-    if (!softwareTexture_ || softwareTextureWidth_ != image.width()
+    if (!softwareTextureView_ || softwareTextureWidth_ != image.width()
         || softwareTextureHeight_ != image.height()) {
         softwareTextureView_.Reset();
         softwareTexture_.Reset();
@@ -1221,39 +1370,18 @@ bool D3D11VideoWidget::renderSoftwareImage(const QImage& sourceImage, bool apply
 
     const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), clear);
-    context_->immediateContext()->OMSetRenderTargets(1, renderTargetView_.GetAddressOf(), nullptr);
-    const double aspect = static_cast<double>(image.width()) / qMax(1, image.height());
-    const double widgetAspect = static_cast<double>(qMax(1, width())) / qMax(1, height());
-    D3D11_VIEWPORT viewport{};
-    if (widgetAspect > aspect) {
-        viewport.Height = static_cast<float>(qMax(1, height()));
-        viewport.Width = static_cast<float>(viewport.Height * aspect);
-        viewport.TopLeftX = (static_cast<float>(width()) - viewport.Width) * 0.5f;
-    } else {
-        viewport.Width = static_cast<float>(qMax(1, width()));
-        viewport.Height = static_cast<float>(viewport.Width / aspect);
-        viewport.TopLeftY = (static_cast<float>(height()) - viewport.Height) * 0.5f;
-    }
-    viewport.MinDepth = 0.0f;
-    viewport.MaxDepth = 1.0f;
-    context_->immediateContext()->RSSetViewports(1, &viewport);
-    context_->immediateContext()->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context_->immediateContext()->VSSetShader(vertexShader_.Get(), nullptr, 0);
-    context_->immediateContext()->PSSetShader(pixelShader_.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* resourceView = softwareTextureView_.Get();
-    context_->immediateContext()->PSSetShaderResources(0, 1, &resourceView);
-    ID3D11SamplerState* sampler = sampler_.Get();
-    context_->immediateContext()->PSSetSamplers(0, 1, &sampler);
-    context_->immediateContext()->Draw(3, 0);
-    ID3D11ShaderResourceView* nullView = nullptr;
-    context_->immediateContext()->PSSetShaderResources(0, 1, &nullView);
-
+    QRectF source, destination;
+    videoGeometry(image.width(), image.height(), applyViewTransform, source, destination);
+    if (!drawTextureRegion(softwareTextureView_.Get(), source, destination, TextureEncoding::SdrVideo)) return false;
     drawOverlay();
 
-    const HRESULT presentResult = swapChain_->Present(1, 0);
+    const HRESULT presentResult = present();
     if (FAILED(presentResult)) {
         setRenderError(QStringLiteral("Swap-chain present failed: %1").arg(hresultText(presentResult)));
         return false;
+    }
+    if (currentFrame_ && currentFrame_->toneMapped && qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1) {
+        qInfo("VCS_PRESENT upload %lld", static_cast<long long>(currentFrame_->timelinePtsUs));
     }
     renderStatus_ = QStringLiteral("Software frame uploaded to D3D11 texture");
     return true;
@@ -1265,8 +1393,8 @@ bool D3D11VideoWidget::ensureVideoProcessor(
     if (videoProcessor_ && processorWidth_ == static_cast<int>(sourceDescription.Width)
         && processorHeight_ == static_cast<int>(sourceDescription.Height)
         && processorFormat_ == sourceDescription.Format
-        && processorOutputWidth_ == qMax(1, width())
-        && processorOutputHeight_ == qMax(1, height())) {
+        && processorOutputWidth_ == surfaceSize_.width()
+        && processorOutputHeight_ == surfaceSize_.height()) {
         return true;
     }
 
@@ -1290,8 +1418,8 @@ bool D3D11VideoWidget::ensureVideoProcessor(
     contentDescription.InputWidth = sourceDescription.Width;
     contentDescription.InputHeight = sourceDescription.Height;
     contentDescription.OutputFrameRate = {60, 1};
-    contentDescription.OutputWidth = static_cast<UINT>(qMax(1, width()));
-    contentDescription.OutputHeight = static_cast<UINT>(qMax(1, height()));
+    contentDescription.OutputWidth = static_cast<UINT>(surfaceSize_.width());
+    contentDescription.OutputHeight = static_cast<UINT>(surfaceSize_.height());
     contentDescription.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
 
     result = videoDevice_->CreateVideoProcessorEnumerator(
@@ -1326,8 +1454,8 @@ bool D3D11VideoWidget::ensureVideoProcessor(
 
     processorWidth_ = static_cast<int>(sourceDescription.Width);
     processorHeight_ = static_cast<int>(sourceDescription.Height);
-    processorOutputWidth_ = qMax(1, width());
-    processorOutputHeight_ = qMax(1, height());
+    processorOutputWidth_ = surfaceSize_.width();
+    processorOutputHeight_ = surfaceSize_.height();
     processorFormat_ = sourceDescription.Format;
     Q_UNUSED(sourceTexture);
     return true;
@@ -1335,7 +1463,7 @@ bool D3D11VideoWidget::ensureVideoProcessor(
 
 bool D3D11VideoWidget::renderHardwareFrame(const AVFrame* frame)
 {
-    if (!frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0]) {
+    if (!frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0] || frame->width <= 0 || frame->height <= 0) {
         return false;
     }
 
@@ -1381,51 +1509,17 @@ bool D3D11VideoWidget::renderHardwareFrame(const AVFrame* frame)
         return false;
     }
 
-    const double cropScale = viewTransform_.scale;
-    const LONG cropWidth = qMax<LONG>(1, static_cast<LONG>(frame->width / cropScale));
-    const LONG cropHeight = qMax<LONG>(1, static_cast<LONG>(frame->height / cropScale));
-    const double centerX = 0.5 + viewTransform_.panX;
-    const double centerY = 0.5 + viewTransform_.panY;
-    const LONG cropLeft = qBound<LONG>(0L,
-        static_cast<LONG>(qRound(centerX * frame->width - cropWidth * 0.5)),
-        qMax<LONG>(0L, static_cast<LONG>(frame->width) - cropWidth));
-    const LONG cropTop = qBound<LONG>(0L,
-        static_cast<LONG>(qRound(centerY * frame->height - cropHeight * 0.5)),
-        qMax<LONG>(0L, static_cast<LONG>(frame->height) - cropHeight));
-    RECT sourceRect{cropLeft, cropTop, cropLeft + cropWidth, cropTop + cropHeight};
-    if (fillMode_) {
-        // Crop the source to the widget aspect so the destination can fill the
-        // whole tile without black letterbox bars.
-        const double targetAspect = static_cast<double>(qMax(1, width())) / qMax(1, height());
-        LONG sourceWidthRect = sourceRect.right - sourceRect.left;
-        LONG sourceHeightRect = sourceRect.bottom - sourceRect.top;
-        if (sourceWidthRect > 0 && sourceHeightRect > 0) {
-            const double sourceAspectRect = static_cast<double>(sourceWidthRect) / sourceHeightRect;
-            if (sourceAspectRect > targetAspect) {
-                const LONG croppedWidth = static_cast<LONG>(qRound(sourceHeightRect * targetAspect));
-                sourceRect.left += (sourceWidthRect - croppedWidth) / 2;
-                sourceRect.right = sourceRect.left + croppedWidth;
-            } else {
-                const LONG croppedHeight = static_cast<LONG>(qRound(sourceWidthRect / targetAspect));
-                sourceRect.top += (sourceHeightRect - croppedHeight) / 2;
-                sourceRect.bottom = sourceRect.top + croppedHeight;
-            }
-        }
-    }
-    const double sourceAspect = static_cast<double>(frame->width) / qMax(1, frame->height);
-    const double widgetAspect = static_cast<double>(qMax(1, width())) / qMax(1, height());
-    RECT destinationRect{};
-    if (fillMode_) {
-        destinationRect = {0, 0, width(), height()};
-    } else if (widgetAspect > sourceAspect) {
-        const LONG destinationWidth = static_cast<LONG>(height() * sourceAspect);
-        destinationRect = {(width() - destinationWidth) / 2, 0,
-                           (width() + destinationWidth) / 2, height()};
-    } else {
-        const LONG destinationHeight = static_cast<LONG>(width() / sourceAspect);
-        destinationRect = {0, (height() - destinationHeight) / 2,
-                           width(), (height() + destinationHeight) / 2};
-    }
+    QRectF source, destination;
+    videoGeometry(frame->width, frame->height, true, source, destination);
+    const auto toRect = [](const QRectF& r, int w, int h) {
+        const int left = qBound(0, qRound(r.left()), w - 1);
+        const int top = qBound(0, qRound(r.top()), h - 1);
+        return RECT{left, top, qBound(left + 1, qRound(r.right()), w),
+                    qBound(top + 1, qRound(r.bottom()), h)};
+    };
+    const RECT sourceRect = toRect(QRectF(source.x() * frame->width, source.y() * frame->height,
+        source.width() * frame->width, source.height() * frame->height), frame->width, frame->height);
+    const RECT destinationRect = toRect(destination, surfaceSize_.width(), surfaceSize_.height());
     videoContext_->VideoProcessorSetStreamFrameFormat(
         videoProcessor_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
     videoContext_->VideoProcessorSetStreamSourceRect(
@@ -1491,7 +1585,7 @@ bool D3D11VideoWidget::renderHardwareFrame(const AVFrame* frame)
 
     drawOverlay();
 
-    result = swapChain_->Present(1, 0);
+    result = present();
     if (FAILED(result)) {
         setRenderError(QStringLiteral("Swap-chain present failed: %1").arg(hresultText(result)));
         return false;

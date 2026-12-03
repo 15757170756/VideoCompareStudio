@@ -30,6 +30,12 @@ try {
         throw "FAIL  $message"
     }
     Wait-For { (Element 'Source B position') -and (Element ('GPU decode ' + [char]0x00B7 + ' D3D11VA')) } 'Both source controls loaded'
+    (Range A).SetValue(25000)
+    Invoke-Button 'Next frame A'
+    Wait-For {
+        $positionA = (Range A).Current.Value
+        $positionA -gt 25000 -and $positionA -lt 26000 -and (Range B).Current.Value -eq 0
+    } 'Immediate step after seek uses the new A frame without moving B'
     (Range A).SetValue(50000)
     Wait-For { (Range A).Current.Value -ge 50000 -and (Range B).Current.Value -eq 0 -and (Element 'Rejoin master A').Current.IsEnabled } 'Seek A to midpoint without moving B'
     $a = (Range A).Current.Value

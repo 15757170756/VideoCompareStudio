@@ -110,13 +110,13 @@ QImage CompareEngine::composeLinearDifference(
     return output;
 }
 
-QImage CompareEngine::composeLinearDifference16(
+static QImage difference16(
     const QImage& reference,
     const QImage& candidate,
     double differenceGain,
     const ViewTransform& referenceView,
     const ViewTransform& candidateView,
-    DifferenceStats* statistics)
+    CompareEngine::DifferenceStats* statistics, bool makeImage)
 {
     if (reference.format() != QImage::Format_RGBA64
         || candidate.format() != QImage::Format_RGBA64) {
@@ -143,7 +143,11 @@ QImage CompareEngine::composeLinearDifference16(
     }
 
     const QSize size = a.size();
-    QImage output(size, QImage::Format_ARGB32);
+    QImage output;
+    if (makeImage) {
+        output = QImage(size, QImage::Format_ARGB32);
+        if (output.isNull()) return {};
+    }
     const double gain = qBound(0.1, differenceGain, 32.0);
     double sumAbs = 0.0;
     double sumSquared = 0.0;
@@ -151,7 +155,7 @@ QImage CompareEngine::composeLinearDifference16(
     for (int y = 0; y < size.height(); ++y) {
         const auto* pa = reinterpret_cast<const QRgba64*>(a.constScanLine(y));
         const auto* pb = reinterpret_cast<const QRgba64*>(b.constScanLine(y));
-        auto* po = reinterpret_cast<QRgb*>(output.scanLine(y));
+        auto* po = makeImage ? reinterpret_cast<QRgb*>(output.scanLine(y)) : nullptr;
         for (int x = 0; x < size.width(); ++x) {
             const quint16 ac[3] = {pa[x].red(), pa[x].green(), pa[x].blue()};
             const quint16 bc[3] = {pb[x].red(), pb[x].green(), pb[x].blue()};
@@ -163,9 +167,9 @@ QImage CompareEngine::composeLinearDifference16(
                 sumAbs += difference;
                 sumSquared += difference * difference;
                 ++samples;
-                out[channel] = qRound(255.0 * linearToSrgb(difference * gain));
+                if (po) out[channel] = qRound(255.0 * linearToSrgb(difference * gain));
             }
-            po[x] = qRgb(out[0], out[1], out[2]);
+            if (po) po[x] = qRgb(out[0], out[1], out[2]);
         }
     }
     if (statistics) {
@@ -175,6 +179,22 @@ QImage CompareEngine::composeLinearDifference16(
         statistics->psnrDb = mse > 1e-12 ? 10.0 * std::log10(1.0 / mse) : 99.0;
     }
     return output;
+}
+
+QImage CompareEngine::composeLinearDifference16(
+    const QImage& reference, const QImage& candidate, double differenceGain,
+    const ViewTransform& referenceView, const ViewTransform& candidateView, DifferenceStats* statistics)
+{
+    return difference16(reference, candidate, differenceGain, referenceView, candidateView, statistics, true);
+}
+
+CompareEngine::DifferenceStats CompareEngine::computeLinearDifferenceStats16(
+    const QImage& reference, const QImage& candidate,
+    const ViewTransform& referenceView, const ViewTransform& candidateView)
+{
+    DifferenceStats stats;
+    difference16(reference, candidate, 1.0, referenceView, candidateView, &stats, false);
+    return stats;
 }
 
 CompareEngine::DifferenceStats CompareEngine::computeLinearDifferenceStats(

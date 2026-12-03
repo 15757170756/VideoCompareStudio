@@ -1,6 +1,11 @@
 #include "render/d3d11_context.h"
 
+#ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
+#include "render/placebo_d3d11_input.h"
+#endif
+
 #include <array>
+#include <QElapsedTimer>
 
 #include <dxgi1_2.h>
 #include <dxgi1_6.h>
@@ -30,8 +35,45 @@ void D3D11Context::ffmpegUnlockImmediateContext(void* context)
     self->immediateContextMutex_.unlock();
 }
 
+bool D3D11Context::renderNativeHdrPreview(const AVFrame* frame, ID3D11Texture2D* target,
+                                         bool& vividStatisticsUsed)
+{
+    vividStatisticsUsed = false;
+#ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
+    if (!frame || !target || !device_) return false;
+    static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+    static const bool authored = qEnvironmentVariableIntValue("VCS_HDR10PLUS_AUTHORED_CURVE") == 1;
+    static const bool vivid = qEnvironmentVariableIntValue("VCS_CUVA_SCENE_STATISTICS") == 1;
+    QElapsedTimer timer;
+    if (trace) timer.start();
+    qint64 lockUs = 0;
+    bool ok;
+    {
+        const std::lock_guard lock(immediateContextMutex_);
+        if (trace) lockUs = timer.nsecsElapsed() / 1000;
+        if (!nativeHdrPreview_) nativeHdrPreview_ = vcs_placebo_d3d11_create(device_.Get());
+        ok = vcs_placebo_d3d11_render(nativeHdrPreview_, frame, target, authored, vivid, &vividStatisticsUsed);
+    }
+    if (trace) {
+        const auto totalUs = timer.nsecsElapsed() / 1000;
+        if (totalUs >= 10000) qInfo("VCS_PLACEBO_SLOW lock_us=%lld call_us=%lld",
+            static_cast<long long>(lockUs), static_cast<long long>(totalUs - lockUs));
+    }
+    return ok;
+#else
+    Q_UNUSED(frame);
+    Q_UNUSED(target);
+    return false;
+#endif
+}
+
 void D3D11Context::releaseHardwareDeviceContext()
 {
+#ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
+    const std::lock_guard lock(immediateContextMutex_);
+    vcs_placebo_d3d11_destroy(nativeHdrPreview_);
+    nativeHdrPreview_ = nullptr;
+#endif
     if (ffmpegHardwareDeviceContext_) {
         av_buffer_unref(&ffmpegHardwareDeviceContext_);
     }
@@ -150,6 +192,16 @@ bool D3D11Context::initialize()
     // Decoder surfaces are D3D11 video-decoder resources. The video processor
     // consumes them directly through an input view; no shader-resource bind is needed.
     d3d11Context->BindFlags = D3D11_BIND_DECODER;
+    // Opt-in for the libplacebo interop work. Leave current video processor
+    // allocations unchanged by default; unsupported drivers may reject the
+    // combined bind flags and then use the existing software fallback.
+    if (qEnvironmentVariableIntValue("VCS_D3D11_SHADER_SURFACES") == 1
+#ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
+        || qEnvironmentVariableIntValue("VCS_NATIVE_PLACEBO_D3D11") == 1
+#endif
+    ) {
+        d3d11Context->BindFlags |= D3D11_BIND_SHADER_RESOURCE;
+    }
     d3d11Context->lock = &D3D11Context::ffmpegLockImmediateContext;
     d3d11Context->unlock = &D3D11Context::ffmpegUnlockImmediateContext;
     d3d11Context->lock_ctx = this;
@@ -211,7 +263,7 @@ D3D_FEATURE_LEVEL D3D11Context::featureLevel() const
     return featureLevel_;
 }
 
-QString D3D11Context::displayHdrInfo(bool* hdrAvailable) const
+QString D3D11Context::displayHdrInfo(bool* hdrAvailable, HMONITOR monitor) const
 {
     if (hdrAvailable) *hdrAvailable = false;
     if (!device_) {
@@ -226,9 +278,16 @@ QString D3D11Context::displayHdrInfo(bool* hdrAvailable) const
         return QStringLiteral("Display: unknown (no DXGI adapter)");
     }
     Microsoft::WRL::ComPtr<IDXGIOutput> output;
-    if (FAILED(adapter->EnumOutputs(0, output.GetAddressOf()))) {
-        return QStringLiteral("Display: no attached output");
+    bool found = false;
+    for (UINT index = 0; SUCCEEDED(adapter->EnumOutputs(index, output.ReleaseAndGetAddressOf())); ++index) {
+        DXGI_OUTPUT_DESC desc{};
+        if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop
+            && (!monitor || desc.Monitor == monitor)) {
+            found = true;
+            break;
+        }
     }
+    if (!found) return QStringLiteral("Display: no matching attached output");
     Microsoft::WRL::ComPtr<IDXGIOutput6> output6;
     if (FAILED(output.As(&output6))) {
         return QStringLiteral("Display: HDR query unavailable");

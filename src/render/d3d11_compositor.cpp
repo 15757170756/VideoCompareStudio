@@ -24,6 +24,8 @@ cbuffer CompositeParams : register(b0) {
     int mode;
     int blinkCandidate;
     float3 padding;
+    float4 referenceCrop;
+    float4 candidateCrop;
 };
 
 float3 SrgbToLinear(float3 c) {
@@ -52,8 +54,8 @@ float4 PSGrid(VSOutput input) : SV_TARGET {
 }
 
 float4 PSComposite(VSOutput input) : SV_TARGET {
-    float4 a = referenceTexture.Sample(linearSampler, input.uv);
-    float4 b = candidateTexture.Sample(linearSampler, input.uv);
+    float4 a = referenceTexture.Sample(linearSampler, referenceCrop.xy + input.uv * referenceCrop.zw);
+    float4 b = candidateTexture.Sample(linearSampler, candidateCrop.xy + input.uv * candidateCrop.zw);
     if (mode == 0 || mode == 1) {
         return input.uv.x < splitPosition ? a : b;
     }
@@ -269,7 +271,7 @@ bool D3D11Compositor::createShaders(QString* error)
     }
 
     D3D11_BUFFER_DESC constantDescription{};
-    constantDescription.ByteWidth = 32;
+    constantDescription.ByteWidth = 64;
     constantDescription.Usage = D3D11_USAGE_DYNAMIC;
     constantDescription.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     constantDescription.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -433,13 +435,16 @@ bool D3D11Compositor::compose(
         int mode;
         int blink;
         float padding[3];
+        std::array<float, 4> referenceCrop;
+        std::array<float, 4> candidateCrop;
     } constants{
         qBound(0.0f, params.wipePosition, 1.0f),
         qBound(0.0f, params.overlayOpacity, 1.0f),
         params.differenceGain,
         static_cast<int>(params.mode),
         params.blinkShowCandidate ? 1 : 0,
-        {0.0f, 0.0f, 0.0f}};
+        {0.0f, 0.0f, 0.0f}, params.referenceCrop, params.candidateCrop};
+    static_assert(sizeof(Constants) == 64);
     std::memcpy(mapped.pData, &constants, sizeof(constants));
     context->Unmap(constants_.Get(), 0);
 

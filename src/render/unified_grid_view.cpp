@@ -48,19 +48,34 @@ void UnifiedGridView::layoutForCount(int count, int& columns, int& rows)
     }
 }
 
-void UnifiedGridView::setTileCount(int count)
+void UnifiedGridView::setSoloTile(int slot)
 {
-    tileCount_ = qBound(1, count, 8);
+    soloTile_ = slot >= 0 && slot < tileCount_ ? slot : -1;
     update();
 }
 
-void UnifiedGridView::setTileHardwareFrame(int slot, const AVFrame* frame)
+void UnifiedGridView::setTileCount(int count)
+{
+    const int nextCount = qBound(1, count, 8);
+    for (int slot = nextCount; slot < tileCount_; ++slot) {
+        clearTile(slot);
+        setTileLabel(slot, {});
+    }
+    if (comparisonSlot_ >= nextCount) clearComparison();
+    tileCount_ = nextCount;
+    if (soloTile_ >= tileCount_) soloTile_ = -1;
+    update();
+}
+
+void UnifiedGridView::setTileHardwareFrame(int slot, std::shared_ptr<const AVFrame> frame)
 {
     if (slot < 0 || slot >= static_cast<int>(hardwareTextures_.size())) {
         return;
     }
+    gpuPreviews_[slot].Reset();
     if (!frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0]) {
         hardwareTextures_[slot].Reset();
+        hardwareFrames_[slot].reset();
         update();
         return;
     }
@@ -69,8 +84,20 @@ void UnifiedGridView::setTileHardwareFrame(int slot, const AVFrame* frame)
         reinterpret_cast<uintptr_t>(frame->data[1]));
     hardwareWidths_[slot] = frame->width;
     hardwareHeights_[slot] = frame->height;
+    hardwareFrames_[slot] = std::move(frame);
     images_[slot] = {};
     update();
+}
+
+void UnifiedGridView::setTileGpuPreview(int slot, ID3D11ShaderResourceView* view, int width, int height)
+{
+    if (slot < 0 || slot >= static_cast<int>(gpuPreviews_.size())) return;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> retained(view);
+    clearTile(slot);
+    if (retained && width > 0 && height > 0) {
+        gpuPreviews_[slot] = retained;
+        gpuPreviewSizes_[slot] = QSize(width, height);
+    }
 }
 
 void UnifiedGridView::setTileImage(int slot, const QImage& image)
@@ -79,12 +106,14 @@ void UnifiedGridView::setTileImage(int slot, const QImage& image)
         return;
     }
     hardwareTextures_[slot].Reset();
+    hardwareFrames_[slot].reset();
+    gpuPreviews_[slot].Reset();
     images_[slot] = image.format() == QImage::Format_ARGB32
         ? image : image.convertToFormat(QImage::Format_ARGB32);
-    textureWidths_[slot] = 0;
-    textureHeights_[slot] = 0;
-    textures_[slot].Reset();
-    views_[slot].Reset();
+    if (images_[slot].isNull()) {
+        clearTile(slot);
+        return;
+    }
     update();
 }
 
@@ -95,6 +124,8 @@ void UnifiedGridView::clearTile(int slot)
     }
     images_[slot] = {};
     hardwareTextures_[slot].Reset();
+    hardwareFrames_[slot].reset();
+    gpuPreviews_[slot].Reset();
     textures_[slot].Reset();
     views_[slot].Reset();
     textureWidths_[slot] = 0;
@@ -107,6 +138,7 @@ void UnifiedGridView::setTileLabel(int slot, const QString& text)
     if (slot < 0 || slot >= static_cast<int>(labels_.size())) {
         return;
     }
+    if (labels_[slot] == text) return;
     labels_[slot] = text;
     labelImages_[slot] = {};
     labelTextures_[slot].Reset();
@@ -118,17 +150,22 @@ void UnifiedGridView::setTileLabel(int slot, const QString& text)
 
 void UnifiedGridView::setComparisonPair(
     int slot, const QImage& reference, const QImage& candidate,
-    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate)
+    int mode, double wipePosition, double overlayOpacity, bool blinkShowCandidate,
+    ViewTransform referenceView, ViewTransform candidateView)
 {
+    comparisonReferenceTransform_ = referenceView;
+    comparisonCandidateTransform_ = candidateView;
     if (slot < 0 || reference.isNull() || candidate.isNull()) {
         clearComparison();
         return;
     }
     comparisonSlot_ = slot;
-    comparisonReference_ = reference.format() == QImage::Format_ARGB32
-        ? reference : reference.convertToFormat(QImage::Format_ARGB32);
-    comparisonCandidate_ = candidate.format() == QImage::Format_ARGB32
-        ? candidate : candidate.convertToFormat(QImage::Format_ARGB32);
+    const bool highDepth = D3D11Compositor::fromCompareMode(mode) == D3D11Compositor::Mode::Difference
+        && reference.format() == QImage::Format_RGBA64 && candidate.format() == QImage::Format_RGBA64
+        && reference.size() == candidate.size();
+    const auto format = highDepth ? QImage::Format_RGBA64 : QImage::Format_ARGB32;
+    comparisonReference_ = reference.convertToFormat(format);
+    comparisonCandidate_ = candidate.convertToFormat(format);
     if (comparisonCandidate_.size() != comparisonReference_.size()) {
         comparisonCandidate_ = comparisonCandidate_.scaled(
             comparisonReference_.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
@@ -145,6 +182,11 @@ void UnifiedGridView::clearComparison()
     comparisonSlot_ = -1;
     comparisonReference_ = {};
     comparisonCandidate_ = {};
+    comparisonReferenceView_.Reset();
+    comparisonCandidateView_.Reset();
+    comparisonReferenceTexture_.Reset();
+    comparisonCandidateTexture_.Reset();
+    comparisonTextureWidth_ = comparisonTextureHeight_ = 0;
     update();
 }
 
@@ -218,7 +260,7 @@ int UnifiedGridView::tileAt(const QPoint& position) const
 {
     int columns = 1;
     int rows = 1;
-    layoutForCount(tileCount_, columns, rows);
+    if (soloTile_ < 0) layoutForCount(tileCount_, columns, rows);
     const int cellWidth = qMax(1, width() / columns);
     const int cellHeight = qMax(1, height() / rows);
     const int column = position.x() / cellWidth;
@@ -321,11 +363,20 @@ void UnifiedGridView::mouseReleaseEvent(QMouseEvent* event)
 
 bool UnifiedGridView::ensureSwapChain()
 {
+    RECT client{};
+    if (!context_ || !context_->device() || !GetClientRect(reinterpret_cast<HWND>(winId()), &client)) return false;
+    const QSize physical(client.right - client.left, client.bottom - client.top);
+    if (physical.isEmpty()) return false;
     if (swapChain_) {
+        if (swapChainClientSize_ == physical) return true;
+        context_->immediateContext()->OMSetRenderTargets(0, nullptr, nullptr);
+        renderTargetView_.Reset();
+        if (FAILED(swapChain_->ResizeBuffers(0, physical.width(), physical.height(), DXGI_FORMAT_UNKNOWN, 0))) {
+            status_ = QStringLiteral("Unified grid: swap-chain resize failed");
+            return false;
+        }
+        swapChainClientSize_ = physical;
         return true;
-    }
-    if (!context_ || !context_->device() || width() <= 0 || height() <= 0) {
-        return false;
     }
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
     Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
@@ -338,8 +389,8 @@ bool UnifiedGridView::ensureSwapChain()
         return false;
     }
     DXGI_SWAP_CHAIN_DESC1 description{};
-    description.Width = static_cast<UINT>(width());
-    description.Height = static_cast<UINT>(height());
+    description.Width = static_cast<UINT>(physical.width());
+    description.Height = static_cast<UINT>(physical.height());
     description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     description.SampleDesc.Count = 1;
     description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -353,6 +404,7 @@ bool UnifiedGridView::ensureSwapChain()
         status_ = QStringLiteral("Unified grid: swap-chain creation failed");
         return false;
     }
+    swapChainClientSize_ = physical;
     return true;
 }
 
@@ -379,7 +431,7 @@ bool UnifiedGridView::ensureTexture(int slot, const QImage& image)
     if (image.isNull() || !context_ || !context_->device()) {
         return false;
     }
-    if (textures_[slot] && textureWidths_[slot] == image.width()
+    if (views_[slot] && textureWidths_[slot] == image.width()
         && textureHeights_[slot] == image.height()) {
         return true;
     }
@@ -401,6 +453,7 @@ bool UnifiedGridView::ensureTexture(int slot, const QImage& image)
         status_ = QStringLiteral("Unified grid: tile texture creation failed");
         return false;
     }
+    uploadedImageKeys_[slot] = 0;
     textureWidths_[slot] = image.width();
     textureHeights_[slot] = image.height();
     return true;
@@ -432,6 +485,15 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
     std::vector<D3D11Compositor::TileInput> tiles;
     tiles.reserve(static_cast<std::size_t>(tileCount_));
     for (int slot = 0; slot < tileCount_; ++slot) {
+        if (soloTile_ >= 0 && slot != soloTile_) continue;
+        if (gpuPreviews_[slot]) {
+            const auto size = gpuPreviewSizes_[slot];
+            tiles.push_back({gpuPreviews_[slot].Get(), nullptr, false, size.width(), size.height(),
+                             static_cast<float>(viewTransforms_[slot].scale),
+                             static_cast<float>(viewTransforms_[slot].panX),
+                             static_cast<float>(viewTransforms_[slot].panY)});
+            continue;
+        }
         if (hardwareTextures_[slot]) {
             ID3D11ShaderResourceView* converted = nullptr;
             int convertedWidth = 0;
@@ -456,9 +518,12 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
             tiles.push_back({});
             continue;
         }
-        context_->immediateContext()->UpdateSubresource(
-            textures_[slot].Get(), 0, nullptr, image.constBits(),
-            static_cast<UINT>(image.bytesPerLine()), 0);
+        if (uploadedImageKeys_[slot] != image.cacheKey()) {
+            context_->immediateContext()->UpdateSubresource(
+                textures_[slot].Get(), 0, nullptr, image.constBits(),
+                static_cast<UINT>(image.bytesPerLine()), 0);
+            uploadedImageKeys_[slot] = image.cacheKey();
+        }
         tiles.push_back({views_[slot].Get(), nullptr, false, image.width(), image.height(),
                          static_cast<float>(viewTransforms_[slot].scale),
                          static_cast<float>(viewTransforms_[slot].panX),
@@ -467,19 +532,20 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
 
     int columns = 1;
     int rows = 1;
-    layoutForCount(tileCount_, columns, rows);
+    if (soloTile_ < 0) layoutForCount(tileCount_, columns, rows);
     const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), clear);
     compositor_.composeGrid(context_->immediateContext(), tiles, columns, rows,
-                            renderTargetView_.Get(), width(), height());
+                            renderTargetView_.Get(), swapChainClientSize_.width(), swapChainClientSize_.height());
 
     // Optional comparison override for one cell (Wipe/Overlay/Difference/...).
-    if (comparisonSlot_ >= 0 && comparisonSlot_ < tileCount_
+    if (soloTile_ < 0 && comparisonSlot_ >= 0 && comparisonSlot_ < tileCount_
         && !comparisonReference_.isNull() && !comparisonCandidate_.isNull()) {
         const int refWidth = comparisonReference_.width();
         const int refHeight = comparisonReference_.height();
-        if (!comparisonReferenceTexture_ || comparisonTextureWidth_ != refWidth
-            || comparisonTextureHeight_ != refHeight) {
+        const bool highDepth = comparisonReference_.format() == QImage::Format_RGBA64;
+        if (!comparisonReferenceView_ || !comparisonCandidateView_ || comparisonTextureWidth_ != refWidth
+            || comparisonTextureHeight_ != refHeight || comparisonTextureHighDepth_ != highDepth) {
             comparisonReferenceTexture_.Reset();
             comparisonReferenceView_.Reset();
             comparisonCandidateTexture_.Reset();
@@ -489,7 +555,7 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
             description.Height = static_cast<UINT>(refHeight);
             description.MipLevels = 1;
             description.ArraySize = 1;
-            description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            description.Format = highDepth ? DXGI_FORMAT_R16G16B16A16_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
             description.SampleDesc.Count = 1;
             description.Usage = D3D11_USAGE_DEFAULT;
             description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -505,19 +571,21 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
                     comparisonCandidateView_.GetAddressOf()))) {
                 comparisonTextureWidth_ = refWidth;
                 comparisonTextureHeight_ = refHeight;
+                comparisonTextureHighDepth_ = highDepth;
+                comparisonReferenceUploadKey_ = comparisonCandidateUploadKey_ = 0;
             }
         }
-        if (comparisonReferenceTexture_ && comparisonCandidateTexture_) {
-            context_->immediateContext()->UpdateSubresource(
-                comparisonReferenceTexture_.Get(), 0, nullptr,
-                comparisonReference_.constBits(),
-                static_cast<UINT>(comparisonReference_.bytesPerLine()), 0);
-            context_->immediateContext()->UpdateSubresource(
-                comparisonCandidateTexture_.Get(), 0, nullptr,
-                comparisonCandidate_.constBits(),
-                static_cast<UINT>(comparisonCandidate_.bytesPerLine()), 0);
-            const int cellWidth = qMax(1, width() / columns);
-            const int cellHeight = qMax(1, height() / rows);
+        if (comparisonReferenceView_ && comparisonCandidateView_) {
+            const auto uploadIfChanged = [this](ID3D11Texture2D* texture, const QImage& image, qint64& key) {
+                if (key == image.cacheKey()) return;
+                context_->immediateContext()->UpdateSubresource(
+                    texture, 0, nullptr, image.constBits(), static_cast<UINT>(image.bytesPerLine()), 0);
+                key = image.cacheKey();
+            };
+            uploadIfChanged(comparisonReferenceTexture_.Get(), comparisonReference_, comparisonReferenceUploadKey_);
+            uploadIfChanged(comparisonCandidateTexture_.Get(), comparisonCandidate_, comparisonCandidateUploadKey_);
+            const int cellWidth = qMax(1, swapChainClientSize_.width() / columns);
+            const int cellHeight = qMax(1, swapChainClientSize_.height() / rows);
             const int column = comparisonSlot_ % columns;
             const int row = comparisonSlot_ / columns;
             int viewX = column * cellWidth;
@@ -538,6 +606,8 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
             params.wipePosition = static_cast<float>(comparisonWipe_);
             params.overlayOpacity = static_cast<float>(comparisonOpacity_);
             params.blinkShowCandidate = comparisonBlink_;
+            params.referenceCrop = comparisonReferenceTransform_.normalizedCrop();
+            params.candidateCrop = comparisonCandidateTransform_.normalizedCrop();
             compositor_.compose(context_->immediateContext(), comparisonReferenceView_.Get(),
                                 comparisonCandidateView_.Get(), renderTargetView_.Get(),
                                 params, viewX, viewY, viewWidth, viewHeight);
@@ -546,9 +616,10 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
 
     // HUD labels: rendered with QPainter into an RGBA image, uploaded and drawn
     // as an alpha-blended quad at the top of each cell.
-    const int cellWidth = qMax(1, width() / columns);
-    const int cellHeight = qMax(1, height() / rows);
+    const int cellWidth = qMax(1, swapChainClientSize_.width() / columns);
+    const int cellHeight = qMax(1, swapChainClientSize_.height() / rows);
     for (int slot = 0; slot < tileCount_; ++slot) {
+        if (soloTile_ >= 0 && slot != soloTile_) continue;
         if (labels_[slot].isEmpty()) {
             continue;
         }
@@ -577,25 +648,26 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
             description.ArraySize = 1;
             description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
             description.SampleDesc.Count = 1;
-            description.Usage = D3D11_USAGE_DEFAULT;
+            description.Usage = D3D11_USAGE_IMMUTABLE;
             description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA initial{};
+            initial.pSysMem = labelImages_[slot].constBits();
+            initial.SysMemPitch = static_cast<UINT>(labelImages_[slot].bytesPerLine());
             if (SUCCEEDED(context_->device()->CreateTexture2D(
-                    &description, nullptr, labelTextures_[slot].GetAddressOf()))
+                    &description, &initial, labelTextures_[slot].GetAddressOf()))
                 && SUCCEEDED(context_->device()->CreateShaderResourceView(
                     labelTextures_[slot].Get(), nullptr,
                     labelViews_[slot].GetAddressOf()))) {
                 labelWidths_[slot] = labelImages_[slot].width();
                 labelHeights_[slot] = labelImages_[slot].height();
+            } else {
+                labelTextures_[slot].Reset();
+                labelViews_[slot].Reset();
+                continue;
             }
         }
-        if (!labelTextures_[slot]) {
-            continue;
-        }
-        context_->immediateContext()->UpdateSubresource(
-            labelTextures_[slot].Get(), 0, nullptr, labelImages_[slot].constBits(),
-            static_cast<UINT>(labelImages_[slot].bytesPerLine()), 0);
-        const int column = slot % columns;
-        const int row = slot / columns;
+        const int column = soloTile_ >= 0 ? 0 : slot % columns;
+        const int row = soloTile_ >= 0 ? 0 : slot / columns;
         const int labelX = column * cellWidth
             + qMax(2, (cellWidth - labelWidths_[slot]) / 2);
         const int labelY = row * cellHeight + 4;
@@ -604,7 +676,19 @@ void UnifiedGridView::paintEvent(QPaintEvent*)
                                 labelWidths_[slot], labelHeights_[slot]);
     }
 
-    swapChain_->Present(1, 0);
+    {
+        static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+        QElapsedTimer timer;
+        if (trace) timer.start();
+        const HRESULT presentResult = swapChain_->Present(1, 0);
+        if (trace) {
+            qInfo("VCS_UNIFIED_PRESENT %lld", static_cast<long long>(timer.nsecsElapsed() / 1000));
+        }
+        if (FAILED(presentResult)) {
+            status_ = QStringLiteral("Unified grid: present failed");
+            return;
+        }
+    }
     status_ = QStringLiteral("Unified grid: %1 tiles, %2x%3").arg(tileCount_).arg(columns).arg(rows);
 }
 

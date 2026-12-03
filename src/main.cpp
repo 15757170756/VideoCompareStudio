@@ -12,6 +12,8 @@
 #include <QVector>
 
 #include <cmath>
+#include <cstring>
+#include <memory>
 
 namespace {
 
@@ -30,22 +32,23 @@ bool readArgumentValue(
 
 int main(int argc, char* argv[])
 {
-    QApplication app(argc, argv);
-    app.setWindowIcon(QIcon(QStringLiteral(":/resources/app_icon.png")));
+    bool headless = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--export-out") == 0) { headless = true; break; }
+    }
+    std::unique_ptr<QCoreApplication> app;
+    if (headless) {
+        app = std::make_unique<QCoreApplication>(argc, argv);
+    } else {
+        auto gui = std::make_unique<QApplication>(argc, argv);
+        gui->setWindowIcon(QIcon(QStringLiteral(":/resources/app_icon.png")));
+        app = std::move(gui);
+    }
     QCoreApplication::setApplicationName("VideoCompare Studio");
     QCoreApplication::setOrganizationName("VideoCompareStudio");
 
     vcs::FFmpegRuntime ffmpeg;
     const bool ffmpegReady = ffmpeg.initialize();
-
-    vcs::D3D11Context d3d11;
-    d3d11.initialize();
-
-    vcs::MainWindow window(
-        ffmpeg.versionString(),
-        ffmpegReady,
-        &d3d11
-    );
 
     // Optional command line sources: VideoCompareStudio.exe clipA.mp4 clipB.mp4
     // --slot N <file> loads a file into a specific one-based slot (growing the
@@ -68,10 +71,15 @@ int main(int argc, char* argv[])
     double exportStart = 0.0;
     double exportEnd = 2.0;
     double exportFps = 0.0;
+    double exportRefOffset = 0.0;
+    double exportCandOffset = 0.0;
     int exportMode = static_cast<int>(vcs::CompareMode::Wipe);
     int exportMaxDimension = 1280;
     QString argumentError;
 
+    const QStringList modeNames{
+        QStringLiteral("grid"), QStringLiteral("split"), QStringLiteral("wipe"),
+        QStringLiteral("overlay"), QStringLiteral("blink"), QStringLiteral("difference")};
     const QStringList arguments = QCoreApplication::arguments();
     for (int index = 1; index < arguments.size(); ++index) {
         const QString argument = arguments[index];
@@ -91,10 +99,7 @@ int main(int argc, char* argv[])
         }
         if (argument == QStringLiteral("--compare-mode") && index + 1 < arguments.size()) {
             const QString value = arguments[++index].toLower();
-            const QStringList names{
-                QStringLiteral("grid"), QStringLiteral("split"), QStringLiteral("wipe"),
-                QStringLiteral("overlay"), QStringLiteral("blink"), QStringLiteral("difference")};
-            compareMode = names.indexOf(value);
+            compareMode = modeNames.indexOf(value);
             if (compareMode < 0) {
                 QTextStream(stderr) << "Unknown --compare-mode value: " << value << '\n';
                 return 1;
@@ -111,7 +116,9 @@ int main(int argc, char* argv[])
             || argument == QStringLiteral("--export-start")
             || argument == QStringLiteral("--export-end")
             || argument == QStringLiteral("--export-mode")
-            || argument == QStringLiteral("--export-fps")
+            || argument == QStringLiteral("--export-ref-offset")
+             || argument == QStringLiteral("--export-cand-offset")
+             || argument == QStringLiteral("--export-fps")
             || argument == QStringLiteral("--export-max-dimension")) {
             exportRequested = true;
             QString value;
@@ -127,7 +134,9 @@ int main(int argc, char* argv[])
                 exportCandidate = value;
             } else if (argument == QStringLiteral("--export-start")
                        || argument == QStringLiteral("--export-end")
-                       || argument == QStringLiteral("--export-fps")) {
+                       || argument == QStringLiteral("--export-ref-offset")
+             || argument == QStringLiteral("--export-cand-offset")
+             || argument == QStringLiteral("--export-fps")) {
                 bool ok = false;
                 const double parsed = value.toDouble(&ok);
                 if (!ok || !std::isfinite(parsed)) {
@@ -140,11 +149,18 @@ int main(int argc, char* argv[])
                 } else if (argument == QStringLiteral("--export-end")) {
                     exportEnd = parsed;
                 } else {
-                    exportFps = parsed;
+                    if (argument == QStringLiteral("--export-ref-offset")) exportRefOffset = parsed;
+                    else if (argument == QStringLiteral("--export-cand-offset")) exportCandOffset = parsed;
+                    else exportFps = parsed;
                 }
             } else {
                 bool ok = false;
-                const int parsed = value.toInt(&ok);
+                int parsed = value.toInt(&ok);
+                if (argument == QStringLiteral("--export-mode")) {
+                    if (!ok) parsed = modeNames.indexOf(value.toLower());
+                    ok = parsed > static_cast<int>(vcs::CompareMode::Grid)
+                        && parsed < modeNames.size();
+                }
                 if (!ok) {
                     argumentError = QStringLiteral("Invalid mode for %1: %2")
                                         .arg(argument, value);
@@ -211,14 +227,26 @@ int main(int argc, char* argv[])
         request.startSeconds = exportStart;
         request.endSeconds = exportEnd;
         request.outputFps = exportFps;
+        request.referenceOffsetSeconds = exportRefOffset;
+        request.candidateOffsetSeconds = exportCandOffset;
         request.maxDimension = exportMaxDimension;
 
-        window.show();
-        if (!window.startCommandLineExport(request)) {
-            QTextStream(stderr) << "Could not start the command line export.\n";
+        const auto result = vcs::VideoExporter::run(request);
+        if (!result.ok) {
+            QTextStream(stderr) << result.error << '\n';
             return 1;
         }
-    } else {
+        QTextStream(stdout) << result.outputPath << '\n';
+        return 0;
+    }
+    if (headless) {
+        QTextStream(stderr) << "Invalid command line export arguments.\n";
+        return 1;
+    }
+    vcs::D3D11Context d3d11;
+    d3d11.initialize();
+    vcs::MainWindow window(ffmpeg.versionString(), ffmpegReady, &d3d11);
+    {
         window.show();
         if (hdrOutputMode > 0) {
             window.setHdrOutputMode(hdrOutputMode);
@@ -235,5 +263,5 @@ int main(int argc, char* argv[])
         }
     }
 
-    return app.exec();
+    return app->exec();
 }

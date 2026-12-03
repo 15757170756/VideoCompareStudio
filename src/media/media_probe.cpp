@@ -113,6 +113,9 @@ MediaProbeResult MediaProbe::probe(const QString& filePath) const
             const auto* record =
                 reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(side.data);
             metadata.dvProfile = record->dv_profile;
+            // Profile 5 has no backward-compatible HDR10/HLG base layer and
+            // can omit conventional CICP transfer tags entirely.
+            if (metadata.dvProfile == 5) metadata.isHdr = true;
             metadata.dvLevel = record->dv_level;
             metadata.dvCompatibilityId = record->dv_bl_signal_compatibility_id;
             metadata.dvElPresent = record->el_present_flag != 0;

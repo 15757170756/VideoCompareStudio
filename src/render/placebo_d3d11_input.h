@@ -1,0 +1,30 @@
+#pragma once
+
+#include <stdbool.h>
+#include <d3d11.h>
+
+struct AVFrame;
+struct VcsPlaceboD3D11;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// All calls must be serialized with users of the shared immediate context.
+struct VcsPlaceboD3D11 *vcs_placebo_d3d11_create(ID3D11Device *device);
+void vcs_placebo_d3d11_destroy(struct VcsPlaceboD3D11 *bridge);
+
+// Render limited-range BT.2020 HLG/PQ into a caller-owned RGBA8 render target
+// on the same device. The caller retains the frame through this call.
+// Eligible single-window HDR10+ scene luminance informs BT.2390. When
+// requested, valid authored curves instead use libplacebo's ST 2094-40 mapper.
+// Optional CUVA statistics guide BT.2390; the CUVA authored transform is not applied.
+// No CPU upload/download is performed.
+bool vcs_placebo_d3d11_render(struct VcsPlaceboD3D11 *bridge,
+                              const struct AVFrame *frame, ID3D11Texture2D *target,
+                              bool use_authored_curve, bool use_vivid_statistics,
+                              bool *vivid_statistics_used);
+
+#ifdef __cplusplus
+}
+#endif

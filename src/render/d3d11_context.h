@@ -6,6 +6,8 @@
 #include <d3d11.h>
 
 struct AVBufferRef;
+struct AVFrame;
+struct VcsPlaceboD3D11;
 
 namespace vcs {
 
@@ -27,8 +29,11 @@ public:
     // *hdrAvailable when the output currently reports an HDR colour space or
     // advertises HDR10/scRGB support. This is a capability probe, not an HDR
     // rendering path.
-    QString displayHdrInfo(bool* hdrAvailable) const;
+    QString displayHdrInfo(bool* hdrAvailable, HMONITOR monitor = nullptr) const;
     std::recursive_mutex& immediateContextMutex();
+    // Writes SDR RGB into a caller-owned target. False means use the existing HDR path.
+    bool renderNativeHdrPreview(const AVFrame* frame, ID3D11Texture2D* target,
+                                bool& vividStatisticsUsed);
 
 private:
     void releaseHardwareDeviceContext();
@@ -43,6 +48,7 @@ private:
     unsigned int adapterDeviceId_ = 0;
     QString errorString_;
     std::recursive_mutex immediateContextMutex_;
+    VcsPlaceboD3D11* nativeHdrPreview_ = nullptr;
 };
 
 } // namespace vcs

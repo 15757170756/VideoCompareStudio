@@ -4,6 +4,13 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## P0 independent review — 2026-12-02
+
+- Windows Release build and default CTest: 15/15. Release assertions are explicitly enabled; GPU capability skips are reported as skipped by CTest.
+- Real-time SDR analysis conversion now writes little-endian RGBA64. A lossless RGB10 fixture with a one-code red delta produced live Difference RGB (12,0,0), encoded MP4 RGB (9,0,0), and identical-input black. The three-code output allowance covers the 8-bit YUV encoding round trip, not input loss.
+- HDR10 and scRGB back-buffer tests cover channel order, RGB/gray patches, HDR ROI, SDR encoding, SDR comparison transitions and stale PQ rejection. Windowed per-tile and unified GPU readback tests passed at effective Qt DPR 1, 1.25, 1.5 and 2. This is a same-display test, not an OS multi-monitor DPI transition or calibrated HDR output validation.
+- HDR comparison currently requests genuine SDR decoder operands and presents to an SDR swap chain. It is not HDR-native analytic Difference.
+
 ## 1. Executive status
 
 This repository builds and runs on the target Windows machine as of 2026-11-29. The 0.3.1 Phase 3 source tree was configured, compiled, tested (7/7 CTest) and exercised with two real H.264 clips: both tiles decoded through D3D11VA and played in sync under the master clock. On 2026-11-29 the HDR preview path was extended with a real libplacebo SDR BT.709 tone map and verified against the DJI Dolby Vision Profile 8 (HLG base) sample.

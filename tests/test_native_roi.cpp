@@ -1,3 +1,4 @@
+#include "compare/compare_engine.h"
 #include "media/decoder_session.h"
 #include "media/media_probe.h"
 #include "render/d3d11_context.h"
@@ -12,6 +13,7 @@ extern "C" {
 }
 
 #include <chrono>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -32,13 +34,151 @@ vcs::DecodedFramePtr takeFrame(vcs::DecoderSession& decoder)
     throw std::runtime_error(decoder.statusMessage().toStdString());
 }
 
+void dumpPqFrame(const AVFrame* pq, const QString& dumpPath)
+{
+    QFile dump(dumpPath);
+    require(dump.open(QIODevice::WriteOnly), "could not open the HDR10 dump path");
+    const qint64 bytesPerRow = static_cast<qint64>(pq->width) * 4;
+    for (int y = 0; y < pq->height; ++y) {
+        require(dump.write(reinterpret_cast<const char*>(pq->data[0])
+                           + static_cast<qint64>(y) * pq->linesize[0], bytesPerRow) == bytesPerRow,
+                "could not write complete HDR10 frame");
+    }
+}
+
+void checkHardwareHdr(const vcs::MediaMetadata& media, const QString& dumpPath)
+{
+    vcs::D3D11Context context;
+    require(context.initialize(), "could not create D3D11 device for HDR test");
+    vcs::DecoderSession decoder;
+    decoder.setHdrOutputTarget(1);
+    require(decoder.start(media, &context), "could not start HDR hardware decoder");
+    const auto frame = takeFrame(decoder);
+    require(decoder.activeMode() == vcs::DecodeMode::HardwareD3D11VA,
+            "HDR numeric test fell back to software decode");
+    require(frame->toneMappedHdr10 && frame->nativeFrame
+                && frame->nativeFrame->format == AV_PIX_FMT_X2RGB10LE,
+            "HDR hardware preview did not produce 10-bit PQ output");
+    dumpPqFrame(frame->nativeFrame.get(), dumpPath);
+    std::cout << "PASS: D3D11VA decoded HDR and produced a 10-bit PQ dump\n";
+}
+
+void checkNativeHdrRoi(const vcs::MediaMetadata& media)
+{
+    vcs::D3D11Context context;
+    require(context.initialize(), "could not create D3D11 device for native HDR ROI");
+    vcs::DecoderSession decoder;
+    require(decoder.start(media, &context), "could not start native HDR ROI decoder");
+    const auto validateGpuFrame = [](const vcs::DecodedFramePtr& frame, QSize expected) {
+        require(frame->nativeSdrPreview && frame->softwarePreview.isNull(), "HDR ROI used a CPU preview");
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        frame->nativeSdrPreview->GetResource(resource.GetAddressOf());
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        require(SUCCEEDED(resource.As(&texture)), "HDR ROI preview was not a 2D texture");
+        D3D11_TEXTURE2D_DESC desc{};
+        texture->GetDesc(&desc);
+        require(QSize(desc.Width, desc.Height) == expected && frame->nativeSdrPreviewSize == expected,
+                "unexpected HDR ROI texture size");
+    };
+    takeFrame(decoder);
+    const qint64 target = qMin<qint64>(2'000'000, qRound64(media.durationSeconds * 500'000));
+    require(target > 0, "native HDR ROI fixture must have a usable duration");
+    decoder.seek(target);
+    const auto initial = takeFrame(decoder);
+    require(initial->timelinePtsUs >= target, "native HDR seek did not reach the requested time");
+    const QSize sourceSize(media.width, media.height);
+    validateGpuFrame(initial, sourceSize);
+    decoder.setFullResolutionPreview(true);
+    decoder.seek(initial->timelinePtsUs);
+    const auto full = takeFrame(decoder);
+    validateGpuFrame(full, QSize(media.width, media.height));
+    require(full->sourcePts == initial->sourcePts, "HDR ROI changed the paused frame");
+    decoder.setFullResolutionPreview(false);
+    decoder.seek(initial->timelinePtsUs);
+    const auto restored = takeFrame(decoder);
+    validateGpuFrame(restored, sourceSize);
+    require(restored->sourcePts == initial->sourcePts, "restoring HDR ROI changed the paused frame");
+    std::cout << "PASS: native HDR ROI keeps the source raster at the same PTS\n";
+    // Verification readback only; the production decoder path has no CPU preview.
+    const auto readPixels = [&context](const vcs::DecodedFramePtr& frame) {
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        frame->nativeSdrPreview->GetResource(resource.GetAddressOf());
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture, staging;
+        require(SUCCEEDED(resource.As(&texture)), "could not get the preview texture for verification");
+        D3D11_TEXTURE2D_DESC desc{};
+        texture->GetDesc(&desc);
+        require(desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM, "unexpected native preview format");
+        desc.BindFlags = desc.MiscFlags = 0;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        require(SUCCEEDED(context.device()->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())),
+                "could not allocate staging texture for verification");
+        QImage image(desc.Width, desc.Height, QImage::Format_RGBA8888);
+        require(!image.isNull(), "could not allocate verification image");
+        std::lock_guard lock(context.immediateContextMutex());
+        auto* immediate = context.immediateContext();
+        immediate->CopyResource(staging.Get(), texture.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        require(SUCCEEDED(immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)),
+                "could not map staging texture for verification");
+        for (int y = 0; y < image.height(); ++y) {
+            std::memcpy(image.scanLine(y), static_cast<const char*>(mapped.pData) + y * mapped.RowPitch,
+                        static_cast<size_t>(image.bytesPerLine()));
+        }
+        immediate->Unmap(staging.Get(), 0);
+        return image;
+    };
+    constexpr qint64 ordinal = 42;
+    decoder.seekToFrameIndex(ordinal);
+    const auto scanned = takeFrame(decoder);
+    validateGpuFrame(scanned, sourceSize);
+    require(scanned->displayOrdinal == ordinal, "native HDR scan returned the wrong frame ordinal");
+    decoder.seekToFrameIndex(ordinal);
+    const auto indexed = takeFrame(decoder);
+    validateGpuFrame(indexed, sourceSize);
+    require(indexed->displayOrdinal == ordinal && indexed->sourcePts == scanned->sourcePts,
+            "native HDR indexed seek did not match the scan");
+    require(readPixels(indexed) == readPixels(scanned), "native HDR indexed seek changed preview pixels");
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (decoder.statusMessage().contains(QStringLiteral("(indexed)"))) {
+            decoder.setPlaying(true);
+            for (qint64 expected = ordinal + 1; expected <= ordinal + 4; ++expected) {
+                const auto following = takeFrame(decoder);
+                require(following->displayOrdinal == expected, "absolute frame number lost after indexed seek");
+            }
+            decoder.setPlaying(false);
+            constexpr qint64 warmedOrdinal = ordinal + 3;
+            decoder.seekToFrameIndex(warmedOrdinal);
+            const auto warmed = takeFrame(decoder);
+            require(warmed->displayOrdinal == warmedOrdinal, "warmed index returned the wrong ordinal");
+            const QString warmedStatus = QStringLiteral("frame %1 (indexed)").arg(warmedOrdinal);
+            bool usedWarmedIndex = false;
+            for (int retry = 0; retry < 100; ++retry) {
+                if (decoder.statusMessage().contains(warmedStatus)) {
+                    usedWarmedIndex = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            require(usedWarmedIndex, "playback after seek did not extend the index");
+            std::cout << "PASS: native HDR indexed seek matches frame 42 at " << indexed->timelinePtsUs
+                      << " us and preserves subsequent frame numbering\n";
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    require(false, "native HDR repeated seek did not use the index");
+}
+
 void checkSoftware(const vcs::MediaMetadata& media, const QString& dumpPath = QString())
 {
     vcs::DecoderSession decoder;
     require(decoder.start(media, nullptr), "could not start software decoder");
     const auto preview = takeFrame(decoder);
     require(!preview->hardwareFrame && !preview->softwarePreview.isNull(), "expected a software preview");
-    require(preview->softwarePreview.width() <= 1280 && preview->softwarePreview.height() <= 720,
+    const QSize previewLimit = preview->toneMapped ? QSize(1920, 1080) : QSize(1280, 720);
+    require(preview->softwarePreview.width() <= previewLimit.width()
+                && preview->softwarePreview.height() <= previewLimit.height(),
             "normal software preview should stay bounded");
     require(preview->softwarePreview.size() != QSize(media.width, media.height), "fixture is too small");
     decoder.setFullResolutionPreview(true);
@@ -169,9 +309,67 @@ int main(int argc, char** argv)
         return 2;
     }
     try {
+        if (args[1] == QStringLiteral("--difference-rgb16") && args.size() == 4) {
+            const auto decode = [](const QString& path) {
+                const auto media = vcs::MediaProbe{}.probe(path);
+                require(media.ok, "could not probe Difference fixture");
+                vcs::DecoderSession decoder;
+                decoder.setAnalysisPreviewRequired(true);
+                require(decoder.start(media.metadata, nullptr), "could not start Difference decoder");
+                const auto frame = takeFrame(decoder);
+                require(frame->analysisTrueDepth && frame->analysisPreview.format() == QImage::Format_RGBA64,
+                        "real-time decoder did not produce a 16-bit analysis frame");
+                return frame->analysisPreview;
+            };
+            const auto a = decode(args[2]);
+            const auto b = decode(args[3]);
+            const auto center = a.rect().center();
+            const auto ca = a.pixelColor(center).rgba64();
+            const auto cb = b.pixelColor(center).rgba64();
+            require(ca.red() > 32000 && ca.red() < 33500 && ca.green() == cb.green() && ca.blue() == cb.blue(),
+                    "unexpected RGBA64 midpoint or non-red change");
+            require(cb.red() > ca.red() && cb.red() - ca.red() < 128, "10-bit red delta was not preserved in native byte order");
+            vcs::CompareEngine::DifferenceStats stats;
+            const auto diff = vcs::CompareEngine::composeLinearDifference16(a, b, 4.0, {}, {}, &stats);
+            require(stats.valid && !diff.isNull(), "16-bit Difference did not produce metrics and pixels");
+            const auto pixel = diff.pixelColor(center);
+            require(pixel.red() > 0 && pixel.green() == 0 && pixel.blue() == 0, "unexpected live Difference pixel");
+            std::cout << "Live Difference RGB " << pixel.red() << ',' << pixel.green() << ',' << pixel.blue() << '\n';
+            return 0;
+        }
+        if (args[1] == QStringLiteral("--reject-p5-without-rpu") && args.size() == 3) {
+            const auto source = vcs::MediaProbe{}.probe(args[2]);
+            require(source.ok && source.metadata.isHdr, "expected an HDR fixture");
+            vcs::DecoderSession decoder;
+            require(decoder.start(source.metadata, nullptr), "could not launch decoder");
+            for (int attempt = 0; attempt < 500; ++attempt) {
+                vcs::DecodedFramePtr frame;
+                require(!decoder.tryTakeNextFrame(frame), "P5 without RPU produced a visible frame");
+                if (decoder.lastError().contains(QStringLiteral("Profile 5 requires RPU tone mapping"))) {
+                    std::cout << "PASS: playback rejects the incompatible P5 base layer without RPU\n";
+                    return 0;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            throw std::runtime_error(decoder.lastError().toStdString());
+        }
+        if (args[1] == QStringLiteral("--native-hdr-roi") && args.size() == 3) {
+            const auto source = vcs::MediaProbe{}.probe(args[2]);
+            require(source.ok && source.metadata.isHdr && source.metadata.width > 1920,
+                    "expected a native HDR ROI fixture wider than 1920");
+            checkNativeHdrRoi(source.metadata);
+            return 0;
+        }
+        if (args[1] == QStringLiteral("--hdr-hardware") && args.size() == 4) {
+            const auto source = vcs::MediaProbe{}.probe(args[2]);
+            require(source.ok && source.metadata.isHdr, "could not probe HDR hardware fixture");
+            checkHardwareHdr(source.metadata, args[3]);
+            return 0;
+        }
         const auto software = vcs::MediaProbe{}.probe(args[1]);
         require(software.ok, "could not probe software fixture");
         checkSoftware(software.metadata, args.size() >= 4 ? args[3] : QString());
+        if (args.size() >= 5) checkHardwareHdr(software.metadata, args[4]);
         if (args.size() > 2) {
             const auto hardware = vcs::MediaProbe{}.probe(args[2]);
             require(hardware.ok, "could not probe hardware fixture");

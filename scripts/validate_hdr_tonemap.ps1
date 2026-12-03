@@ -20,7 +20,10 @@ param(
     [string]$Clip,
     [int]$Runs = 3,
     [int]$LaunchTimeoutSec = 40,
-    [string]$ScreenshotDir
+    [string]$ScreenshotDir,
+    [string]$ExpectedDecoderStatus,
+    [ValidateSet('sdr','hdr10','scrgb')][string]$HdrOutput,
+    [switch]$ExpectSdrDisplayFallback
 )
 
 $ErrorActionPreference = 'Stop'
@@ -150,7 +153,9 @@ if (-not (Test-Path -LiteralPath $ScreenshotDir)) { New-Item -ItemType Directory
 for ($run = 1; $run -le $Runs; $run++) {
     Write-Host ''
     Write-Host "=== HDR run $run of $Runs ===" -ForegroundColor Cyan
-    $process = Start-Process -FilePath $Exe -ArgumentList @($Clip) -PassThru
+    $launchArgs = @('"' + $Clip + '"')
+    if ($HdrOutput) { $launchArgs = @('--hdr-output', $HdrOutput) + $launchArgs }
+    $process = Start-Process -FilePath $Exe -ArgumentList $launchArgs -PassThru
     $elements = $null
     $timeElement = $null
     $deadline = (Get-Date).AddSeconds($LaunchTimeoutSec)
@@ -194,9 +199,19 @@ for ($run = 1; $run -le $Runs; $run++) {
     } else {
         Check $false 'HDR tone-map status label present'
     }
+    if ($ExpectedDecoderStatus) {
+        Check ($script:toneMapLabel -and $script:toneMapLabel.Current.Name.Contains($ExpectedDecoderStatus)) `
+            "Decoder reports expected path: $ExpectedDecoderStatus"
+    }
+    if ($ExpectSdrDisplayFallback) {
+        $fallback = Wait-Until {
+            @(Get-Elements $process.Id | Where-Object { $_.Current.Name -like '*SDR fallback*Windows HDR not active*' }).Count -gt 0
+        } 5000
+        Check ([bool]$fallback) 'Requested HDR output falls back to SDR on this display'
+    }
     $hdrInfo = $elements | Where-Object {
         $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and
-        $_.Current.Name -like '*3840*' -and $_.Current.Name -like '*HDR*'
+        $_.Current.Name -match '^\d+\D\d+.*\bfps\b.*\bHDR\b'
     } | Select-Object -First 1
     Check ([bool]$hdrInfo) 'Source tile reports HDR metadata'
 

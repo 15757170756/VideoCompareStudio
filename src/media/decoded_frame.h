@@ -6,6 +6,7 @@
 #include <memory>
 
 struct AVFrame;
+struct ID3D11ShaderResourceView;
 
 namespace vcs {
 
@@ -16,6 +17,8 @@ struct DecodedFrame {
     qint64 timelinePtsUs = 0;
     qint64 sourcePts = 0;
     qint64 decodeOrdinal = 0;
+    // Absolute display-order index, known from an origin scan or a verified PTS.
+    qint64 displayOrdinal = -1;
     int width = 0;
     int height = 0;
     int pixelFormat = -1;
@@ -28,6 +31,11 @@ struct DecodedFrame {
     // True when nativeFrame holds a 10-bit HDR10 PQ (X2RGB10LE) tone-mapped
     // frame instead of an 8-bit SDR preview.
     bool toneMappedHdr10 = false;
+    // Optional GPU-only SDR preview for the native D3D11 tone mapper.
+    std::shared_ptr<ID3D11ShaderResourceView> nativeSdrPreview;
+    QSize nativeSdrPreviewSize;
+    bool vividStatisticsUsed = false;
+    bool nativeDoviRpuUsed = false;
     QImage softwarePreview;
     // Optional 16-bit RGBA64 preview used only by high-precision Difference.
     // analysisTrueDepth is false when it was derived from an 8-bit tone map.

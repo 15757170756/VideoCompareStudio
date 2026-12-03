@@ -12,6 +12,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
 #include <libavutil/error.h>
+#include <libavutil/dovi_meta.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -69,6 +70,7 @@ public:
         const QString& path,
         double startSeconds,
         int maxDimension,
+        bool preserveDifferencePrecision,
         QString& error);
     bool frameAt(double targetSeconds, QImage& image, QString& error);
 
@@ -100,11 +102,13 @@ private:
 
     int streamIndex_ = -1;
     int maxDimension_ = 1280;
+    bool preserveDifferencePrecision_ = false;
     AVRational timeBase_{0, 1};
     qint64 originPts_ = 0;
     bool hasLastPts_ = false;
     qint64 lastPts_ = 0;
     bool hdrHint_ = false;
+    bool requiresDolbyVisionRpu_ = false;
     int sourceColorSpace_ = AVCOL_SPC_UNSPECIFIED;
     int sourcePrimaries_ = AVCOL_PRI_UNSPECIFIED;
     int sourceTransfer_ = AVCOL_TRC_UNSPECIFIED;
@@ -129,9 +133,11 @@ bool ExportSource::open(
     const QString& path,
     double startSeconds,
     int maxDimension,
+    bool preserveDifferencePrecision,
     QString& error)
 {
     close();
+    preserveDifferencePrecision_ = preserveDifferencePrecision;
     maxDimension_ = qMax(64, maxDimension);
 
     const QByteArray encodedPath = QFileInfo(path).absoluteFilePath().toUtf8();
@@ -205,7 +211,11 @@ bool ExportSource::open(
     sourceTransfer_ = parameters->color_trc;
     sourceRange_ = parameters->color_range;
     sourceChromaLocation_ = static_cast<int>(parameters->chroma_location);
-    hdrHint_ = HdrToneMapper::isHdrTransfer(parameters->color_trc);
+    const auto* dovi = av_packet_side_data_get(parameters->coded_side_data,
+        parameters->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+    requiresDolbyVisionRpu_ = dovi && dovi->data && dovi->size >= sizeof(AVDOVIDecoderConfigurationRecord)
+        && reinterpret_cast<const AVDOVIDecoderConfigurationRecord*>(dovi->data)->dv_profile == 5;
+    hdrHint_ = requiresDolbyVisionRpu_ || HdrToneMapper::isHdrTransfer(parameters->color_trc);
     originPts_ = stream_->start_time != AV_NOPTS_VALUE ? stream_->start_time : 0;
 
     const AVRational averageRate = stream_->avg_frame_rate;
@@ -423,9 +433,10 @@ bool ExportSource::convertFrame(
         return false;
     }
 
+    const bool highPrecision = preserveDifferencePrecision_ && !toneMapped;
     sws_ = sws_getCachedContext(
         sws_, frame->width, frame->height, sourceFormat,
-        target.width(), target.height(), AV_PIX_FMT_BGRA,
+        target.width(), target.height(), highPrecision ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA,
         SWS_BILINEAR | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
     if (!sws_) {
         error = QStringLiteral("sws_getCachedContext failed for %1x%2 format %3.")
@@ -455,7 +466,7 @@ bool ExportSource::convertFrame(
     sws_setColorspaceDetails(
         sws_, coefficients, sourceRange, coefficients, 1, 0, 1 << 16, 1 << 16);
 
-    QImage output(target, QImage::Format_ARGB32);
+    QImage output(target, highPrecision ? QImage::Format_RGBA64 : QImage::Format_ARGB32);
     if (output.isNull()) {
         error = QStringLiteral("Could not allocate a %1x%2 preview image.")
                     .arg(target.width())
@@ -526,7 +537,11 @@ bool ExportSource::produceMore(QString& error)
             return !ready_.empty();
         }
 
-        if (toneMapper_ && frameNeedsToneMap(rawFrame_)) {
+        if (requiresDolbyVisionRpu_ && !av_frame_get_side_data(rawFrame_, AV_FRAME_DATA_DOVI_METADATA)) {
+            error = QStringLiteral("Dolby Vision Profile 5 frame is missing parsed RPU metadata; no compatible base layer.");
+            return false;
+        }
+        if (requiresDolbyVisionRpu_ || frameNeedsToneMap(rawFrame_)) {
             if (!ensureToneMapper(rawFrame_, error)) {
                 return false;
             }
@@ -1008,17 +1023,24 @@ VideoExportResult VideoExporter::run(
         return fail(QStringLiteral("The output folder does not exist: %1")
                         .arg(outputInfo.absolutePath()));
     }
-    if (!(request.endSeconds > request.startSeconds)) {
+    if (!std::isfinite(request.referenceOffsetSeconds) || !std::isfinite(request.candidateOffsetSeconds)) {
+        return fail(QStringLiteral("Source alignment offsets must be finite."));
+    }
+    const double start = std::max({0.0, request.startSeconds, -request.referenceOffsetSeconds, -request.candidateOffsetSeconds});
+    if (!(request.endSeconds > start)) {
         return fail(QStringLiteral("The export end time must be after the start time."));
     }
 
     ExportSource reference;
     ExportSource candidate;
     QString error;
-    if (!reference.open(request.referencePath, request.startSeconds, request.maxDimension, error)) {
+    const bool preserveDifferencePrecision = request.mode == CompareMode::Difference;
+    if (!reference.open(request.referencePath, start + request.referenceOffsetSeconds, request.maxDimension,
+                        preserveDifferencePrecision, error)) {
         return fail(QStringLiteral("Reference: %1").arg(error));
     }
-    if (!candidate.open(request.candidatePath, request.startSeconds, request.maxDimension, error)) {
+    if (!candidate.open(request.candidatePath, start + request.candidateOffsetSeconds, request.maxDimension,
+                        preserveDifferencePrecision, error)) {
         return fail(QStringLiteral("Candidate: %1").arg(error));
     }
 
@@ -1036,13 +1058,13 @@ VideoExportResult VideoExporter::run(
     }
     fps = av_q2d(fpsRational);
 
-    const double start = qMax(0.0, request.startSeconds);
+
     double end = request.endSeconds;
     if (reference.durationSeconds() > 0.0) {
-        end = qMin(end, reference.durationSeconds());
+        end = qMin(end, reference.durationSeconds() - request.referenceOffsetSeconds);
     }
     if (candidate.durationSeconds() > 0.0) {
-        end = qMin(end, candidate.durationSeconds());
+        end = qMin(end, candidate.durationSeconds() - request.candidateOffsetSeconds);
     }
     if (!(end > start + 1e-6)) {
         return fail(QStringLiteral(
@@ -1051,11 +1073,11 @@ VideoExportResult VideoExporter::run(
 
     QImage referenceFrame;
     QImage candidateFrame;
-    if (!reference.frameAt(start, referenceFrame, error)) {
+    if (!reference.frameAt(start + request.referenceOffsetSeconds, referenceFrame, error)) {
         return fail(QStringLiteral("Reference: %1").arg(error));
     }
     error.clear();
-    if (!candidate.frameAt(start, candidateFrame, error)) {
+    if (!candidate.frameAt(start + request.candidateOffsetSeconds, candidateFrame, error)) {
         return fail(QStringLiteral("Candidate: %1").arg(error));
     }
     if (referenceFrame.isNull() || candidateFrame.isNull()) {
@@ -1079,20 +1101,25 @@ VideoExportResult VideoExporter::run(
         const double target = start + static_cast<double>(frameIndex) / fps;
         if (frameIndex > 0) {
             error.clear();
-            if (!reference.frameAt(target, referenceFrame, error)) {
+            if (!reference.frameAt(target + request.referenceOffsetSeconds, referenceFrame, error)) {
                 return fail(QStringLiteral("Reference: %1").arg(error));
             }
             error.clear();
-            if (!candidate.frameAt(target, candidateFrame, error)) {
+            if (!candidate.frameAt(target + request.candidateOffsetSeconds, candidateFrame, error)) {
                 return fail(QStringLiteral("Candidate: %1").arg(error));
             }
         }
 
         QImage composed;
         if (request.mode == CompareMode::Difference) {
-            composed = CompareEngine::composeLinearDifference(
+            composed = CompareEngine::composeLinearDifference16(
                 referenceFrame, candidateFrame, request.differenceGain,
                 request.referenceView, request.candidateView);
+            if (composed.isNull()) {
+                composed = CompareEngine::composeLinearDifference(
+                    referenceFrame, candidateFrame, request.differenceGain,
+                    request.referenceView, request.candidateView);
+            }
         } else if (request.mode == CompareMode::Blink) {
             // Match the preview's 500 ms flicker cadence on the export timeline.
             const bool showCandidate =

@@ -59,6 +59,36 @@ add_library(vcs_ffmpeg INTERFACE)
 target_include_directories(vcs_ffmpeg INTERFACE "${FFMPEG_INCLUDE_DIR}")
 target_link_libraries(vcs_ffmpeg INTERFACE ${FFMPEG_LIBRARIES})
 
+# Optional native-D3D11 interop probe. Keep the normal player build and its
+# dependencies unchanged until the native rendering path is wired into playback.
+set(VCS_PLACEBO_SOURCE_DIR "" CACHE PATH "libplacebo source tree for the D3D11 interop probe")
+set(VCS_PLACEBO_BUILD_DIR "" CACHE PATH "Clang/Meson D3D11 libplacebo build tree")
+set(VCS_PLACEBO_RUNTIME_DIR "" CACHE PATH "Directory containing shaderc and SPIRV-Cross DLLs")
+set(VCS_PLACEBO_TEST_CLIPS "" CACHE STRING "Semicolon-separated HLG/PQ files for interop CTest")
+if(VCS_PLACEBO_BUILD_DIR)
+    enable_language(C)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR "Use a separate Ninja build with clang.exe and clang++.exe for the libplacebo probe")
+    endif()
+    if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR "Set CMAKE_C_COMPILER to clang.exe for the libplacebo probe")
+    endif()
+    if(NOT EXISTS "${VCS_PLACEBO_SOURCE_DIR}/src/include/libplacebo/d3d11.h"
+       OR NOT EXISTS "${VCS_PLACEBO_BUILD_DIR}/src/include/libplacebo/config.h")
+        message(FATAL_ERROR "Set VCS_PLACEBO_SOURCE_DIR and VCS_PLACEBO_BUILD_DIR to the source and built libplacebo trees")
+    endif()
+    find_library(VCS_PLACEBO_LIBRARY NAMES libplacebo placebo
+        PATHS "${VCS_PLACEBO_BUILD_DIR}/src" NO_DEFAULT_PATH REQUIRED)
+    add_library(vcs_placebo_d3d11 STATIC src/render/placebo_d3d11_input.c)
+    set_target_properties(vcs_placebo_d3d11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON AUTOMOC OFF)
+    target_include_directories(vcs_placebo_d3d11 PUBLIC src PRIVATE
+        "${VCS_PLACEBO_SOURCE_DIR}/src/include" "${VCS_PLACEBO_BUILD_DIR}/src/include")
+    target_link_libraries(vcs_placebo_d3d11 PRIVATE vcs_ffmpeg "${VCS_PLACEBO_LIBRARY}")
+    add_executable(probe_placebo_d3d11 tests/probe_placebo_d3d11.c)
+    set_target_properties(probe_placebo_d3d11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON AUTOMOC OFF)
+    target_link_libraries(probe_placebo_d3d11 PRIVATE vcs_placebo_d3d11 vcs_ffmpeg)
+endif()
+
 add_library(vcs_core STATIC
     src/media/ffmpeg_runtime.cpp
     src/media/media_probe.cpp
@@ -87,6 +117,11 @@ target_link_libraries(vcs_core
         dxguid
         d3dcompiler
 )
+
+if(TARGET vcs_placebo_d3d11)
+    target_link_libraries(vcs_core PRIVATE vcs_placebo_d3d11)
+    target_compile_definitions(vcs_core PRIVATE VCS_HAVE_NATIVE_PLACEBO_D3D11=1)
+endif()
 
 target_compile_definitions(vcs_core PUBLIC
     NOMINMAX
@@ -137,6 +172,53 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(TARGET probe_placebo_d3d11)
+        set(VCS_PLACEBO_AUTHORED_CURVE_CLIP "" CACHE FILEPATH "Optional HDR10+ fixture with an authored curve in its first frame")
+        set(_interop_index 0)
+        set(_interop_tests)
+        foreach(clip IN LISTS VCS_PLACEBO_TEST_CLIPS)
+            if(NOT IS_ABSOLUTE "${clip}" OR NOT EXISTS "${clip}")
+                message(FATAL_ERROR "Interop fixture must be an existing absolute path: ${clip}")
+            endif()
+            math(EXPR _interop_index "${_interop_index} + 1")
+            set(_interop_test "placebo_d3d11_${_interop_index}")
+            add_test(NAME "${_interop_test}" COMMAND probe_placebo_d3d11 "${clip}")
+            list(APPEND _interop_tests "${_interop_test}")
+        endforeach()
+        if(VCS_PLACEBO_AUTHORED_CURVE_CLIP)
+            if(NOT IS_ABSOLUTE "${VCS_PLACEBO_AUTHORED_CURVE_CLIP}" OR NOT EXISTS "${VCS_PLACEBO_AUTHORED_CURVE_CLIP}")
+                message(FATAL_ERROR "Authored HDR10+ fixture must be an existing absolute path")
+            endif()
+            add_test(NAME placebo_d3d11_hdr10plus_curve COMMAND probe_placebo_d3d11
+                "${VCS_PLACEBO_AUTHORED_CURVE_CLIP}" 1 --require-authored-curve)
+            list(APPEND _interop_tests placebo_d3d11_hdr10plus_curve)
+        endif()
+        set(VCS_PLACEBO_VIVID_CLIP "" CACHE FILEPATH "Optional HDR Vivid fixture with scene statistics in its first frame")
+        if(VCS_PLACEBO_VIVID_CLIP)
+            if(NOT IS_ABSOLUTE "${VCS_PLACEBO_VIVID_CLIP}" OR NOT EXISTS "${VCS_PLACEBO_VIVID_CLIP}")
+                message(FATAL_ERROR "HDR Vivid fixture must be an existing absolute path")
+            endif()
+            add_test(NAME placebo_d3d11_vivid_statistics COMMAND probe_placebo_d3d11
+                "${VCS_PLACEBO_VIVID_CLIP}" 1 --require-vivid-statistics)
+            list(APPEND _interop_tests placebo_d3d11_vivid_statistics)
+        endif()
+        set(VCS_PLACEBO_DOVI_CLIP "" CACHE FILEPATH "Optional Dolby Vision fixture for native D3D11 RPU verification")
+        if(VCS_PLACEBO_DOVI_CLIP)
+            if(NOT IS_ABSOLUTE "${VCS_PLACEBO_DOVI_CLIP}" OR NOT EXISTS "${VCS_PLACEBO_DOVI_CLIP}")
+                message(FATAL_ERROR "Dolby Vision fixture must be an existing absolute path")
+            endif()
+            add_test(NAME placebo_d3d11_dovi_rpu COMMAND probe_placebo_d3d11
+                "${VCS_PLACEBO_DOVI_CLIP}" 240 --require-rpu)
+            list(APPEND _interop_tests placebo_d3d11_dovi_rpu)
+        endif()
+        foreach(_interop_test IN LISTS _interop_tests)
+            set_property(TEST "${_interop_test}" PROPERTY ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:${VCS_PLACEBO_BUILD_DIR}/src"
+                "PATH=path_list_prepend:${VCS_PLACEBO_RUNTIME_DIR}"
+                "PATH=path_list_prepend:${FFMPEG_ROOT}/bin")
+            set_tests_properties("${_interop_test}" PROPERTIES TIMEOUT 30 LABELS "d3d11;interop")
+        endforeach()
+    endif()
     add_executable(test_master_clock
         tests/test_master_clock.cpp
         src/sync/master_clock.cpp
@@ -170,6 +252,18 @@ if(BUILD_TESTING)
     # Manual media test: fixtures and a D3D11VA adapter are not required by CTest.
     add_executable(test_native_roi tests/test_native_roi.cpp)
     target_link_libraries(test_native_roi PRIVATE vcs_core)
+    if(TARGET probe_placebo_d3d11 AND VCS_PLACEBO_DOVI_CLIP)
+        add_test(NAME native_dovi_roi_seek COMMAND test_native_roi
+            --native-hdr-roi "${VCS_PLACEBO_DOVI_CLIP}")
+        set_tests_properties(native_dovi_roi_seek PROPERTIES
+            ENVIRONMENT "VCS_NATIVE_PLACEBO_D3D11=1"
+            TIMEOUT 60 LABELS "d3d11;interop")
+        set_property(TEST native_dovi_roi_seek PROPERTY ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+            "PATH=path_list_prepend:${VCS_PLACEBO_BUILD_DIR}/src"
+            "PATH=path_list_prepend:${VCS_PLACEBO_RUNTIME_DIR}"
+            "PATH=path_list_prepend:${FFMPEG_ROOT}/bin")
+    endif()
 
     add_executable(test_hdr10_present
         tests/test_hdr10_present.cpp
@@ -226,4 +320,18 @@ if(BUILD_TESTING)
     target_include_directories(test_video_tile_drop PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_video_tile_drop PRIVATE vcs_core Qt6::Widgets)
     add_test(NAME video_tile_drop COMMAND test_video_tile_drop)
+
+    # These test bodies use assert, including expressions with side effects.
+    # Keep assertions active for these targets in Release as well as Debug.
+    foreach(_target IN ITEMS test_master_clock test_roi_mapper test_pts_mapper
+            test_decode_planner test_compare_engine test_view_transform test_video_tile_drop)
+        if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+            target_compile_options(${_target} PRIVATE /UNDEBUG)
+        else()
+            target_compile_options(${_target} PRIVATE -UNDEBUG)
+        endif()
+    endforeach()
+    set_tests_properties(hdr10_present d3d11_compositor gpu_wipe_widget
+        unified_grid_widget hardware_converter composition_view PROPERTIES
+        SKIP_REGULAR_EXPRESSION "^SKIP:" SKIP_RETURN_CODE 77)
 endif()
