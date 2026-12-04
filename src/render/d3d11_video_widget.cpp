@@ -570,6 +570,27 @@ void D3D11VideoWidget::releaseSwapChain()
     immediate->Flush();
 }
 
+void D3D11VideoWidget::releasePresentation()
+{
+    setFrame({});
+    setComparisonImage({});
+    clearComparisonPair();
+    softwareTextureView_.Reset();
+    softwareTexture_.Reset();
+    pqTextureView_.Reset();
+    pqTexture_.Reset();
+    overlayTextureView_.Reset();
+    overlayTexture_.Reset();
+    comparisonReferenceView_.Reset();
+    comparisonReferenceTexture_.Reset();
+    comparisonCandidateView_.Reset();
+    comparisonCandidateTexture_.Reset();
+    if (context_ && swapChain_) {
+        const std::lock_guard lock(context_->immediateContextMutex());
+        releaseSwapChain();
+    }
+}
+
 bool D3D11VideoWidget::ensureSwapChain(DisplayOutput mode)
 {
     const QSize client = physicalClientSize();
@@ -1246,14 +1267,9 @@ bool D3D11VideoWidget::renderCompositionView()
 
 bool D3D11VideoWidget::renderNativeSdrPreview()
 {
-    const QSize previewSize = currentFrame_->nativeSdrPreviewSize;
-    // A display-sized preview is already tone-mapped for this exact content
-    // box; draw it 1:1 instead of cropping and resampling it again.
-    const bool contentSized = previewSize.isValid()
-        && previewSize != QSize(currentFrame_->width, currentFrame_->height);
     QRectF source, destination;
-    videoGeometry(currentFrame_->width, currentFrame_->height, !contentSized, source, destination);
-    if (contentSized) source = QRectF(0, 0, 1, 1);
+    // Native previews may be downscaled, but still represent the whole source.
+    videoGeometry(currentFrame_->width, currentFrame_->height, true, source, destination);
     const float black[] = {0, 0, 0, 1};
     context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), black);
     if (!drawTextureRegion(currentFrame_->nativeSdrPreview.get(), source, destination,
@@ -1295,7 +1311,8 @@ bool D3D11VideoWidget::readBackBuffer(QImage& image)
 HRESULT D3D11VideoWidget::present(UINT interval)
 {
     if (captureImage_) captureBackBuffer(*captureImage_);
-    static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+    static const int traceMode = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT");
+    const bool trace = traceMode == 1;
     QElapsedTimer timer;
     if (trace) timer.start();
     // Never block the UI thread inside the shared context lock. With several
@@ -1303,6 +1320,12 @@ HRESULT D3D11VideoWidget::present(UINT interval)
     // vblank each; leaving the frame in the back buffer is enough.
     HRESULT result = swapChain_->Present(interval, DXGI_PRESENT_DO_NOT_WAIT);
     if (result == DXGI_ERROR_WAS_STILL_DRAWING) result = S_FALSE;
+    if (traceMode != 0 && result == S_OK && currentFrame_ && !labelPrefix_.isEmpty()) {
+        const char* route = currentFrame_->nativeSdrPreview ? "native"
+            : currentFrame_->toneMapped ? "fallback" : "other";
+        qInfo("VCS_GRID_TILE %c %s %lld", labelPrefix_.front().toLatin1(), route,
+              static_cast<long long>(currentFrame_->timelinePtsUs));
+    }
     if (trace) {
         qInfo("VCS_TILE_PRESENT %s %lld", qPrintable(labelPrefix_),
               static_cast<long long>(timer.nsecsElapsed() / 1000));

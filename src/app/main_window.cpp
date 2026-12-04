@@ -1,6 +1,7 @@
 #include "app/main_window.h"
 
 #include "render/d3d11_context.h"
+#include "ui/frame_step_button.h"
 #include "ui/inspector_panel.h"
 #include "ui/media_panel.h"
 #include "ui/timeline_widget.h"
@@ -15,6 +16,7 @@ extern "C" {
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QCursor>
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
@@ -29,11 +31,13 @@ extern "C" {
 #include <QLineEdit>
 #include <QAbstractSpinBox>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPair>
 #include <QScreen>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTextStream>
 #include <QTimer>
 #include <QToolButton>
@@ -48,6 +52,8 @@ extern "C" {
 
 namespace vcs {
 namespace {
+
+constexpr int WindowedPlaybackMargin = 6;
 
 // Compact media clock for the small per-source caption under each slider.
 QString formatClock(double seconds)
@@ -131,7 +137,10 @@ MainWindow::MainWindow(
     statusBar()->showMessage(ffmpegStatus + "  |  " + d3dStatus);
 
     uiTimer_ = new QTimer(this);
-    uiTimer_->setInterval(8);
+    // A single shared present can consume the latest eligible frames from all
+    // tiles. Poll inside the 60 Hz period even when a DXGI present is retried.
+    if (unifiedGridMode_) uiTimer_->setTimerType(Qt::PreciseTimer);
+    uiTimer_->setInterval(unifiedGridMode_ ? 4 : 8);
     connect(uiTimer_, &QTimer::timeout, this, &MainWindow::updateTimeline);
     uiTimer_->start();
 }
@@ -155,7 +164,8 @@ void MainWindow::buildUi()
 {
     auto* central = new QWidget(this);
     auto* root = new QVBoxLayout(central);
-    root->setContentsMargins(6, 6, 6, 6);
+    root->setContentsMargins(QMargins(WindowedPlaybackMargin, WindowedPlaybackMargin,
+                                      WindowedPlaybackMargin, WindowedPlaybackMargin));
     root->setSpacing(4);
 
     // Compact view toolbar: collapse side panels, shrink the bottom bar or go
@@ -185,6 +195,7 @@ void MainWindow::buildUi()
         if (videoGrid_) {
             videoGrid_->setFillMode(on);
         }
+        if (unifiedGrid_) unifiedGrid_->setFillMode(on);
     });
     infoToggle_ = new QToolButton(topBar_);
     infoToggle_->setText(QStringLiteral("Info"));
@@ -196,6 +207,7 @@ void MainWindow::buildUi()
         if (videoGrid_) {
             videoGrid_->setOverlayEnabled(on);
         }
+        if (unifiedGrid_) unifiedGrid_->setOverlayEnabled(on);
     });
     exportButton_ = new QToolButton(topBar_);
     exportButton_->setText(QStringLiteral("Export…"));
@@ -280,10 +292,52 @@ void MainWindow::buildUi()
     centerSplitter->addWidget(playbackArea);
     unifiedGrid_ = new UnifiedGridView(d3d11Context_, playbackArea);
     unifiedGrid_->setVisible(false);
-    unifiedGrid_->setDropHandler([this](const QStringList& files) {
-        openMediaFiles(files);
+    unifiedGrid_->setDropHandler([this](int slot, const QStringList& files) {
+        if (slot >= 0 && files.size() == 1) {
+            loadFileIntoTile(slot, files.front());
+        } else {
+            openMediaFiles(files);
+        }
     });
     playbackLayout->addWidget(unifiedGrid_, 1);
+
+    fullscreenTransport_ = new QWidget(playbackArea);
+    fullscreenTransport_->setAttribute(Qt::WA_NativeWindow);
+    fullscreenTransport_->setAttribute(Qt::WA_StyledBackground);
+    fullscreenTransport_->setObjectName(QStringLiteral("fullscreenTransport"));
+    fullscreenTransport_->setStyleSheet(
+        "#fullscreenTransport { background: #202630; border-radius: 5px; }");
+    auto* fullscreenControls = new QHBoxLayout(fullscreenTransport_);
+    fullscreenControls->setContentsMargins(6, 5, 6, 5);
+    fullscreenControls->setSpacing(4);
+    auto fullscreenButton = [this, fullscreenControls](QStyle::StandardPixmap icon) {
+        auto* button = new QToolButton(fullscreenTransport_);
+        button->setIcon(style()->standardIcon(icon));
+        button->setFocusPolicy(Qt::NoFocus);
+        fullscreenControls->addWidget(button);
+        return button;
+    };
+    fullscreenBack_ = fullscreenButton(QStyle::SP_MediaSkipBackward);
+    fullscreenPlay_ = fullscreenButton(QStyle::SP_MediaPlay);
+    fullscreenNext_ = fullscreenButton(QStyle::SP_MediaSkipForward);
+    fullscreenFrameNumber_ = new QLabel(QStringLiteral("—"), fullscreenTransport_);
+    fullscreenFrameNumber_->setAlignment(Qt::AlignCenter);
+    fullscreenFrameNumber_->setMinimumWidth(60);
+    fullscreenFrameNumber_->setAccessibleName(QStringLiteral("Current source frame"));
+    fullscreenControls->addWidget(fullscreenFrameNumber_);
+    connectStepButton(fullscreenBack_, [this](bool repeat) {
+        stepSourceFrame(fullscreenTransportSlot_, -1, repeat);
+    });
+    connectStepButton(fullscreenNext_, [this](bool repeat) {
+        stepSourceFrame(fullscreenTransportSlot_, 1, repeat);
+    });
+    connect(fullscreenPlay_, &QToolButton::clicked, this, [this] {
+        toggleSourcePlayback(fullscreenTransportSlot_);
+    });
+    fullscreenTransport_->hide();
+    fullscreenTransportTimer_ = new QTimer(this);
+    fullscreenTransportTimer_->setInterval(30);
+    connect(fullscreenTransportTimer_, &QTimer::timeout, this, [this] { updateFullscreenTransport(); });
     centerSplitter->addWidget(inspectorScroll);
     centerSplitter->setStretchFactor(0, 1);
     centerSplitter->setSizes({1050, 340});
@@ -339,21 +393,7 @@ void MainWindow::buildUi()
         connect(position, &QSlider::valueChanged, this, [this, slot](int value) {
             seekLocalSource(slot, slotMedia_[slot].durationSeconds * value / 100000.0);
         });
-        connect(play, &QToolButton::clicked, this, [this, slot] {
-            if (!decoderStarted_[slot] || sourceStartPending_[slot]) return;
-            enterLocalSource(slot);
-            deferredLocalStep_[slot] = 0;
-            auto& clock = sourceClocks_[slot];
-            if (clock.isPlaying()) {
-                clock.pause();
-            } else {
-                if (decoders_[slot].isTerminal() && !decoders_[slot].hasQueuedFrames()) {
-                    seekLocalSource(slot, 0.0);
-                }
-                clock.play();
-            }
-            decoders_[slot].setPlaying(clock.isPlaying());
-        });
+        connect(play, &QToolButton::clicked, this, [this, slot] { toggleSourcePlayback(slot); });
         connect(sync, &QToolButton::clicked, this, [this, slot] {
             if (!sourceLocal_[slot] || !decoderStarted_[slot]) return;
             sourceLocal_[slot] = false;
@@ -365,13 +405,8 @@ void MainWindow::buildUi()
             decoders_[slot].setPlaying(masterClock_.isPlaying());
         });
         for (const auto& [control, delta] : {std::pair{back, -1}, std::pair{next, 1}}) {
-            connect(control, &QToolButton::clicked, this, [this, slot, delta] {
-                if (!decoderStarted_[slot] || sourceStartPending_[slot] || !currentFrames_[slot]) return;
-                enterLocalSource(slot);
-                sourceClocks_[slot].pause();
-                decoders_[slot].setPlaying(false);
-                deferredLocalStep_[slot] = delta;
-                dispatchLocalStep(slot);
+            connectStepButton(control, [this, slot, delta](bool repeat) {
+                stepSourceFrame(slot, delta, repeat);
             });
         }
         column->addLayout(transport);
@@ -395,15 +430,8 @@ void MainWindow::buildUi()
         inspector_->setDisplayHdrInfo(displayInfo, hdrAvailable);
     }
 
-    // Experimental unified surface: one swap chain for the whole grid.
-    // Opt-in because the UIA test/accessibility model addresses per-tile widgets.
-    if (qEnvironmentVariable("VCS_UNIFIED_GRID") == QStringLiteral("1")) {
-        unifiedGridMode_ = true;
-        unifiedGrid_->setTileCount(activeSlotCount_);
-        unifiedGrid_->setVisible(true);
-        videoGrid_->setVisible(false);
-        setWindowTitle(QStringLiteral("VideoCompare Studio — Unified Grid (experimental)"));
-    }
+    // An explicit override can select either renderer before the first source.
+    updateGridRenderer();
 
     connect(mediaPanel_, &MediaPanel::filesSelected,
             this, &MainWindow::addMediaFiles);
@@ -456,6 +484,7 @@ void MainWindow::buildUi()
             videoGrid_, &VideoGrid::resetAllViews);
     connect(inspector_, &InspectorPanel::fullResolutionRoiChanged, this, [this](bool enabled) {
         fullResolutionRoi_ = enabled;
+        if (unifiedGrid_) unifiedGrid_->setFullResolutionRoi(enabled);
     });
     connect(inspector_, &InspectorPanel::hdrSettingsChanged,
             this, &MainWindow::onHdrSettingsChanged);
@@ -491,12 +520,19 @@ void MainWindow::dispatchGlobalStep()
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
-    Q_UNUSED(watched);
+    if (fullscreenMode_ && event->type() == QEvent::MouseButtonPress
+        && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+        const auto* widget = qobject_cast<QWidget*>(watched);
+        if (widget && isAncestorOf(widget) && widget != fullscreenTransport_
+            && !fullscreenTransport_->isAncestorOf(widget)) {
+            updateFullscreenTransport(true);
+        }
+    }
 
     if (event->type() == QEvent::KeyPress) {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
         if (keyEvent->key() == Qt::Key_F11) {
-            toggleFullscreen();
+            if (!keyEvent->isAutoRepeat()) toggleFullscreen();
             return true;
         }
         if (keyEvent->key() == Qt::Key_Escape && fullscreenMode_) {
@@ -506,13 +542,26 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         // Space is the universal play/pause key in video players. Skip it while
         // a text field or spin box has focus so they keep their own Space.
         // Arrow keys step one displayed frame, the usual player mapping.
-        if ((keyEvent->key() == Qt::Key_Left || keyEvent->key() == Qt::Key_Right)
-            && !keyEvent->isAutoRepeat()) {
+        if (keyEvent->key() == Qt::Key_Left || keyEvent->key() == Qt::Key_Right) {
             QWidget* focus = QApplication::focusWidget();
             const bool editingText = qobject_cast<QLineEdit*>(focus)
                 || qobject_cast<QAbstractSpinBox*>(focus);
             if (!editingText) {
-                stepFrames(keyEvent->key() == Qt::Key_Left ? -1 : 1);
+                const int delta = keyEvent->key() == Qt::Key_Left ? -1 : 1;
+                const bool repeat = keyEvent->isAutoRepeat();
+                const int focusedSlot = fullscreenStepSlot_ >= 0 ? fullscreenStepSlot_ : appliedSoloTile_;
+                if (fullscreenMode_ && slotHasMedia(focusedSlot) && focusedSlot < activeSlotCount_) {
+                    stepSourceFrame(focusedSlot, delta, repeat);
+                } else {
+                    bool busy = false;
+                    if (repeat) {
+                        for (int slot = 0; slot < activeSlotCount_; ++slot) {
+                            busy |= slotLoaded_[slot] && decoderStarted_[slot] && !sourceLocal_[slot]
+                                && (forceNextFrame_[slot] || sourceStartPending_[slot]);
+                        }
+                    }
+                    if (!busy) stepFrames(delta);
+                }
                 return true;
             }
         }
@@ -549,6 +598,9 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         // KeyRelease may go to another application after Alt+Tab.
         shiftHeld_ = false;
         updateABSwapState();
+        fullscreenTransportSlot_ = -1;
+        fullscreenTransportReveal_.invalidate();
+        if (fullscreenTransport_) fullscreenTransport_->hide();
     }
 
     return QMainWindow::eventFilter(watched, event);
@@ -601,6 +653,34 @@ void MainWindow::enterLocalSource(int slot)
     clock.setDuration(slotMedia_[slot].durationSeconds);
     clock.seek(currentFrames_[slot] ? currentFrames_[slot]->timelinePtsUs / 1000000.0 : 0.0);
     if (masterClock_.isPlaying()) clock.play();
+}
+
+void MainWindow::toggleSourcePlayback(int slot)
+{
+    if (!slotHasMedia(slot) || !decoderStarted_[slot] || sourceStartPending_[slot]) return;
+    enterLocalSource(slot);
+    deferredLocalStep_[slot] = 0;
+    auto& clock = sourceClocks_[slot];
+    if (clock.isPlaying()) {
+        clock.pause();
+    } else {
+        if (decoders_[slot].isTerminal() && !decoders_[slot].hasQueuedFrames()) {
+            seekLocalSource(slot, 0.0);
+        }
+        clock.play();
+    }
+    decoders_[slot].setPlaying(clock.isPlaying());
+}
+
+void MainWindow::stepSourceFrame(int slot, int delta, bool repeat)
+{
+    if (!slotHasMedia(slot) || !decoderStarted_[slot] || sourceStartPending_[slot]
+        || !currentFrames_[slot] || (repeat && forceNextFrame_[slot])) return;
+    enterLocalSource(slot);
+    sourceClocks_[slot].pause();
+    decoders_[slot].setPlaying(false);
+    deferredLocalStep_[slot] = delta;
+    dispatchLocalStep(slot);
 }
 
 void MainWindow::dispatchLocalStep(int slot)
@@ -661,9 +741,17 @@ void MainWindow::updatePanelVisibility()
 void MainWindow::toggleFullscreen()
 {
     fullscreenMode_ = !fullscreenMode_;
+    const int margin = fullscreenMode_ ? 0 : WindowedPlaybackMargin;
+    centralWidget()->layout()->setContentsMargins(margin, margin, margin, margin);
+    videoGrid_->setFullscreen(fullscreenMode_);
     if (fullscreenMode_) {
         showFullScreen();
+        fullscreenTransportTimer_->start();
     } else {
+        fullscreenTransportTimer_->stop();
+        fullscreenTransport_->hide();
+        fullscreenTransportSlot_ = fullscreenStepSlot_ = -1;
+        fullscreenTransportReveal_.invalidate();
         showNormal();
     }
     updatePanelVisibility();
@@ -673,6 +761,59 @@ void MainWindow::toggleFullscreen()
     statusBar()->showMessage(
         fullscreenMode_ ? "Fullscreen playback · F11 or Esc to exit" : "Windowed mode",
         2000);
+}
+
+void MainWindow::updateFullscreenTransport(bool revealFromClick)
+{
+    if (!fullscreenMode_ || !isActiveWindow()) return;
+    QWidget* grid = unifiedGridMode_ ? static_cast<QWidget*>(unifiedGrid_) : videoGrid_;
+    const QPoint cursor = grid->mapFromGlobal(QCursor::pos());
+    if (fullscreenTransport_->isVisible()
+        && (fullscreenBack_->isDown() || fullscreenPlay_->isDown() || fullscreenNext_->isDown())) return;
+
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        if (!slotLoaded_[slot] || !decoderStarted_[slot]) continue;
+        const QRect cell = unifiedGridMode_ ? unifiedGrid_->tileRect(slot) : videoGrid_->tileRect(slot);
+        if (!cell.contains(cursor)) continue;
+        const bool bottomRow = cell.center().y() > grid->rect().center().y();
+        const int edgeDistance = bottomRow ? cell.bottom() - cursor.y() : cursor.y() - cell.top();
+        const QSize size = fullscreenTransport_->sizeHint();
+        const bool inEdgeStrip = edgeDistance <= size.height() + 20;
+        if (revealFromClick) fullscreenTransportReveal_.start();
+        const bool recentlyClicked = fullscreenTransportSlot_ == slot
+            && fullscreenTransportReveal_.isValid() && fullscreenTransportReveal_.elapsed() < 1500;
+        if (!inEdgeStrip && !revealFromClick && !recentlyClicked) break;
+
+        const bool playing = sourceLocal_[slot] ? sourceClocks_[slot].isPlaying() : masterClock_.isPlaying();
+        const auto frame = slotFrameNumber(slot);
+        fullscreenFrameNumber_->setText(frame > 0 ? QString::number(frame) : QStringLiteral("—"));
+        const auto playName = QStringLiteral("%1 source %2").arg(
+            playing ? QStringLiteral("Pause") : QStringLiteral("Play"), QString(QChar('A' + slot)));
+        if (fullscreenPlay_->accessibleName() != playName) {
+            fullscreenPlay_->setAccessibleName(playName);
+            fullscreenPlay_->setIcon(style()->standardIcon(playing ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
+        }
+        if (fullscreenTransportSlot_ != slot) {
+            fullscreenBack_->setAccessibleName(QStringLiteral("Previous frame %1").arg(QChar('A' + slot)));
+            fullscreenNext_->setAccessibleName(QStringLiteral("Next frame %1").arg(QChar('A' + slot)));
+        }
+        fullscreenTransportSlot_ = fullscreenStepSlot_ = slot;
+        const int y = bottomRow ? cell.bottom() - size.height() - 8 : cell.top() + 9;
+        const QPoint position = grid->mapTo(fullscreenTransport_->parentWidget(),
+                                            QPoint(cell.center().x() - size.width() / 2, y));
+        if (fullscreenTransport_->geometry() != QRect(position, size)) {
+            fullscreenTransport_->setGeometry(QRect(position, size));
+            fullscreenTransport_->raise();
+        }
+        if (!fullscreenTransport_->isVisible()) {
+            fullscreenTransport_->show();
+            fullscreenTransport_->raise();
+        }
+        return;
+    }
+    fullscreenTransportSlot_ = -1;
+    fullscreenTransportReveal_.invalidate();
+    fullscreenTransport_->hide();
 }
 
 void MainWindow::setCompareMode(int mode)
@@ -688,6 +829,7 @@ void MainWindow::setHdrOutputMode(int mode)
     if (inspector_) {
         inspector_->setHdrOutputAllowed(hdrOutputMode_ >= 2);
     }
+    updateGridRenderer();
     applyHdrOutputMode();
 }
 
@@ -858,7 +1000,7 @@ void MainWindow::addMediaFiles(const QStringList& paths)
     if (paths.isEmpty()) {
         return;
     }
-    if (probeWatcher_->isRunning()) {
+    if (!pendingProbeSlots_.isEmpty()) {
         statusBar()->showMessage("A media-probe task is already running. Wait for it to finish.", 3500);
         return;
     }
@@ -957,8 +1099,6 @@ void MainWindow::onMediaProbeFinished()
         forceNextFrame_[slot] = false;
         requestedStartFrames_[slot] = 0;
     }
-    pendingProbeSlots_.clear();
-
     refreshMediaViews();
 
     for (int i = 0; i < activeSlotCount_; ++i) {
@@ -976,11 +1116,10 @@ void MainWindow::onMediaProbeFinished()
     if (!errors.isEmpty()) {
         QMessageBox::warning(this, "Some files could not be added", errors.join('\n'));
     }
+    pendingProbeSlots_.clear();
     if (!queuedSlotLoads_.isEmpty()) {
         const QPair<int, QString> next = queuedSlotLoads_.takeFirst();
-        QTimer::singleShot(0, this, [this, next]() {
-            loadFileIntoTile(next.first, next.second);
-        });
+        loadFileIntoTile(next.first, next.second);
     }
 }
 
@@ -1057,7 +1196,7 @@ void MainWindow::loadFileIntoTile(int slotIndex, const QString& path)
     if (slotIndex < 0 || slotIndex >= MaxSources || path.isEmpty()) {
         return;
     }
-    if (probeWatcher_->isRunning()) {
+    if (!pendingProbeSlots_.isEmpty()) {
         // Queue the request instead of dropping it: drops can arrive while a
         // previous probe is still running.
         queuedSlotLoads_.append(qMakePair(slotIndex, path));
@@ -1120,6 +1259,7 @@ void MainWindow::startDecoderForSlot(int slot)
     sourceStartPtsUs_[slot] = 0;
     currentFrames_[slot].reset();
     videoGrid_->setFrame(slot, {});
+    if (unifiedGridMode_) unifiedGrid_->clearTile(slot);
     videoGrid_->setPlaybackStatus(slot, QStringLiteral("Opening decoder…"));
     if (started && masterClock_.isPlaying()) {
         decoders_[slot].setPlaying(true);
@@ -1137,10 +1277,14 @@ void MainWindow::refreshMediaViews()
             sources.append(qMakePair(slot, slotMedia_[slot]));
         } else {
             videoGrid_->clearTile(slot);
+            if (unifiedGridMode_) unifiedGrid_->clearTile(slot);
         }
     }
-    for (int i = 0; i < currentFrames_.size(); ++i) {
-        if (currentFrames_[i]) videoGrid_->setFrame(i, currentFrames_[i]);
+    updateGridRenderer();
+    if (!unifiedGridMode_) {
+        for (int i = 0; i < currentFrames_.size(); ++i) {
+            if (currentFrames_[i]) videoGrid_->setFrame(i, currentFrames_[i]);
+        }
     }
     mediaPanel_->setSources(sources);
     inspector_->setSlotMedia(slotMedia_, slotLoaded_);
@@ -1212,6 +1356,7 @@ void MainWindow::applyStartFrames(const QVector<qint64>& frameNumbers)
         forceNextFrame_[i] = true;
         currentFrames_[i].reset();
         videoGrid_->setFrame(i, {});
+        if (unifiedGridMode_) unifiedGrid_->clearTile(i);
         decoders_[i].seekToFrameIndex(requested);
     }
     updatePlaybackDuration();
@@ -1335,6 +1480,7 @@ void MainWindow::onHdrSettingsChanged(int outputMode, int targetPeakNits, int to
     hdrToneMapMode_ = toneMapMode;
     if (hdrOutputMode_ != previousOutputMode) {
         hdrSwapChainRejected_ = false;
+        updateGridRenderer();
         applyHdrOutputMode();
     }
     for (int i = 0; i < MaxSources; ++i) {
@@ -1437,7 +1583,7 @@ void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame)
     const auto present = [this](int target, const DecodedFramePtr& source) {
         if (!source) return;
         if (source->nativeSdrPreview) {
-            unifiedGrid_->setTileGpuPreview(target, source->nativeSdrPreview.get(), source->width, source->height);
+            unifiedGrid_->setTileGpuPreview(target, source);
         } else if (source->nativeFrame && source->nativeFrame->format == AV_PIX_FMT_D3D11) {
             unifiedGrid_->setTileHardwareFrame(target, source->nativeFrame);
         } else if (!source->softwarePreview.isNull()) {
@@ -1446,20 +1592,6 @@ void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame)
     };
     present(slot, abSwapUnified_ && slot == referenceSlot_ ? currentFrames_[targetSlot_] : frame);
     if (abSwapUnified_ && slot == targetSlot_) present(referenceSlot_, frame);
-    if (slot >= 0 && slot < activeSlotCount_ && slotLoaded_[slot]) {
-        const MediaMetadata& media = slotMedia_[slot];
-        QString label = QStringLiteral("%1 · %2×%3 · %4 fps")
-            .arg(QChar(QLatin1Char('A' + slot)))
-            .arg(media.width)
-            .arg(media.height)
-            .arg(media.nominalFrameRate > 0.0 ? media.nominalFrameRate : media.frameRate,
-                 0, 'f', 2);
-        if (frame->nativeSdrPreview) label += QStringLiteral(" · native libplacebo");
-        if (unifiedLabels_[slot] != label) {
-            unifiedLabels_[slot] = label;
-            unifiedGrid_->setTileLabel(slot, label);
-        }
-    }
 }
 
 void MainWindow::restartPlaybackLoop()
@@ -1477,6 +1609,55 @@ void MainWindow::restartPlaybackLoop()
     hasLastCompareViews_ = false;
     lastCompareReferenceImageKey_ = -1;
     lastCompareTargetImageKey_ = -1;
+}
+
+void MainWindow::updateGridRenderer()
+{
+    static const QByteArray override = qgetenv("VCS_UNIFIED_GRID");
+    int demandingSources = 0;
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        const auto& media = slotMedia_[slot];
+        if (slotLoaded_[slot] && media.width >= 3840 && media.height >= 2160
+            && media.frameRate >= 50.0) ++demandingSources;
+    }
+    const bool unified = d3d11Context_ && d3d11Context_->isInitialized()
+        && (override == "1" || (override != "0" && demandingSources >= 4 && hdrOutputMode_ < 2));
+    if (unifiedGridMode_ == unified) return;
+
+    videoGrid_->setABSwapActive(false);
+    for (int slot = 0; slot < MaxSources; ++slot) {
+        if (unified) unifiedGrid_->setViewTransform(slot, videoGrid_->viewTransform(slot));
+        else videoGrid_->setViewTransform(slot, unifiedGrid_->viewTransform(slot));
+    }
+    unifiedGridMode_ = unified;
+    if (unified) {
+        videoGrid_->hide();
+        videoGrid_->releasePresentation();
+        unifiedGrid_->setTileCount(activeSlotCount_);
+        unifiedGrid_->show();
+    } else {
+        unifiedGrid_->hide();
+        unifiedGrid_->releasePresentation();
+        videoGrid_->show();
+    }
+    setWindowTitle(unified ? QStringLiteral("VideoCompare Studio — Unified Grid")
+                           : QStringLiteral("VideoCompare Studio"));
+    if (uiTimer_) {
+        uiTimer_->setTimerType(unified ? Qt::PreciseTimer : Qt::CoarseTimer);
+        uiTimer_->setInterval(unified ? 4 : 8);
+    }
+    lastFpsMs_ = 0;
+    lastCompareMode_ = -1;
+    appliedSoloTile_ = -2;
+    updateGridLayout();
+    applyHdrOutputMode();
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        if (!currentFrames_[slot]) continue;
+        if (unified) updateUnifiedTile(slot, currentFrames_[slot]);
+        else videoGrid_->setFrame(slot, currentFrames_[slot]);
+    }
+    updateABSwapState();
+    updateComparisonPreview();
 }
 
 void MainWindow::updateGridLayout()
@@ -1605,6 +1786,7 @@ void MainWindow::updateTimeline()
     }
     const double masterSeconds = masterClock_.currentTime();
     const qint64 masterPtsUs = static_cast<qint64>(masterSeconds * 1000000.0);
+    bool unifiedFramesChanged = false;
 
     for (int i = 0; i < activeSlotCount_; ++i) {
         if (!slotLoaded_[i] || !decoderStarted_[i]) continue;
@@ -1613,8 +1795,12 @@ void MainWindow::updateTimeline()
             DecodedFramePtr frame;
             if (decoders_[i].tryTakeNextFrame(frame)) {
                 currentFrames_[i] = frame;
-                videoGrid_->setFrame(i, frame);
-                updateUnifiedTile(i, frame);
+                if (unifiedGridMode_) {
+                    updateUnifiedTile(i, frame);
+                    unifiedFramesChanged = true;
+                } else {
+                    videoGrid_->setFrame(i, frame);
+                }
                 const bool wasStartPending = sourceStartPending_[i];
                 if (wasStartPending) {
                     sourceStartPtsUs_[i] = frame->timelinePtsUs;
@@ -1656,8 +1842,12 @@ void MainWindow::updateTimeline()
             DecodedFramePtr frame;
             if (decoders_[i].tryTakeFrameForTime(targetSourcePtsUs, frame)) {
                 currentFrames_[i] = frame;
-                videoGrid_->setFrame(i, frame);
-                updateUnifiedTile(i, frame);
+                if (unifiedGridMode_) {
+                    updateUnifiedTile(i, frame);
+                    unifiedFramesChanged = true;
+                } else {
+                    videoGrid_->setFrame(i, frame);
+                }
             }
         }
         if (sourceLocal_[i] && (decoders_[i].isTerminal() && !decoders_[i].hasQueuedFrames())) {
@@ -1668,7 +1858,9 @@ void MainWindow::updateTimeline()
         }
         dispatchLocalStep(i);
         // Keep the decoder's tone-map target aligned with the displayed box.
-        decoders_[i].setNativePreviewTargetSize(videoGrid_->previewContentSize(i));
+        decoders_[i].setNativePreviewTargetSize(unifiedGridMode_
+            ? unifiedGrid_->previewContentSize(i, QSize(slotMedia_[i].width, slotMedia_[i].height))
+            : videoGrid_->previewContentSize(i));
         const bool localPlaying = sourceLocal_[i] ? sourceClocks_[i].isPlaying() : masterClock_.isPlaying();
         const QString icon = localPlaying ? QStringLiteral("Ⅱ") : QStringLiteral("▶");
         if (sourcePlayButtons_[i]->text() != icon) sourcePlayButtons_[i]->setText(icon);
@@ -1696,6 +1888,19 @@ void MainWindow::updateTimeline()
         }
         videoGrid_->setPlaybackActive(i, localPlaying);
         videoGrid_->setPlaybackStatus(i, decoders_[i].statusMessage());
+        if (unifiedGridMode_ && currentFrames_[i]) {
+            const auto& frame = currentFrames_[i];
+            unifiedGrid_->setTileHud(i, videoGrid_->tileHudPrefix(i),
+                                    QSize(frame->width, frame->height), localPlaying, frame->timelinePtsUs);
+        }
+    }
+
+    // Submit a single paint after all tiles have been advanced. Leaving a
+    // deferred QWidget update pending across ticks can replace a 60 Hz frame
+    // before the compositor ever samples it.
+    if (unifiedFramesChanged && unifiedGrid_->isVisible()
+        && compareMode_ == static_cast<int>(CompareMode::Grid)) {
+        unifiedGrid_->repaint();
     }
 
     if (stepAnchorPending_) {

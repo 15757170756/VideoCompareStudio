@@ -67,7 +67,8 @@ public:
         int rows,
         ID3D11RenderTargetView* target,
         int targetWidth,
-        int targetHeight);
+        int targetHeight,
+        bool fill = false);
 
     bool drawOverlay(
         ID3D11DeviceContext* context,

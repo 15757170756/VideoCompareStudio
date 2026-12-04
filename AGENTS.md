@@ -23,7 +23,7 @@
 - Do not block the GUI thread with probing, decoding, or export work.
 - The Phase 2 hardware path shares one D3D11 device/context between FFmpeg D3D11VA and the D3D11 video-processor renderer. All immediate-context access must use the shared recursive mutex / FFmpeg lock callbacks.
 - Keep each decoded-frame queue bounded (currently three frames per source) because queued D3D11VA frames pin decoder surfaces and software previews consume substantial memory.
-- Per-tile D3D11 swapchains remain the default. A unified single-swapchain compositor exists as an opt-in mode (`VCS_UNIFIED_GRID=1`) with GPU NV12 hardware-frame conversion; it is not the default because UI Automation addresses per-tile widgets. A hybrid path (`D3D11VideoWidget::setCompositionView`) can present a region of a shared composition texture.
+- The app automatically uses a single D3D11 swap chain for SDR preview when at least four loaded sources are 3840×2160 or larger and at least 50 fps. Smaller workloads and requested HDR10/scRGB output use per-tile swap chains. Use `VCS_UNIFIED_GRID=0` for tests that address per-tile widgets through UI Automation, or `VCS_UNIFIED_GRID=1` to force the unified SDR renderer. A hybrid path (`D3D11VideoWidget::setCompositionView`) can present a region of a shared composition texture.
 
 ## Media correctness
 - Never assume all sources have the same frame rate or constant frame rate.
@@ -60,7 +60,7 @@
 - Phase 2 implemented one asynchronous FFmpeg decode + D3D11 presentation vertical slice.
 - Phase 3 source code implements up to eight independent decoders, one MasterClock, per-source start-frame PTS offsets, linked/independent view transforms, selected-pair comparison modes and HDR inspector controls. Windows/MSVC runtime verification is still required.
 - HDR inspector controls do not drive the fixed libplacebo BT.2390 SDR tone map; HDR10/scRGB output and Dolby Vision Profile 8 RPU application are implemented and verified programmatically; HDR10+ and CUVA metadata are still not processed.
-- Difference has a 16-bit linear-light path for SDR analysis previews; the GPU path is 8-bit preview-space. A unified single-swapchain compositor exists as an opt-in mode (VCS_UNIFIED_GRID=1).
+- Difference has a 16-bit linear-light path for SDR analysis previews; the GPU path is 8-bit preview-space.
 - Implement and verify one vertical slice at a time.
 - Keep the application buildable after each task.
 - Update the current phase documents and `README.md` when behavior or dependencies change.

@@ -32,6 +32,15 @@ int main(int argc, char* argv[])
     }
 
     vcs::VideoTile tile(2, nullptr);
+    tile.resize(320, 180);
+    tile.ensurePolished();
+    const auto windowedContents = tile.contentsRect();
+    assert(windowedContents != tile.rect());
+    tile.setBorderless(true);
+    assert(tile.contentsRect() == tile.rect());
+    tile.setBorderless(false);
+    assert(tile.contentsRect() == windowedContents);
+
     int reportedSlot = -1;
     QString reportedPath;
     tile.setFileDropCallback([&](int slotIndex, const QString& path) {

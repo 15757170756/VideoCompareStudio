@@ -48,6 +48,7 @@ if ($nativeDlls.Count) {
 @echo off
 setlocal
 set VCS_NATIVE_PLACEBO_D3D11=1
+set VCS_UNIFIED_GRID=1
 "%~dp0VideoCompareStudio.exe" %*
 exit /b %errorlevel%
 '@ | Set-Content -LiteralPath (Join-Path $OutputDir 'Launch-Native-HDR.cmd') -Encoding ASCII

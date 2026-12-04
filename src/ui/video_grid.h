@@ -22,6 +22,9 @@ public:
     // count (1: 1x1, 2: 1x2, 3: 1x3, 4: 2x2, 5-6: 2x3, 7-8: 2x4).
     void setActiveTileCount(int count);
     void setSoloTile(int slot);
+    void setFullscreen(bool fullscreen);
+    void releasePresentation();
+    QRect tileRect(int slot) const;
     int activeTileCount() const;
     void setTileMedia(int slotIndex, const MediaMetadata& metadata);
     void clearTile(int slotIndex);
@@ -48,6 +51,7 @@ public:
     bool anyHdrOutputRejected() const;
     qint64 frameCount() const;
     QSize previewContentSize(int slotIndex) const;
+    QString tileHudPrefix(int slotIndex) const;
     ViewTransform viewTransform(int slotIndex) const;
     void clear();
 

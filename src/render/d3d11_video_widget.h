@@ -46,6 +46,7 @@ public:
     // one compositor produces a shared texture, each tile shows its region).
     void setCompositionView(ID3D11ShaderResourceView* view, const QRectF& normalizedSource);
     bool readBackBuffer(QImage& image);
+    void releasePresentation();
     void setViewTransform(const ViewTransform& transform, bool notify = false);
     ViewTransform viewTransform() const;
     qint64 frameCount() const { return frameCount_; }

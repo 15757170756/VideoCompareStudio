@@ -10,6 +10,7 @@
 
 #include <QMainWindow>
 #include <QEvent>
+#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QVector>
 #include <QStringList>
@@ -100,7 +101,11 @@ private:
     void updatePanelVisibility();
     void toggleFullscreen();
     void updateSourceOffsetBar();
+    void updateFullscreenTransport(bool revealFromClick = false);
+    void toggleSourcePlayback(int slot);
+    void stepSourceFrame(int slot, int delta, bool repeat);
     void updateGridLayout();
+    void updateGridRenderer();
     int appliedSoloTile_ = -2;
     int appliedGridCount_ = -1;
     void setSourceOffset(int slot, int milliseconds);
@@ -140,11 +145,19 @@ private:
     bool abSwapUnified_ = false;
     bool abPreviewPersistent_ = false;
     bool loopPlayback_ = true;
-    std::array<QString, MaxSources> unifiedLabels_;
     void seekLocalSource(int slot, double seconds);
     void enterLocalSource(int slot);
     QWidget* sourceOffsetBar_ = nullptr;
     QWidget* sourceTopBar_ = nullptr;
+    QWidget* fullscreenTransport_ = nullptr;
+    QTimer* fullscreenTransportTimer_ = nullptr;
+    QToolButton* fullscreenBack_ = nullptr;
+    QToolButton* fullscreenPlay_ = nullptr;
+    QToolButton* fullscreenNext_ = nullptr;
+    QLabel* fullscreenFrameNumber_ = nullptr;
+    int fullscreenTransportSlot_ = -1;
+    int fullscreenStepSlot_ = -1;
+    QElapsedTimer fullscreenTransportReveal_;
     int transportLayoutCount_ = 0;
     std::array<MasterClock, MaxSources> sourceClocks_{};
     std::array<bool, MaxSources> sourceLocal_{};

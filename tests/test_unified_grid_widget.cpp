@@ -42,7 +42,7 @@ int main(int argc, char** argv)
         grid.setTileImage(i, image);
     }
     grid.setLinkedViews(false);
-    grid.setTileLabel(0, QStringLiteral("A 1280x720"));
+    grid.setTileHud(0, QStringLiteral("A · GPU decode · D3D11VA"), QSize(1280, 720), false, 0);
     grid.show();
 
     QElapsedTimer timer;
@@ -115,6 +115,12 @@ int main(int argc, char** argv)
         }
     }
     check(hudFound, "HUD label is drawn on the first tile");
+    grid.setOverlayEnabled(false);
+    for (int i = 0; i < 3; ++i) { grid.repaint(); QApplication::processEvents(); }
+    QImage withoutHud;
+    check(grid.readBackBuffer(withoutHud) && withoutHud != captured,
+          "unified Info toggle hides the playback HUD");
+    grid.setOverlayEnabled(true);
     check(grid.viewTransform(0).scale == 1.0 && grid.viewTransform(0).panX == 0.0,
           "right-click resets the tile view");
 
@@ -134,17 +140,24 @@ int main(int argc, char** argv)
     check(grid.viewTransform(0).scale > 1.0 && grid.viewTransform(1).scale == 1.0,
           "unlinked mode keeps zoom local");
 
+    QVector<int> droppedSlots;
     QStringList dropped;
-    grid.setDropHandler([&dropped](const QStringList& files) { dropped = files; });
-    auto* mime = new QMimeData();
-    mime->setUrls({QUrl::fromLocalFile(QStringLiteral("C:/tmp/drop_a.mp4"))});
-    QDragEnterEvent dragEnter(QPoint(10, 10), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&grid, &dragEnter);
-    QDropEvent dropEvent(QPointF(10, 10), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&grid, &dropEvent);
-    check(dropped.size() == 1 && dropped.first().endsWith(QStringLiteral("drop_a.mp4")),
-          "drop forwards local files to the handler");
-    delete mime;
+    grid.setDropHandler([&](int slot, const QStringList& files) {
+        droppedSlots.append(slot);
+        dropped.append(files);
+    });
+    QMimeData mime;
+    const QString repeatedFile = QStringLiteral("C:/tmp/drop_a.mp4");
+    mime.setUrls({QUrl::fromLocalFile(repeatedFile)});
+    for (const QPoint position : {QPoint(10, 10), QPoint(240, 45), QPoint(80, 135), QPoint(240, 135)}) {
+        QDragEnterEvent enter(position, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&grid, &enter);
+        QDropEvent drop(position, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&grid, &drop);
+    }
+    check(droppedSlots == QVector<int>{0, 1, 2, 3}
+              && dropped == QStringList{repeatedFile, repeatedFile, repeatedFile, repeatedFile},
+          "four drops of the same file keep their respective target slots");
 
     QImage redTile(16, 9, QImage::Format_ARGB32);
     QImage greenTile(16, 9, QImage::Format_ARGB32);
@@ -258,7 +271,14 @@ int main(int argc, char** argv)
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> previewView;
     if (SUCCEEDED(context.device()->CreateTexture2D(&previewDesc, &previewData, previewTexture.GetAddressOf()))
         && SUCCEEDED(context.device()->CreateShaderResourceView(previewTexture.Get(), nullptr, previewView.GetAddressOf()))) {
-        grid.setTileGpuPreview(1, previewView.Get(), 16, 9);
+        auto frame = std::make_shared<vcs::DecodedFrame>();
+        frame->width = 16;
+        frame->height = 9;
+        frame->nativeSdrPreview = {previewView.Detach(), [](ID3D11ShaderResourceView* view) { view->Release(); }};
+        for (int slot = 0; slot < 4; ++slot) {
+            grid.setTileGpuPreview(slot, frame);
+        }
+        frame.reset();
         previewTexture.Reset();
         previewView.Reset();
         grid.repaint();
@@ -266,11 +286,16 @@ int main(int argc, char** argv)
         grid.repaint();
         QApplication::processEvents();
         QImage capture;
-        const bool read = grid.readBackBuffer(capture);
-        const QColor pixel = read ? capture.pixelColor(240 * capture.width() / 320, 45 * capture.height() / 180) : QColor();
-        std::printf("GPU preview pixel %d %d %d\n", pixel.red(), pixel.green(), pixel.blue());
-        check(read && pixel.blue() > 200 && pixel.red() < 60,
-              "unified grid samples a caller-owned RGBA GPU preview");
+        bool allTilesSampled = grid.readBackBuffer(capture);
+        if (allTilesSampled) {
+            for (int slot = 0; slot < 4; ++slot) {
+                const int x = (1 + 2 * (slot % 2)) * capture.width() / 4;
+                const int y = (1 + 2 * (slot / 2)) * capture.height() / 4;
+                const QColor pixel = capture.pixelColor(x, y);
+                allTilesSampled &= pixel.blue() > 200 && pixel.red() < 60;
+            }
+        }
+        check(allTilesSampled, "all four tiles sample the same caller-owned RGBA GPU preview");
     } else {
         check(false, "unified grid samples a caller-owned RGBA GPU preview");
     }

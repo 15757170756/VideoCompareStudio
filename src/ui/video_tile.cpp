@@ -21,9 +21,7 @@ VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
 {
     setFrameShape(QFrame::NoFrame);
     setAcceptDrops(true);
-    setStyleSheet(
-        "QFrame { background: #171b22; border: 1px solid #343b46; border-radius: 5px; }"
-        "QLabel { color: #d8dee9; border: none; }");
+    setBorderless(false);
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -114,9 +112,24 @@ void VideoTile::dropEvent(QDropEvent* event)
 
 void VideoTile::updateHudPrefix()
 {
-    if (!previewWidget_) {
-        return;
-    }
+    if (previewWidget_) previewWidget_->setLabelPrefix(hudPrefix());
+}
+
+void VideoTile::releasePresentation()
+{
+    previewWidget_->releasePresentation();
+}
+
+void VideoTile::setBorderless(bool borderless)
+{
+    const QString frame = borderless
+        ? QStringLiteral("QFrame { background: #171b22; border: none; }")
+        : QStringLiteral("QFrame { background: #171b22; border: 1px solid #343b46; border-radius: 5px; }");
+    setStyleSheet(frame + QStringLiteral("QLabel { color: #d8dee9; border: none; }"));
+}
+
+QString VideoTile::hudPrefix() const
+{
     // Keep the in-picture HUD short: slot letter + decode state. The full file
     // name and details stay in the Media panel/tooltips.
     QString title = titleLabel_ ? titleLabel_->text().trimmed() : QString();
@@ -134,7 +147,7 @@ void VideoTile::updateHudPrefix()
     if (!status.isEmpty()) {
         prefix += QStringLiteral(" · ") + status;
     }
-    previewWidget_->setLabelPrefix(prefix);
+    return prefix;
 }
 
 void VideoTile::clear()

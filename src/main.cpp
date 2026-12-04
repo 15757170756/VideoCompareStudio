@@ -59,6 +59,7 @@ int main(int argc, char* argv[])
     // [--export-start <sec>] [--export-end <sec>] [--export-mode <n>]
     // [--export-fps <fps>] runs an unattended comparison export and exits.
     bool autoPlay = false;
+    bool startMaximized = false;
     int hdrOutputMode = 0;
     int compareMode = -1;
     QStringList startupFiles;
@@ -108,6 +109,10 @@ int main(int argc, char* argv[])
         }
         if (argument == QStringLiteral("--play")) {
             autoPlay = true;
+            continue;
+        }
+        if (argument == QStringLiteral("--maximized")) {
+            startMaximized = true;
             continue;
         }
         if (argument == QStringLiteral("--export-out")
@@ -247,7 +252,8 @@ int main(int argc, char* argv[])
     d3d11.initialize();
     vcs::MainWindow window(ffmpeg.versionString(), ffmpegReady, &d3d11);
     {
-        window.show();
+        if (startMaximized) window.showMaximized();
+        else window.show();
         if (hdrOutputMode > 0) {
             window.setHdrOutputMode(hdrOutputMode);
         }

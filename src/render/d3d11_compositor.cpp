@@ -42,14 +42,11 @@ float3 LinearToSrgb(float3 c) {
 }
 
 cbuffer GridParams : register(b1) {
-    float gridScale;
-    float gridPanX;
-    float gridPanY;
-    float gridPadding;
+    float4 gridCrop;
 };
 
 float4 PSGrid(VSOutput input) : SV_TARGET {
-    float2 uv = (input.uv - 0.5) / gridScale + 0.5 + float2(gridPanX, gridPanY);
+    float2 uv = gridCrop.xy + input.uv * gridCrop.zw;
     return referenceTexture.Sample(linearSampler, uv);
 }
 
@@ -97,7 +94,7 @@ float3 Nv12ToRgb(float y, float2 uv) {
 }
 
 float4 PSNv12Grid(VSOutput input) : SV_TARGET {
-    float2 uv = (input.uv - 0.5) / gridScale + 0.5 + float2(gridPanX, gridPanY);
+    float2 uv = gridCrop.xy + input.uv * gridCrop.zw;
     const float luma = referenceTexture.Sample(linearSampler, uv).r;
     const float2 chroma = candidateTexture.Sample(linearSampler, uv).rg;
     return float4(Nv12ToRgb(luma, chroma), 1.0);
@@ -329,7 +326,8 @@ bool D3D11Compositor::composeGrid(
     int rows,
     ID3D11RenderTargetView* target,
     int targetWidth,
-    int targetHeight)
+    int targetHeight,
+    bool fill)
 {
     if (!context || !target || !gridShader_ || columns <= 0 || rows <= 0
         || targetWidth <= 0 || targetHeight <= 0) {
@@ -356,10 +354,15 @@ bool D3D11Compositor::composeGrid(
         }
         int viewportWidth = cellWidth;
         int viewportHeight = cellHeight;
+        float cropWidth = 1.0f / qMax(1.0f, tile.scale);
+        float cropHeight = cropWidth;
         if (tile.width > 0 && tile.height > 0) {
             const double aspect = static_cast<double>(tile.width) / tile.height;
             const double cellAspect = static_cast<double>(cellWidth) / cellHeight;
-            if (cellAspect > aspect) {
+            if (fill) {
+                if (aspect > cellAspect) cropWidth *= static_cast<float>(cellAspect / aspect);
+                else cropHeight *= static_cast<float>(aspect / cellAspect);
+            } else if (cellAspect > aspect) {
                 viewportWidth = qRound(cellHeight * aspect);
                 cellX += (cellWidth - viewportWidth) / 2;
             } else {
@@ -377,14 +380,11 @@ bool D3D11Compositor::composeGrid(
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(context->Map(
                 gridConstants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            struct GridConstants {
-                float scale;
-                float panX;
-                float panY;
-                float padding;
-            } constants{
-                qMax(0.01f, tile.scale), tile.panX, tile.panY, 0.0f};
-            std::memcpy(mapped.pData, &constants, sizeof(constants));
+            const float crop[4]{
+                qBound(0.0f, 0.5f + tile.panX - cropWidth / 2.0f, 1.0f - cropWidth),
+                qBound(0.0f, 0.5f + tile.panY - cropHeight / 2.0f, 1.0f - cropHeight),
+                cropWidth, cropHeight};
+            std::memcpy(mapped.pData, crop, sizeof(crop));
             context->Unmap(gridConstants_.Get(), 0);
         }
         ID3D11Buffer* gridBuffer = gridConstants_.Get();

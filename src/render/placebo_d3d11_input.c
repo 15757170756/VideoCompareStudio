@@ -204,8 +204,9 @@ static bool render_frame(pl_gpu gpu, pl_renderer renderer, const AVFrame *frame,
         // A renderer is shared across sources; do not carry peak history between them.
         params.peak_detect_params = NULL;
         ok = pl_render_image(renderer, &src, &out, &params);
-        // Submit work before releasing the wrapped views and returning the decode slice.
-        pl_gpu_flush(gpu);
+        // The decoder, mapper and compositor enqueue onto the same immediate
+        // context. Resource references and slice reuse are ordered there, so
+        // an explicit driver Flush per decoded frame is unnecessary.
         ok = ok && !pl_gpu_is_failed(gpu);
     }
     pl_tex_destroy(gpu, &uv);

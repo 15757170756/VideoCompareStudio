@@ -13,26 +13,25 @@ HardwareFrameConverter::~HardwareFrameConverter() = default;
 
 void HardwareFrameConverter::reset()
 {
-    inputView_.Reset();
+    inputViews_.clear();
+    inputTexture_.Reset();
     outputShaderView_.Reset();
     outputView_.Reset();
-    outputRenderTarget_.Reset();
     outputTexture_.Reset();
     processor_.Reset();
     enumerator_.Reset();
+    videoContext1_.Reset();
     videoContext_.Reset();
     videoDevice_.Reset();
-    inputTexture_ = nullptr;
-    inputSlice_ = 0;
-    width_ = 0;
-    height_ = 0;
+    sourceSize_ = {};
+    outputSize_ = {};
 }
 
 bool HardwareFrameConverter::ensureProcessor(
-    ID3D11Device* device, int width, int height, QString* error)
+    ID3D11Device* device, QSize sourceSize, QSize outputSize, QString* error)
 {
     reset();
-    if (!device || width <= 0 || height <= 0) {
+    if (!device || sourceSize.isEmpty() || outputSize.isEmpty()) {
         if (error) *error = QStringLiteral("Invalid device or size");
         return false;
     }
@@ -43,10 +42,10 @@ bool HardwareFrameConverter::ensureProcessor(
     }
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
     content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-    content.InputWidth = static_cast<UINT>(width);
-    content.InputHeight = static_cast<UINT>(height);
-    content.OutputWidth = static_cast<UINT>(width);
-    content.OutputHeight = static_cast<UINT>(height);
+    content.InputWidth = static_cast<UINT>(sourceSize.width());
+    content.InputHeight = static_cast<UINT>(sourceSize.height());
+    content.OutputWidth = static_cast<UINT>(outputSize.width());
+    content.OutputHeight = static_cast<UINT>(outputSize.height());
     content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
     if (FAILED(videoDevice_->CreateVideoProcessorEnumerator(
             &content, enumerator_.GetAddressOf()))) {
@@ -60,8 +59,8 @@ bool HardwareFrameConverter::ensureProcessor(
     }
 
     D3D11_TEXTURE2D_DESC description{};
-    description.Width = static_cast<UINT>(width);
-    description.Height = static_cast<UINT>(height);
+    description.Width = static_cast<UINT>(outputSize.width());
+    description.Height = static_cast<UINT>(outputSize.height());
     description.MipLevels = 1;
     description.ArraySize = 1;
     description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -87,8 +86,8 @@ bool HardwareFrameConverter::ensureProcessor(
         if (error) *error = QStringLiteral("Output view creation failed");
         return false;
     }
-    width_ = width;
-    height_ = height;
+    sourceSize_ = sourceSize;
+    outputSize_ = outputSize;
     return true;
 }
 
@@ -99,39 +98,24 @@ bool HardwareFrameConverter::convert(
     ID3D11ShaderResourceView** outputView,
     int* width,
     int* height,
-    QString* error)
+    QString* error,
+    QSize outputSize)
 {
-    if (!hardwareFrame || hardwareFrame->format != AV_PIX_FMT_D3D11
+    if (!context || !hardwareFrame || hardwareFrame->format != AV_PIX_FMT_D3D11
         || !hardwareFrame->data[0]) {
         if (error) *error = QStringLiteral("Not a D3D11 hardware frame");
         return false;
     }
-    return convert(device, context,
-                   reinterpret_cast<ID3D11Texture2D*>(hardwareFrame->data[0]),
-                   static_cast<unsigned int>(
-                       reinterpret_cast<uintptr_t>(hardwareFrame->data[1])),
-                   hardwareFrame->width, hardwareFrame->height,
-                   outputView, width, height, error);
-}
-
-bool HardwareFrameConverter::convert(
-    ID3D11Device* device,
-    ID3D11DeviceContext* context,
-    ID3D11Texture2D* texture,
-    unsigned int slice,
-    int frameWidth,
-    int frameHeight,
-    ID3D11ShaderResourceView** outputView,
-    int* width,
-    int* height,
-    QString* error)
-{
-    if (!texture || frameWidth <= 0 || frameHeight <= 0) {
+    auto* texture = reinterpret_cast<ID3D11Texture2D*>(hardwareFrame->data[0]);
+    const auto slice = reinterpret_cast<uintptr_t>(hardwareFrame->data[1]);
+    const QSize sourceSize(hardwareFrame->width, hardwareFrame->height);
+    if (sourceSize.isEmpty()) {
         if (error) *error = QStringLiteral("Invalid hardware texture");
         return false;
     }
-    if (frameWidth != width_ || frameHeight != height_ || !processor_) {
-        if (!ensureProcessor(device, frameWidth, frameHeight, error)) {
+    if (outputSize.isEmpty()) outputSize = sourceSize;
+    if (sourceSize != sourceSize_ || outputSize != outputSize_ || !processor_) {
+        if (!ensureProcessor(device, sourceSize, outputSize, error)) {
             return false;
         }
     }
@@ -140,34 +124,72 @@ bool HardwareFrameConverter::convert(
             if (error) *error = QStringLiteral("ID3D11VideoContext unavailable");
             return false;
         }
+        videoContext_.As(&videoContext1_);
     }
 
-    if (!inputView_ || texture != inputTexture_ || slice != inputSlice_) {
-        inputView_.Reset();
+    if (texture != inputTexture_.Get()) {
+        D3D11_TEXTURE2D_DESC description{};
+        texture->GetDesc(&description);
+        inputViews_.clear();
+        inputViews_.resize(description.ArraySize);
+        inputTexture_ = texture;
+    }
+    if (slice >= inputViews_.size()) {
+        if (error) *error = QStringLiteral("Decoder slice is outside the texture array");
+        return false;
+    }
+    auto& inputView = inputViews_[slice];
+    if (!inputView) {
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputDescription{};
         inputDescription.FourCC = 0;
         inputDescription.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
         inputDescription.Texture2D.MipSlice = 0;
-        inputDescription.Texture2D.ArraySlice = slice;
+        inputDescription.Texture2D.ArraySlice = static_cast<UINT>(slice);
         if (FAILED(videoDevice_->CreateVideoProcessorInputView(
                 texture, enumerator_.Get(), &inputDescription,
-                inputView_.GetAddressOf()))) {
+                inputView.GetAddressOf()))) {
             if (error) *error = QStringLiteral("Input view creation failed");
             return false;
         }
-        inputTexture_ = texture;
-        inputSlice_ = slice;
     }
 
-    RECT sourceRect{0, 0, frameWidth, frameHeight};
-    RECT destinationRect{0, 0, width_, height_};
+    RECT sourceRect{0, 0, sourceSize.width(), sourceSize.height()};
+    RECT destinationRect{0, 0, outputSize.width(), outputSize.height()};
     videoContext_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &sourceRect);
     videoContext_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &destinationRect);
+    const bool bt2020 = hardwareFrame->colorspace == AVCOL_SPC_BT2020_NCL
+        || hardwareFrame->colorspace == AVCOL_SPC_BT2020_CL;
+    const bool bt709 = hardwareFrame->colorspace == AVCOL_SPC_BT709 || bt2020
+        || (hardwareFrame->colorspace == AVCOL_SPC_UNSPECIFIED && sourceSize.width() >= 1280);
+    const bool fullRange = hardwareFrame->color_range == AVCOL_RANGE_JPEG;
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE legacyColorSpace{};
+    legacyColorSpace.YCbCr_Matrix = bt709;
+    legacyColorSpace.Nominal_Range = fullRange ? 1 : 2;
+    videoContext_->VideoProcessorSetStreamColorSpace(processor_.Get(), 0, &legacyColorSpace);
+    if (videoContext1_) {
+        auto inputColorSpace = fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601
+                                         : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
+        if (bt2020) {
+            inputColorSpace = fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020
+                                        : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020;
+            if (hardwareFrame->color_trc == AVCOL_TRC_SMPTE2084) {
+                inputColorSpace = DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
+            } else if (hardwareFrame->color_trc == AVCOL_TRC_ARIB_STD_B67) {
+                inputColorSpace = fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020
+                                            : DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020;
+            }
+        } else if (bt709) {
+            inputColorSpace = fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+                                        : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+        }
+        videoContext1_->VideoProcessorSetStreamColorSpace1(processor_.Get(), 0, inputColorSpace);
+        videoContext1_->VideoProcessorSetOutputColorSpace1(processor_.Get(), DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    }
     D3D11_VIDEO_PROCESSOR_STREAM stream{};
     stream.Enable = TRUE;
     stream.OutputIndex = 0;
     stream.InputFrameOrField = 0;
-    stream.pInputSurface = inputView_.Get();
+    stream.pInputSurface = inputView.Get();
     const HRESULT result = videoContext_->VideoProcessorBlt(
         processor_.Get(), outputView_.Get(), 0, 1, &stream);
     if (FAILED(result)) {
@@ -178,8 +200,8 @@ bool HardwareFrameConverter::convert(
         return false;
     }
     if (outputView) *outputView = outputShaderView_.Get();
-    if (width) *width = width_;
-    if (height) *height = height_;
+    if (width) *width = outputSize.width();
+    if (height) *height = outputSize.height();
     return true;
 }
 

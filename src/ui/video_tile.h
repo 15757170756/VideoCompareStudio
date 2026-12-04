@@ -23,6 +23,7 @@ public:
     void clear();
     void setMedia(const MediaMetadata& metadata);
     void setFrame(const DecodedFramePtr& frame);
+    void releasePresentation();
     void setPlaybackStatus(const QString& status);
     void setComparisonImage(const QImage& image);
     void setComparisonPair(const QImage& reference, const QImage& candidate,
@@ -34,6 +35,7 @@ public:
     void setViewTransform(const ViewTransform& transform);
     ViewTransform viewTransform() const;
     void setFillMode(bool fill);
+    void setBorderless(bool borderless);
     void setOverlayEnabled(bool enabled);
     void setPlaybackActive(bool active);
     void setHdrOutputPreference(int mode);
@@ -41,6 +43,7 @@ public:
     bool hdrOutputRejected() const;
     qint64 frameCount() const;
     QSize previewContentSize() const;
+    QString hudPrefix() const;
     QString scaleReadout() const;
     void setViewTransformCallback(std::function<void(int, const ViewTransform&)> callback);
     // Called with the slot index and a local file path when a video is dropped

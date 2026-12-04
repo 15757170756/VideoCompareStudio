@@ -80,6 +80,8 @@ int main()
     frame.height = 16;
     frame.data[0] = reinterpret_cast<uint8_t*>(nv12Texture.Get());
     frame.data[1] = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0));
+    frame.colorspace = AVCOL_SPC_BT709;
+    frame.color_range = AVCOL_RANGE_MPEG;
 
     vcs::HardwareFrameConverter converter;
     ID3D11ShaderResourceView* bgraView = nullptr;
@@ -136,12 +138,22 @@ int main()
     context->Unmap(staging.Get(), 0);
     check(r > 180 && g < 90 && b < 90, "converted frame samples as red");
 
+    ID3D11ShaderResourceView* scaledView = nullptr;
+    check(converter.convert(device.Get(), context.Get(), &frame, &scaledView,
+                            &convertedWidth, &convertedHeight, &error, QSize(8, 8))
+              && scaledView && convertedWidth == 8 && convertedHeight == 8,
+          "conversion can scale directly to a smaller viewport texture");
+    ID3D11ShaderResourceView* repeatedView = nullptr;
+    check(converter.convert(device.Get(), context.Get(), &frame, &repeatedView,
+                            nullptr, nullptr, &error, QSize(8, 8)) && repeatedView == scaledView,
+          "the same viewport reuses its shader view");
+
     AVFrame softwareFrame{};
     softwareFrame.format = AV_PIX_FMT_BGRA;
     check(!converter.convert(device.Get(), context.Get(), &softwareFrame, nullptr,
                              nullptr, nullptr, &error),
           "non-hardware frames are rejected");
 
-    std::printf("\nHardware converter checks: %d/5 passed\n", 5 - failures);
+    std::printf("\nHardware converter checks: %d/7 passed\n", 7 - failures);
     return failures == 0 ? 0 : 1;
 }

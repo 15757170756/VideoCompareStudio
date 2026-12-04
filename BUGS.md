@@ -10,6 +10,8 @@
 
 ## Confirmed: multi-stream HDR throughput (2026-12-03)
 
+The opt-in unified SDR grid with pooled native preview textures reached 56.89 distinct source frames/s per tile on the same P8.4 sample in a 45-second run. It missed the 59 fps threshold. See [the benchmark](docs/performance_4k60.md#four-source-hdr-preview). The measurements below are from the earlier per-tile configuration.
+
 Measured on RTX 4060 Ti with the P8.4 4K60 clip, native D3D11 preview:
 
 | Tiles | Presents/s per tile | Max shared-context wait |

@@ -33,6 +33,26 @@ void VideoGrid::setSoloTile(int slot)
     setActiveTileCount(activeTileCount_);
 }
 
+void VideoGrid::setFullscreen(bool fullscreen)
+{
+    for (auto* tile : tiles_) {
+        tile->setBorderless(fullscreen);
+    }
+}
+
+void VideoGrid::releasePresentation()
+{
+    sourceFrames_.fill({});
+    clearComparisonImages();
+    for (auto* tile : tiles_) tile->releasePresentation();
+}
+
+QRect VideoGrid::tileRect(int slot) const
+{
+    if (slot < 0 || slot >= activeTileCount_ || !tiles_[slot]->isVisible()) return {};
+    return tiles_[slot]->geometry();
+}
+
 void VideoGrid::setActiveTileCount(int count)
 {
     activeTileCount_ = qBound(1, count, 8);
@@ -332,6 +352,11 @@ QSize VideoGrid::previewContentSize(int slotIndex) const
 {
     if (slotIndex < 0 || slotIndex >= tiles_.size()) return {};
     return tiles_[slotIndex]->previewContentSize();
+}
+
+QString VideoGrid::tileHudPrefix(int slotIndex) const
+{
+    return slotIndex >= 0 && slotIndex < tiles_.size() ? tiles_[slotIndex]->hudPrefix() : QString();
 }
 
 int VideoGrid::hdrActiveCount() const

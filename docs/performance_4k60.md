@@ -1,5 +1,98 @@
 # 8 × 4K60 Playback Stress Report
 
+## Four-source HDR preview
+
+On RTX 4060 Ti with the native D3D11 libplacebo Release build, four independent
+decoders opened the same DJI 3840×2160 60 fps Dolby Vision P8.4 source. The
+unified grid sampled GPU RGB targets and submitted all four tiles through one
+SDR swap chain. A 16-second run measured 55.87 distinct source frames/s per
+tile after warm-up, with a 32 ms P95 gap and a 42 ms longest gap. A 45-second
+run measured 56.89 frames/s per tile, a 21 ms P95 gap and a 266 ms longest
+gap. It failed the 59 fps threshold. The long run created 64 targets in
+three bursts at startup and when the viewport sizes changed. The test
+measures successful Present returns. Separately, the native interop probe
+rendered 32 consecutive D3D11VA frames of a 3840×2160 HLG source.
+
+A follow-up used the same Release executable on F: and ran two 20-second
+four-decoder tests with the original clip on G: and then its copy on F:.
+The G: run measured 53.98 distinct frames/s per tile (P95 31 ms, max
+130 ms). The F: run measured 59.42 (P95 22 ms, max 48 ms). These are
+single runs in a fixed order, so cache and background activity may
+contribute to the difference.
+
+The maximized default layout was also tested with the native mapper and
+four per-tile flip chains. In the instrumented test, the tiles submitted
+21.88–33.38 distinct frames/s. Immediate presents reached 29.78–49.77 and
+still missed the target. The packaged `Launch-Native-HDR.cmd` now enables
+the unified path and its two-line playback HUD. With Windows-only PATH, the
+maximized package played four copies of the G: clip for 25 seconds at
+57.89 distinct frames/s per tile, with a 27 ms P95 gap and a 52 ms maximum.
+The 35-second F: run measured 55.79 frames/s per tile, with a 23 ms P95
+gap and a 148 ms maximum. A one-millisecond timed wait for the compositor
+lock measured 54.71 frames/s on the same F: run and was reverted. The
+maximized package still misses the 59 fps acceptance threshold.
+
+Run the benchmark against a native libplacebo build:
+
+```powershell
+.\scripts\measure_tile_fps.ps1 -Clip '<4K60 HDR file>' -Tiles 4 -Seconds 45 -Unified -Executable '<VideoCompareStudio.exe>' -MinimumFps 59
+```
+
+The unified playback path uses the shared device and immediate-context lock,
+one RGB texture pool, one compositor paint per batch of tile updates, and
+nonblocking DXGI Present. HDR10 PQ and scRGB remain on the separate per-tile
+output path. The eight-source SDR stress report below covers a different
+configuration.
+
+## Four-source DJI 4K SDR playback
+
+Four independent decoders opened `DJI_20260823151323_0041_D.MP4` on G:.
+The source is 3840×2160 HEVC Main 10 BT.709 at 60000/1001 fps and about
+120 Mb/s of video. Both runs used maximized playback on RTX 4060 Ti.
+
+| Renderer | A fps | B fps | C fps | D fps | Worst tile P95 gap | Longest gap |
+|---|---:|---:|---:|---:|---:|---:|
+| Per-tile, 22 s | 31.68 | 34.76 | 34.88 | 26.49 | 74 ms | 220 ms |
+| Unified with viewport conversion, 45 s | 54.82 | 54.82 | 54.82 | 54.82 | 30 ms | 131 ms |
+
+The unified run presented every slot on the same swap chain and reported
+zero software-preview presents. GPU utilization averaged 25% and decoder
+utilization averaged 74% and peaked at 98%. These samples do not establish
+the cause of each stall. The lower row did not fall behind the upper row,
+and the run remained below steady 60 fps.
+
+### Automatic renderer and memory comparison
+
+WDDM process counters, in MiB, on the same RTX 4060 Ti. ICAT 0.6.17.321
+loaded four NTFS hard links to the original and displayed four columns at
+1× playback. Its measurements sum its five processes. ICAT's per-video
+presentation counts were unavailable, and its viewport arrangement differs
+from the two-by-two VideoCompare Studio layout.
+
+| Run | Resident RAM | Private commit | Dedicated VRAM | Distinct frames/s per tile |
+|---|---:|---:|---:|---:|
+| VideoCompare Studio before, forced unified, 20 s | 713–786 | 884–954 | 2896 | 52.02 |
+| VideoCompare Studio after, automatic, 25 s | 722–756 | 882–919 | 2704–2706 | 50.53 |
+| ICAT, separate four-stream playback samples | 1970–2021 | 2077–2154 | 2922–2955 | Unmeasured |
+
+FFmpeg allocated a 26-slice P010 array per source in the new run, with
+coded dimensions of 3840×2176. Four arrays account for about 2486 MiB
+before driver overhead. Reducing two application-reserved slices per array
+saves about 191 MiB. Measured dedicated usage fell by 190–192 MiB. The
+automatically selected renderer had equal per-tile throughput and zero
+software-preview presents, but missed the real-time target. These short
+runs do not establish a long-duration leak or rule one out.
+
+The presentation queue is capped at three frames per source. Decoder
+reference surfaces are allocated separately in the D3D11VA arrays.
+Ordinary SDR Grid playback stays on the GPU. CPU HDR fallback,
+comparison analysis and export can allocate separate system-memory
+frames and need their own memory benchmarks. The remaining live-playback
+timing investigation should distinguish shared immediate-context waits
+from decode delivery and DXGI/DWM pacing.
+
+## Eight-source SDR stress test
+
 Date: 2026-11-28  
 Machine: Windows 11, i5-12600KF, 48 GB DDR4, NVIDIA RTX 4060 Ti 8 GB (driver 32.0.16.1088)  
 Build: Release, MSVC 19.44, Qt 6.8.3, FFmpeg 9.1 (D3D11VA)

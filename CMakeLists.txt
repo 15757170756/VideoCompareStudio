@@ -321,11 +321,16 @@ if(BUILD_TESTING)
     target_link_libraries(test_video_tile_drop PRIVATE vcs_core Qt6::Widgets)
     add_test(NAME video_tile_drop COMMAND test_video_tile_drop)
 
+    add_executable(test_frame_step_button tests/test_frame_step_button.cpp)
+    target_include_directories(test_frame_step_button PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_frame_step_button PRIVATE Qt6::Widgets)
+    add_test(NAME frame_step_button COMMAND test_frame_step_button)
+
     # These test bodies use assert, including expressions with side effects.
     # Keep assertions active for these targets in Release as well as Debug.
     foreach(_target IN ITEMS test_master_clock test_roi_mapper test_pts_mapper
             test_decode_planner test_compare_engine test_view_transform test_video_tile_drop)
-        if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+        if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
             target_compile_options(${_target} PRIVATE /UNDEBUG)
         else()
             target_compile_options(${_target} PRIVATE -UNDEBUG)

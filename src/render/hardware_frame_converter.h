@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QString>
+#include <QSize>
+#include <vector>
 
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <wrl/client.h>
 
 struct AVFrame;
@@ -27,38 +29,26 @@ public:
         ID3D11ShaderResourceView** outputView,
         int* width,
         int* height,
-        QString* error = nullptr);
-
-    bool convert(
-        ID3D11Device* device,
-        ID3D11DeviceContext* context,
-        ID3D11Texture2D* texture,
-        unsigned int slice,
-        int frameWidth,
-        int frameHeight,
-        ID3D11ShaderResourceView** outputView,
-        int* width,
-        int* height,
-        QString* error = nullptr);
+        QString* error = nullptr,
+        QSize outputSize = {});
 
     void reset();
 
 private:
-    bool ensureProcessor(ID3D11Device* device, int width, int height, QString* error);
+    bool ensureProcessor(ID3D11Device* device, QSize sourceSize, QSize outputSize, QString* error);
 
     Microsoft::WRL::ComPtr<ID3D11VideoDevice> videoDevice_;
     Microsoft::WRL::ComPtr<ID3D11VideoContext> videoContext_;
+    Microsoft::WRL::ComPtr<ID3D11VideoContext1> videoContext1_;
     Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> enumerator_;
     Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> outputTexture_;
-    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> outputRenderTarget_;
     Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> outputView_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> outputShaderView_;
-    Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> inputView_;
-    ID3D11Texture2D* inputTexture_ = nullptr;
-    UINT inputSlice_ = 0;
-    int width_ = 0;
-    int height_ = 0;
+    std::vector<Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView>> inputViews_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> inputTexture_;
+    QSize sourceSize_;
+    QSize outputSize_;
 };
 
 } // namespace vcs

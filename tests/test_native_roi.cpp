@@ -93,6 +93,9 @@ void checkNativeHdrRoi(const vcs::MediaMetadata& media)
     const auto full = takeFrame(decoder);
     validateGpuFrame(full, QSize(media.width, media.height));
     require(full->sourcePts == initial->sourcePts, "HDR ROI changed the paused frame");
+    require(full->nativeSdrPreview.get() != initial->nativeSdrPreview.get(),
+            "HDR texture pool reused a target that was still leased by the previous frame");
+    require(!full->nativeFrame, "native RGB preview still pins its decoder surface");
     decoder.setFullResolutionPreview(false);
     decoder.seek(initial->timelinePtsUs);
     const auto restored = takeFrame(decoder);

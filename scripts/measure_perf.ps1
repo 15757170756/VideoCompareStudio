@@ -25,7 +25,7 @@ $files = $allFiles[0..([math]::Min($Sources, $allFiles.Count) - 1)]
 
 $env:PATH = "F:\GitHub_Repository\video_cmp\6.8.3\msvc2022_64\bin;F:\GitHub_Repository\video_cmp\ffmpeg-9.1-full_build-shared\bin;$env:PATH"
 $env:QT_PLUGIN_PATH = "F:\GitHub_Repository\video_cmp\6.8.3\msvc2022_64\plugins"
-if ($Unified) { $env:VCS_UNIFIED_GRID = '1' } else { Remove-Item Env:\VCS_UNIFIED_GRID -ErrorAction SilentlyContinue }
+$env:VCS_UNIFIED_GRID = if ($Unified) { '1' } else { '0' }
 
 Get-Process -Name VideoCompareStudio -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 500

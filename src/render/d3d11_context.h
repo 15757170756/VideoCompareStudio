@@ -2,7 +2,9 @@
 
 #include <QString>
 #include <wrl/client.h>
+#include <memory>
 #include <mutex>
+#include <vector>
 #include <d3d11.h>
 
 struct AVBufferRef;
@@ -31,9 +33,10 @@ public:
     // rendering path.
     QString displayHdrInfo(bool* hdrAvailable, HMONITOR monitor = nullptr) const;
     std::recursive_mutex& immediateContextMutex();
-    // Writes SDR RGB into a caller-owned target. False means use the existing HDR path.
-    bool renderNativeHdrPreview(const AVFrame* frame, ID3D11Texture2D* target,
-                                bool& vividStatisticsUsed);
+    bool nativeHdrPreviewEnabled() const;
+    // The returned view leases its target until the last consumer releases it.
+    std::shared_ptr<ID3D11ShaderResourceView> renderNativeHdrPreview(
+        const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed);
 
 private:
     void releaseHardwareDeviceContext();
@@ -48,6 +51,14 @@ private:
     unsigned int adapterDeviceId_ = 0;
     QString errorString_;
     std::recursive_mutex immediateContextMutex_;
+    struct PreviewTarget {
+        unsigned width = 0;
+        unsigned height = 0;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+    };
+    std::mutex previewTargetsMutex_;
+    std::vector<std::shared_ptr<PreviewTarget>> previewTargets_;
     VcsPlaceboD3D11* nativeHdrPreview_ = nullptr;
 };
 

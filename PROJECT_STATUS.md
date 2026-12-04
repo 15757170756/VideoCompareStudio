@@ -4,6 +4,22 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Four-source HDR GPU preview — 2026-12-03
+
+- The opt-in unified grid uses pooled native D3D11 libplacebo output textures and one nonblocking SDR swap-chain present. Eligible HDR video pixels stay on the shared GPU from decode through composition.
+- On RTX 4060 Ti, four independent decoders of the DJI 4K60 Dolby Vision P8.4 clip measured 56.89 distinct presented source frames/s per tile with a 21 ms P95 gap in a 45-second run. It missed the 59 fps threshold. Release CTest passed 17/17, including native Dolby Vision RPU and ROI tests. See [the benchmark](docs/performance_4k60.md#four-source-hdr-preview).
+- The existing per-tile HDR10/scRGB output still uses the FFmpeg filter route. Unified HDR output, shared output color management, and format-specific tone-map improvements remain open.
+- Single-file drops on the unified grid now target the tile under the cursor. Repeated drops are queued by slot until the current probe result is applied. The grid regression test covers four drops of the same path and verifies the same GPU image in all four cells.
+
+## Packaged high-throughput HDR preview — 2026-12-04
+
+- `Launch-Native-HDR.cmd` enables the single-swap-chain renderer in the native package. It keeps the existing source transport controls, a two-line frame-rate and geometry overlay, and the Info and Fill controls.
+- Maximized four-source playback with Windows-only PATH measured 57.89 frames/s per tile on the G: Dolby Vision sample and 55.79 on the F: copy in separate runs. Steady 60 fps remains open. See [the benchmark](docs/performance_4k60.md#four-source-hdr-preview).
+- Fullscreen clears the main layout margins and the per-tile frame border. The border test checks that the video tile can use its full content rectangle in fullscreen and restores the inset on return to windowed mode. Verified in the packaged per-tile player by opening the 3840×2160 Pocket 4 Pro SDR source and pressing F11. The HUD reported a 3840×2160 content area at 100%, and the image reached all four edges.
+- Fullscreen now overlays per-source previous/next, play/pause and current frame number without shrinking the playback grid. Verified in packaged per-tile and unified modes. The four-source check exercised upper/lower placement, keyboard stepping, independent playback and auto-hide. The frame-step button test covers immediate press, hold-to-repeat and release. Release CTest passed 18/18.
+- The unified SDR GPU renderer converts to viewport-sized textures and skips conversion when the displayed frame and preview size are unchanged. Four copies of the DJI 120 Mb/s Main 10 SDR sample measured 54.82 distinct frames/s in each tile, with no lower-row imbalance. See the [four-source SDR measurements](docs/performance_4k60.md#four-source-dji-4k-sdr-playback).
+- The executable now selects the shared renderer automatically for four or more UHD sources at 50 fps or above during SDR preview. Switching renderers releases the old swap chains and cached presentation resources. The four-decoder DJI test saved 190–192 MiB of dedicated VRAM by reducing application-reserved D3D11VA surfaces. An ICAT playback and memory comparison is recorded [with the test data](docs/performance_4k60.md#automatic-renderer-and-memory-comparison).
+
 ## P0 independent review — 2026-12-02
 
 - Windows Release build and default CTest: 15/15. Release assertions are explicitly enabled; GPU capability skips are reported as skipped by CTest.

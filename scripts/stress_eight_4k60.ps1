@@ -189,7 +189,13 @@ for ($i = 1; $i -le 8; $i++) {
     $clips += $path
 }
 
-$process = Start-Process -FilePath $Exe -ArgumentList $clips -PassThru
+$previousGridMode = $env:VCS_UNIFIED_GRID
+try {
+    $env:VCS_UNIFIED_GRID = '0'
+    $process = Start-Process -FilePath $Exe -ArgumentList $clips -PassThru
+} finally {
+    $env:VCS_UNIFIED_GRID = $previousGridMode
+}
 $elements = $null
 $deadline = (Get-Date).AddSeconds($LaunchTimeoutSec)
 while ((Get-Date) -lt $deadline) {

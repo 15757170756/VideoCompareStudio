@@ -429,7 +429,9 @@ bool DecoderSession::openDecoder(bool hardware)
         }
         codecContext_->get_format = &DecoderSession::chooseHardwarePixelFormat;
         codecContext_->hw_device_ctx = av_buffer_ref(d3d11Context_->ffmpegHardwareDeviceContext());
-        codecContext_->extra_hw_frames = 8;
+        // FFmpeg already reserves the codec's reference frames. Add only the
+        // display queue, current frame, and two presentation/seek handoffs.
+        codecContext_->extra_hw_frames = static_cast<int>(MaxQueuedFrames) + 3;
         if (!codecContext_->hw_device_ctx) {
             closeDecoder();
             return false;
@@ -825,6 +827,13 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     if (!ownedFrame) {
         return true;
     }
+    static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") != 0;
+    if (trace && frameIndex_ == 0 && rawFrame->format == AV_PIX_FMT_D3D11 && rawFrame->data[0]) {
+        D3D11_TEXTURE2D_DESC desc{};
+        reinterpret_cast<ID3D11Texture2D*>(rawFrame->data[0])->GetDesc(&desc);
+        qInfo("VCS_DECODER_POOL %ux%u slices=%u dxgi=%u", desc.Width, desc.Height,
+              desc.ArraySize, static_cast<unsigned>(desc.Format));
+    }
     if (av_frame_get_side_data(rawFrame, AV_FRAME_DATA_DOVI_METADATA)) {
         ++doviMetadataFrameCount_;
     }
@@ -855,12 +864,8 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
     // SDR GPU previews only, including single-layer P8.1/P8.4 with parsed RPU.
     // CPU comparison, HDR output and other DV profiles retain the filter path.
-    // Native GPU preview is the default when this build links libplacebo on
-    // D3D11; set VCS_NATIVE_PLACEBO_D3D11=0 to fall back to the CPU filter graph.
-    static const bool nativePreviewEnabled =
-        qEnvironmentVariable("VCS_NATIVE_PLACEBO_D3D11") != QStringLiteral("0");
-    if (nativePreviewEnabled
-        && d3d11Context_ && rawFrame->format == AV_PIX_FMT_D3D11
+    if (d3d11Context_ && d3d11Context_->nativeHdrPreviewEnabled()
+        && rawFrame->format == AV_PIX_FMT_D3D11
         && ((doviProfile_ <= 0 && !dynamicHdr.dovi && doviMetadataFrameCount_ == 0)
             || (doviProfile_ == 8 && (doviCompatibilityId_ == 1 || doviCompatibilityId_ == 4)
                 && !doviElPresent_ && dynamicHdr.dovi))
@@ -885,35 +890,17 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             loggedWidth = targetWidth;
             qInfo("VCS_TARGET %dx%d", targetWidth, targetHeight);
         }
-        D3D11_TEXTURE2D_DESC output{};
-        output.Width = static_cast<UINT>(targetWidth);
-        output.Height = static_cast<UINT>(targetHeight);
-        output.MipLevels = output.ArraySize = output.SampleDesc.Count = 1;
-        output.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        output.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
-        auto* device = d3d11Context_->device();
         bool vividStatisticsUsed = false;
-        static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
-        const auto started = std::chrono::steady_clock::now();
-        const bool allocated = SUCCEEDED(device->CreateTexture2D(&output, nullptr, texture.GetAddressOf()))
-            && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf()));
-        const auto allocatedAt = std::chrono::steady_clock::now();
-        const bool rendered = allocated && d3d11Context_->renderNativeHdrPreview(rawFrame, texture.Get(), vividStatisticsUsed);
-        if (trace) {
-            const auto elapsed = std::chrono::steady_clock::now() - started;
-            if (elapsed >= std::chrono::milliseconds(10)) {
-                qInfo("VCS_NATIVE_SLOW alloc_us=%lld total_us=%lld",
-                      static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(allocatedAt - started).count()),
-                      static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()));
-            }
-        }
-        if (rendered) {
+        auto view = d3d11Context_->renderNativeHdrPreview(
+            rawFrame, static_cast<unsigned>(targetWidth), static_cast<unsigned>(targetHeight), vividStatisticsUsed);
+        if (view) {
             auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
             if (!decoded) return false;
-            decoded->nativeSdrPreview = {view.Detach(), [](ID3D11ShaderResourceView* p) { p->Release(); }};
-            decoded->nativeSdrPreviewSize = QSize(output.Width, output.Height);
+            decoded->nativeSdrPreview = std::move(view);
+            decoded->nativeSdrPreviewSize = QSize(targetWidth, targetHeight);
+            // The RGB target now owns the preview. Keeping the AVFrame here
+            // would pin the decoder array slice until the presentation queue drains.
+            decoded->nativeFrame.reset();
             decoded->vividStatisticsUsed = vividStatisticsUsed;
             decoded->nativeDoviRpuUsed = dynamicHdr.dovi;
             toneMapActive_ = true;
