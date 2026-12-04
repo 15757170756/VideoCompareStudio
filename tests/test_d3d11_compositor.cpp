@@ -160,9 +160,9 @@ int main()
               && std::abs(static_cast<int>(g) - cpuPixel.green()) <= 2,
           "GPU overlay matches CPU CompareEngine within 2 code values");
 
-    // Unified grid: 2x2 tiles in one 16x16 target.
-    constexpr int gridWidth = 16;
-    constexpr int gridHeight = 16;
+    // Odd physical dimensions exercise the extra pixel on each axis.
+    constexpr int gridWidth = 17;
+    constexpr int gridHeight = 17;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> gridTex;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> gridView;
     D3D11_TEXTURE2D_DESC gridDescription{};
@@ -192,7 +192,10 @@ int main()
     }
     std::vector<vcs::D3D11Compositor::TileInput> tiles;
     for (int i = 0; i < 4; ++i) tiles.push_back({tileView[i].Get(), nullptr, false, 8, 8, 1.0f, 0.0f, 0.0f});
-    compositor.composeGrid(context.Get(), tiles, 2, 2, gridView.Get(), gridWidth, gridHeight);
+    // Make the reported aspect ratio wider than each cell, as in a 16:9
+    // source inside a relatively tall 2x2 playback area.
+    for (auto& tile : tiles) tile.width = 14;
+    compositor.composeGrid(context.Get(), tiles, 2, 2, gridView.Get(), gridWidth, gridHeight, true);
     context->CopyResource(gridStaging.Get(), gridTex.Get());
 
     {
@@ -208,6 +211,12 @@ int main()
         check(pixel(2, 10).blue() > 200 && pixel(2, 10).red() < 60, "grid bottom-left blue");
         check(pixel(10, 10).red() > 200 && pixel(10, 10).green() > 200
                   && pixel(10, 10).blue() < 60, "grid bottom-right yellow");
+        check(pixel(7, 7) == tileColors[0] && pixel(8, 7) == tileColors[1]
+                  && pixel(7, 8) == tileColors[2] && pixel(8, 8) == tileColors[3],
+              "filled tiles touch across both center seams");
+        check(pixel(16, 0) == tileColors[1] && pixel(0, 16) == tileColors[2]
+                  && pixel(16, 16) == tileColors[3],
+              "filled tiles cover the final column and row of odd-sized grid");
         context->Unmap(gridStaging.Get(), 0);
     }
 
@@ -310,6 +319,44 @@ int main()
             }
     }
 
+    // Limited-range P010, sampled from the second array slice with two views.
+    std::vector<unsigned short> p010(16 * 16 + 16 * 8, 252 << 6);
+    for (std::size_t i = 16 * 16; i < p010.size(); i += 2) {
+        p010[i] = 360 << 6;
+        p010[i + 1] = 960 << 6;
+    }
+    D3D11_TEXTURE2D_DESC p010Description = lumaDescription;
+    p010Description.Format = DXGI_FORMAT_P010;
+    p010Description.ArraySize = 2;
+    D3D11_SUBRESOURCE_DATA p010Data[2]{};
+    for (auto& data : p010Data) {
+        data.pSysMem = p010.data();
+        data.SysMemPitch = 16 * sizeof(unsigned short);
+    }
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> p010Texture;
+    if (SUCCEEDED(device->CreateTexture2D(&p010Description, p010Data, p010Texture.GetAddressOf()))) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC plane{};
+        plane.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        plane.Texture2DArray.MipLevels = 1;
+        plane.Texture2DArray.FirstArraySlice = 1;
+        plane.Texture2DArray.ArraySize = 1;
+        plane.Format = DXGI_FORMAT_R16_UNORM;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> y, uv;
+        device->CreateShaderResourceView(p010Texture.Get(), &plane, y.GetAddressOf());
+        plane.Format = DXGI_FORMAT_R16G16_UNORM;
+        device->CreateShaderResourceView(p010Texture.Get(), &plane, uv.GetAddressOf());
+        bool red = false;
+        if (y && uv && compositor.supportsP010Grid()) {
+            const std::vector<vcs::D3D11Compositor::TileInput> planar{
+                {y.Get(), uv.Get(), false, 16, 14, 1.0f, 0.0f, 0.0f, QSize(16, 16)}};
+            compositor.composeGrid(context.Get(), planar, 1, 1, targetView.Get(), width, height, true);
+            red = readPixel(3, 2, r, g, b) && r >= 252 && g <= 3 && b <= 4;
+        }
+        check(red, "P010 BT.709 decoder array uses limited-range 10-bit values");
+    } else {
+        std::printf("SKIP: adapter cannot allocate a shader-readable P010 texture array\n");
+    }
+
     vcs::D3D11Compositor::Params cropParams;
     cropParams.referenceCrop = {0.375f, 0, 0, 1}; // center of green stripe
     cropParams.candidateCrop = {0.625f, 0, 0, 1}; // center of blue stripe
@@ -319,6 +366,6 @@ int main()
         && readPixel(6, 1, r, g, b) && b > 240 && g < 10,
         "comparison samples independent source crops");
 
-    std::printf("\nD3D11 compositor checks: %d/16 passed\n", 16 - failures);
+    std::printf("\nD3D11 compositor failures: %d\n", failures);
     return failures == 0 ? 0 : 1;
 }

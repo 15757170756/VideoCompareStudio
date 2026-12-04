@@ -7,6 +7,15 @@
 namespace vcs {
 namespace {
 
+void bindTriangleRasterizer(ID3D11DeviceContext* context)
+{
+    // libplacebo leaves the shared context's scissor set to its preview target.
+    // Each compositor pass clips to its own viewport.
+    context->RSSetState(nullptr);
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+}
+
 constexpr char kCompositorShader[] = R"(
 struct VSOutput {
     float4 position : SV_POSITION;
@@ -15,6 +24,8 @@ struct VSOutput {
 
 Texture2D referenceTexture : register(t0);
 Texture2D candidateTexture : register(t1);
+Texture2DArray decoderLuma : register(t2);
+Texture2DArray decoderChroma : register(t3);
 SamplerState linearSampler : register(s0);
 
 cbuffer CompositeParams : register(b0) {
@@ -43,6 +54,7 @@ float3 LinearToSrgb(float3 c) {
 
 cbuffer GridParams : register(b1) {
     float4 gridCrop;
+    float4 decoderGeometry;
 };
 
 float4 PSGrid(VSOutput input) : SV_TARGET {
@@ -98,6 +110,21 @@ float4 PSNv12Grid(VSOutput input) : SV_TARGET {
     const float luma = referenceTexture.Sample(linearSampler, uv).r;
     const float2 chroma = candidateTexture.Sample(linearSampler, uv).rg;
     return float4(Nv12ToRgb(luma, chroma), 1.0);
+}
+
+float4 PSP010Grid(VSOutput input) : SV_TARGET {
+    const float2 pos = (gridCrop.xy + input.uv * gridCrop.zw) * decoderGeometry.xy;
+    const float2 texel = decoderGeometry.zw;
+    const float2 lumaPos = clamp(pos, 0.5 * texel, decoderGeometry.xy - 0.5 * texel);
+    const float2 chromaPos = clamp(pos + float2(0.5 * texel.x, 0),
+                                  texel, decoderGeometry.xy - texel);
+    const float y = decoderLuma.Sample(linearSampler, float3(lumaPos, 0)).r * (65535.0 / 64.0);
+    const float2 c = decoderChroma.Sample(linearSampler, float3(chromaPos, 0)).rg * (65535.0 / 64.0);
+    const float yy = (y - 64.0) / 876.0;
+    const float2 uv = (c - 512.0) / 896.0;
+    return float4(saturate(float3(yy + 1.5748 * uv.y,
+                                 yy - 0.187324 * uv.x - 0.468124 * uv.y,
+                                 yy + 1.8556 * uv.x)), 1);
 }
 
 float4 PSOverlay(VSOutput input) : SV_TARGET {
@@ -228,6 +255,16 @@ bool D3D11Compositor::createShaders(QString* error)
     }
 
     Microsoft::WRL::ComPtr<ID3DBlob> overlayByteCode;
+    Microsoft::WRL::ComPtr<ID3DBlob> planarByteCode;
+    errors.Reset();
+    result = D3DCompile(
+        kCompositorShader, sizeof(kCompositorShader) - 1, "Composite.hlsl", nullptr, nullptr,
+        "PSP010Grid", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0,
+        planarByteCode.GetAddressOf(), errors.GetAddressOf());
+    if (SUCCEEDED(result)) {
+        device_->CreatePixelShader(planarByteCode->GetBufferPointer(), planarByteCode->GetBufferSize(),
+                                   nullptr, planarGridShader_.GetAddressOf());
+    }
     errors.Reset();
     result = D3DCompile(
         kCompositorShader, sizeof(kCompositorShader) - 1, "Composite.hlsl", nullptr, nullptr,
@@ -277,7 +314,7 @@ bool D3D11Compositor::createShaders(QString* error)
         return false;
     }
     D3D11_BUFFER_DESC gridDescription = constantDescription;
-    gridDescription.ByteWidth = 16;
+    gridDescription.ByteWidth = 32;
     return SUCCEEDED(device_->CreateBuffer(
         &gridDescription, nullptr, gridConstants_.GetAddressOf()));
 }
@@ -302,7 +339,7 @@ bool D3D11Compositor::drawOverlay(
     viewport.Height = static_cast<float>(height);
     viewport.MaxDepth = 1.0f;
     context->RSSetViewports(1, &viewport);
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bindTriangleRasterizer(context);
     context->OMSetRenderTargets(1, &target, nullptr);
     const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     context->OMSetBlendState(overlayBlendState_.Get(), blendFactor, 0xFFFFFFFF);
@@ -317,6 +354,16 @@ bool D3D11Compositor::drawOverlay(
     ID3D11ShaderResourceView* nullView = nullptr;
     context->PSSetShaderResources(0, 1, &nullView);
     return true;
+}
+
+QRect D3D11Compositor::gridCellRect(const QSize& target, int columns, int rows, int slot)
+{
+    const int column = slot % columns;
+    const int row = slot / columns;
+    const int x = column * target.width() / columns;
+    const int y = row * target.height() / rows;
+    return QRect(x, y, (column + 1) * target.width() / columns - x,
+                 (row + 1) * target.height() / rows - y);
 }
 
 bool D3D11Compositor::composeGrid(
@@ -334,24 +381,25 @@ bool D3D11Compositor::composeGrid(
         return false;
     }
     context->OMSetRenderTargets(1, &target, nullptr);
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
+    bindTriangleRasterizer(context);
     context->VSSetShader(vertexShader_.Get(), nullptr, 0);
     context->PSSetShader(gridShader_.Get(), nullptr, 0);
     ID3D11SamplerState* sampler = sampler_.Get();
     context->PSSetSamplers(0, 1, &sampler);
 
-    const int cellWidth = qMax(1, targetWidth / columns);
-    const int cellHeight = qMax(1, targetHeight / rows);
-    for (std::size_t index = 0; index < tiles.size(); ++index) {
+    const auto count = qMin(tiles.size(), static_cast<std::size_t>(columns * rows));
+    for (std::size_t index = 0; index < count; ++index) {
         const TileInput& tile = tiles[index];
         if (!tile.view) {
             continue;
         }
-        int cellX = static_cast<int>(index % static_cast<std::size_t>(columns)) * cellWidth;
-        int cellY = static_cast<int>(index / static_cast<std::size_t>(columns)) * cellHeight;
-        if (cellY >= targetHeight) {
-            break;
-        }
+        const QRect cell = gridCellRect(QSize(targetWidth, targetHeight), columns, rows, static_cast<int>(index));
+        if (cell.isEmpty()) continue;
+        int cellX = cell.x();
+        int cellY = cell.y();
+        const int cellWidth = cell.width();
+        const int cellHeight = cell.height();
         int viewportWidth = cellWidth;
         int viewportHeight = cellHeight;
         float cropWidth = 1.0f / qMax(1.0f, tile.scale);
@@ -380,16 +428,25 @@ bool D3D11Compositor::composeGrid(
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(context->Map(
                 gridConstants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            const float crop[4]{
+            const QSize texture = tile.textureSize;
+            const float crop[8]{
                 qBound(0.0f, 0.5f + tile.panX - cropWidth / 2.0f, 1.0f - cropWidth),
                 qBound(0.0f, 0.5f + tile.panY - cropHeight / 2.0f, 1.0f - cropHeight),
-                cropWidth, cropHeight};
+                cropWidth, cropHeight,
+                texture.isEmpty() ? 1.0f : static_cast<float>(tile.width) / texture.width(),
+                texture.isEmpty() ? 1.0f : static_cast<float>(tile.height) / texture.height(),
+                texture.isEmpty() ? 0.0f : 1.0f / texture.width(),
+                texture.isEmpty() ? 0.0f : 1.0f / texture.height()};
             std::memcpy(mapped.pData, crop, sizeof(crop));
             context->Unmap(gridConstants_.Get(), 0);
         }
         ID3D11Buffer* gridBuffer = gridConstants_.Get();
         context->PSSetConstantBuffers(1, 1, &gridBuffer);
-        if (tile.nv12 && tile.chromaView && nv12GridShader_) {
+        if (!tile.textureSize.isEmpty() && tile.chromaView && planarGridShader_) {
+            context->PSSetShader(planarGridShader_.Get(), nullptr, 0);
+            ID3D11ShaderResourceView* planes[2] = {tile.view, tile.chromaView};
+            context->PSSetShaderResources(2, 2, planes);
+        } else if (tile.nv12 && tile.chromaView && nv12GridShader_) {
             context->PSSetShader(nv12GridShader_.Get(), nullptr, 0);
             ID3D11ShaderResourceView* nv12Views[2] = {tile.view, tile.chromaView};
             context->PSSetShaderResources(0, 2, nv12Views);
@@ -400,8 +457,8 @@ bool D3D11Compositor::composeGrid(
         }
         context->Draw(3, 0);
     }
-    ID3D11ShaderResourceView* nullView = nullptr;
-    context->PSSetShaderResources(0, 1, &nullView);
+    ID3D11ShaderResourceView* nullViews[4]{};
+    context->PSSetShaderResources(0, 4, nullViews);
     D3D11_VIEWPORT full{};
     full.Width = static_cast<float>(targetWidth);
     full.Height = static_cast<float>(targetHeight);
@@ -455,8 +512,9 @@ bool D3D11Compositor::compose(
     viewport.Height = static_cast<float>(qMax(1, viewportHeight));
     viewport.MaxDepth = 1.0f;
     context->RSSetViewports(1, &viewport);
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bindTriangleRasterizer(context);
     context->OMSetRenderTargets(1, &target, nullptr);
+    context->OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
     context->VSSetShader(vertexShader_.Get(), nullptr, 0);
     context->PSSetShader(wipeShader_.Get(), nullptr, 0);
     ID3D11ShaderResourceView* views[2] = {reference, candidate};

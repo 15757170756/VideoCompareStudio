@@ -91,6 +91,111 @@ frames and need their own memory benchmarks. The remaining live-playback
 timing investigation should distinguish shared immediate-context waits
 from decode delivery and DXGI/DWM pacing.
 
+### Playback stage timing
+
+The benchmark's `-TraceStages` option adds producer timing, decoder
+queue backpressure, shared D3D11 context contention, accepted DXGI
+present intervals, and UI timer gaps. The RTX 4060 Ti tests here used four
+independent decoders, the original G: files, and maximized playback.
+
+- Decoder generation measures wall time from the last successful enqueue
+  to the next frame ready for enqueue. It includes demux and preview work.
+  Queue wait measures subsequent time waiting for a free slot.
+- FFmpeg context wait measures mutex acquisition. Compositor context retry
+  measures time from the first failed acquisition to a successful retry,
+  including event-loop delay. Slow-event rows only include samples above
+  the thresholds printed with them.
+- Accepted DXGI present intervals measure successful application
+  submissions. The per-tile distinct-frame rates exclude repeats.
+  Neither measurement observes the monitor's scan-out.
+
+The SDR baseline measured 50.58 distinct frames/s per tile, with a 37 ms
+P95 frame gap. During several long stalls, all four workers generated a
+frame in roughly 1 ms and then waited roughly 100 ms for queue space.
+The DXGI call itself had a 0.24 ms P95. The baseline logged 928 compositor
+context retry spans of at least 3 ms after warm-up in 35 seconds.
+
+The grid now selects all due frames before submitting one D3D11 composite,
+then wakes the workers to refill the bounded queues. It bypasses Qt
+repaints for regular video frames and uses a cancellable retry when the
+shared context or swap chain is busy. Transport position text and sliders
+update less frequently during playback. HUD text preparation runs outside
+the shared context lock, and only a size change requires new HUD textures.
+
+| Maximized 35 s with stage tracing | Distinct frames/s per tile | P95 frame gap | Longest gap | Compositor context retries ≥3 ms |
+|---|---:|---:|---:|---:|
+| DJI Main 10 SDR baseline | 50.58 | 37 ms | 139 ms | 928 |
+| DJI Main 10 SDR, updated portable build | 57.19–57.23 | 21 ms | 108 ms | 52 |
+| DJI Dolby Vision P8.4 to SDR, updated portable build | 52.92–52.95 | 31 ms | 166 ms | 83 |
+
+Both portable runs had zero software fallback presents. The P95 of
+successful DXGI call duration was about 0.1 ms for each clip. On the
+updated build, FFmpeg context waits peaked at 18.2 ms (SDR) and 17.8 ms
+(Dolby Vision). UI timer gaps reached 125.8 and 164.5 ms, respectively.
+The Dolby Vision producer logs also contained 99 generation intervals
+past 12 ms and one reached 150.2 ms. Those intervals include workload
+and scheduling delays, so they do not isolate the GPU tone-map duration.
+The Dolby Vision run allocated 24 native preview targets over the
+viewport setup and playback. Both measured rates miss the 59 fps gate.
+
+With stage tracing off, separate 40-second portable runs measured 57.34
+fps per tile for SDR (P95 22 ms, max 262 ms) and 54.25–54.28 fps for
+Dolby Vision to SDR (P95 30 ms, max 156 ms). Both triggered the
+`-MinimumFps 59` failure. In the traced SDR run, a 125.8 ms UI timer gap
+coincided with all four producers waiting about 125 ms for queue space
+after generating a frame in under 1 ms.
+
+With default Fill enabled, separate 35-second runs on the portable build
+measured 57.87 fps per tile for SDR with stage tracing (P95 20 ms, max
+126 ms), and 52.74 fps per tile for Dolby Vision to SDR without stage
+tracing (P95 34 ms, max 157 ms). Both used the four independent decoders
+and reported zero software-preview presents. These individual runs
+do not isolate the performance cost of Fill.
+
+### View reuse and buffered benchmarking
+
+The compositor can sample limited-range BT.709 P010 directly from the
+decoder array. It retains plane SRVs for the active array and uses the
+video processor for other frame formats. The HDR renderer similarly reuses
+libplacebo input views per decoder pool and output views per pooled target.
+HUD rasterization runs in the thread pool. The grid uses the previous HUD
+image while text is being rendered.
+
+Routine unified-grid benchmarks store monotonic submission times and tile
+PTS in memory and write the records during application shutdown. Live
+`-TraceStages` output still writes synchronously and is intended for
+diagnosis. Its wall-clock results can differ from the buffered acceptance runs.
+
+Two 45-second buffered development runs on RTX 4060 Ti passed the 59 fps
+gate for all four independent decoders. Main 10 SDR measured 59.94 fps per
+tile (P95 20.1 ms, max 27.3 ms). Dolby Vision P8.4 to SDR measured
+59.99 fps per tile (P95 19.2 ms, max 23.2 ms). Both used G: originals,
+with no software-preview presents.
+
+The default portable Release package was then retested with the 59 fps
+gate for 60 seconds per clip, with no feature overrides. The four SDR
+tiles each measured 59.94 fps (P95 20.1 ms, max 25.0 ms). The four Dolby
+Vision P8.4 to SDR tiles each measured 60.00 fps (P95 20.4 ms, max
+28.3 ms). No software-preview presents were recorded. The test measured
+distinct source frames accepted by DXGI.
+
+Four different 4K clips (one Dolby Vision P8.4 and three SDR) exposed a
+second issue. With independently advanced 59.94 and 60 fps sources, the
+59.94 fps clips measured 57.21 fps while the two 60 fps clips measured
+59.98 fps. The unified grid now uses the displayed PTS of the first
+active source to pick nearby frames from the other synchronized CFR
+sources when their rates are clustered around 60 fps. Each source keeps
+its own timestamps and offsets. Variable-rate sources and independent
+transport use their normal time-based selection.
+
+The same four-file, 60-second run with the revised scheduler delivered
+59.95 distinct frames/s for every tile (P95 20.1 ms, max 28.2 ms). The
+maximum difference between the four source timestamps in any measured
+submission was 8.33 ms. Moving the 60 fps Dolby Vision source into the
+first tile and repeating the run measured 60.00 fps on the two 60 fps
+sources and 59.94 fps on the two 59.94 fps sources (P95 20.1 ms, max
+36.1 ms). There were no software-preview presents in either order.
+
 ## Eight-source SDR stress test
 
 Date: 2026-11-28  

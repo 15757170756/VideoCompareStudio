@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QRect>
 #include <QString>
 
 #include <vector>
@@ -45,6 +46,7 @@ public:
     D3D11Compositor& operator=(const D3D11Compositor&) = delete;
 
     bool initialize(ID3D11Device* device, QString* error = nullptr);
+    bool supportsP010Grid() const { return planarGridShader_.Get() != nullptr; }
 
     // Draws the composed result into `target`. `wipePosition` is 0..1.
     struct TileInput {
@@ -57,11 +59,15 @@ public:
         float scale = 1.0f;
         float panX = 0.0f;
         float panY = 0.0f;
+        // A single decoder array slice bound as two planar SRVs.
+        QSize textureSize;
     };
 
-    // Unified-surface building block: draws each tile into its own aspect-fit
-    // cell of a single render target (row-major, `columns` x `rows`).
-    bool composeGrid(        ID3D11DeviceContext* context,
+    static QRect gridCellRect(const QSize& target, int columns, int rows, int slot);
+
+    // Draw row-major cells in a single render target, with optional aspect fill.
+    bool composeGrid(
+        ID3D11DeviceContext* context,
         const std::vector<TileInput>& tiles,
         int columns,
         int rows,
@@ -98,6 +104,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> wipeShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> gridShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> nv12GridShader_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> planarGridShader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> overlayShader_;
     Microsoft::WRL::ComPtr<ID3D11BlendState> overlayBlendState_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;

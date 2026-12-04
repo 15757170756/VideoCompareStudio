@@ -35,8 +35,9 @@ void VideoGrid::setSoloTile(int slot)
 
 void VideoGrid::setFullscreen(bool fullscreen)
 {
+    fullscreen_ = fullscreen;
     for (auto* tile : tiles_) {
-        tile->setBorderless(fullscreen);
+        tile->setBorderless(fullscreen_ || fillMode_);
     }
 }
 
@@ -380,9 +381,11 @@ bool VideoGrid::anyHdrOutputRejected() const
 
 void VideoGrid::setFillMode(bool fill)
 {
+    if (fillMode_ == fill) return;
     fillMode_ = fill;
     for (VideoTile* tile : tiles_) {
         if (tile) {
+            tile->setBorderless(fullscreen_ || fillMode_);
             tile->setFillMode(fill);
         }
     }

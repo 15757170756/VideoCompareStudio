@@ -109,6 +109,7 @@ add_library(vcs_core STATIC
 
 target_include_directories(vcs_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(vcs_core
+    PRIVATE Qt6::Concurrent
     PUBLIC
         Qt6::Widgets
         vcs_ffmpeg

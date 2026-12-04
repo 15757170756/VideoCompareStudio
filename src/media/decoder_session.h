@@ -26,6 +26,7 @@ struct AVFormatContext;
 struct AVPacket;
 struct SwsContext;
 struct AVStream;
+struct VcsPlaceboInput;
 
 namespace vcs {
 
@@ -65,7 +66,8 @@ public:
     // decoded-side only; no HDR swap chain is created yet.
     bool setHdrOutputTarget(int target);
 
-    bool tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame);
+    bool tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame, bool deferRefill = false);
+    void notifyFrameConsumed();
     bool tryTakeNextFrame(DecodedFramePtr& frame);
 
     bool isReady() const;
@@ -113,6 +115,7 @@ private:
     int activeHighResolutionStreams_ = 1;
     bool selectedProxy_ = false;
     D3D11Context* d3d11Context_ = nullptr;
+    VcsPlaceboInput* nativeHdrInput_ = nullptr;
     std::thread worker_;
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> ready_{false};

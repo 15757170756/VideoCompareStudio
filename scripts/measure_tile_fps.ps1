@@ -1,19 +1,24 @@
 # Measures distinct presented frames per tile and optionally process memory.
 param(
-    [Parameter(Mandatory)][string]$Clip,
+    [Parameter(Mandatory)][string[]]$Clip,
     [ValidateRange(1, 8)][int]$Tiles = 1,
     [ValidateRange(5, 3600)][int]$Seconds = 20,
     [string]$Executable,
+    [string]$LogDirectory,
     [switch]$Unified,
     [switch]$Automatic,
     [switch]$Maximized,
     [switch]$Portable,
     [switch]$Resources,
     [switch]$TraceContention,
+    [switch]$TraceStages,
     [ValidateRange(0, 240)][double]$MinimumFps = 0
 )
 $ErrorActionPreference = 'Stop'
-$Clip = (Resolve-Path -LiteralPath $Clip).Path
+if ($Clip.Count -ne 1 -and $Clip.Count -ne $Tiles) {
+    throw "Pass one clip to repeat, or $Tiles clips for the individual tiles"
+}
+$clipPaths = @($Clip | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $deps = Split-Path $root
 $t = Join-Path $deps 'third_party'
@@ -29,15 +34,21 @@ $env:QT_MESSAGE_PATTERN = '%{time process} %{message}'
 # Mode 2 records grid submissions and pool allocations without logging waits
 # from all four decoder workers during the timed run.
 $env:VCS_TRACE_PRESENT = if ($TraceContention) { '1' } else { '2' }
+$env:VCS_TRACE_STAGES = if ($TraceStages) { '1' } else { $null }
 $env:VCS_NATIVE_PLACEBO_D3D11 = if ($Portable) { $null } else { '1' }
 $env:VCS_UNIFIED_GRID = if ($Automatic) { $null } elseif ($Unified) { '1' } else { '0' }
 $build = Join-Path $root 'build'
 if (!$Executable) { $Executable = Join-Path $build 'interop-clang\VideoCompareStudio.exe' }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
-$log = Join-Path (Split-Path $Executable) ('tiles-' + [guid]::NewGuid().ToString() + '.log')
+if (!$LogDirectory) { $LogDirectory = Split-Path $Executable }
+$LogDirectory = (Resolve-Path -LiteralPath $LogDirectory).Path
+$log = Join-Path $LogDirectory ('tiles-' + [guid]::NewGuid().ToString() + '.log')
 $launchArgs = @('--play')
 if ($Maximized) { $launchArgs += '--maximized' }
-for ($i = 0; $i -lt $Tiles; ++$i) { $launchArgs += @('--slot', "$($i + 1)", ('"' + $Clip + '"')) }
+for ($i = 0; $i -lt $Tiles; ++$i) {
+    $path = $clipPaths[$i % $clipPaths.Count]
+    $launchArgs += @('--slot', "$($i + 1)", ('"' + $path + '"'))
+}
 $p = Start-Process $Executable -ArgumentList $launchArgs -RedirectStandardError $log -PassThru
 try {
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
@@ -62,6 +73,15 @@ try {
 $lockMax = 0.0
 $slots = @{}
 $allocations = 0
+$stageSamples = @{}
+$lastPresent = $null
+$hasUnifiedPresents = Select-String -LiteralPath $log -Pattern 'VCS_UNIFIED_PRESENT |VCS_BUFFERED_PRESENT ' -Quiet
+function Add-StageSample($stage, $microseconds) {
+    if (!$stageSamples.ContainsKey($stage)) {
+        $stageSamples[$stage] = [Collections.Generic.List[double]]::new()
+    }
+    $stageSamples[$stage].Add($microseconds / 1000)
+}
 function Add-Sample($slot, $pts, $time, $route) {
     if ($time -lt 2.0) { return }
     if (!$slots.ContainsKey($slot)) {
@@ -79,17 +99,47 @@ function Add-Sample($slot, $pts, $time, $route) {
     }
 }
 foreach ($line in [IO.File]::ReadLines($log)) {
-    if ($line -match '^\s*(\d+\.\d+) VCS_UNIFIED_PRESENT \d+(.*)$') {
-        $time = [double]$Matches[1]
+    if ($line -match '(?:^| )VCS_BUFFERED_PRESENT (\d+) \d+(.*)$') {
+        $time = [double]$Matches[1] / 1e6
         foreach ($sample in [regex]::Matches($Matches[2], '(\d+):(\d+)(?::(native|d3d11|fallback))?')) {
             Add-Sample ([int]$sample.Groups[1].Value) ([long]$sample.Groups[2].Value) $time $sample.Groups[3].Value
         }
-    } elseif (!$Unified -and $line -match '^\s*(\d+\.\d+) VCS_GRID_TILE ([A-H]) (native|fallback|other) (\d+)') {
+    } elseif ($line -match '^\s*(\d+\.\d+) VCS_UNIFIED_PRESENT (\d+)(.*)$') {
+        $time = [double]$Matches[1]
+        if ($TraceStages -and $time -ge 2.0) {
+            Add-StageSample 'DXGI Present call' ([double]$Matches[2])
+            if ($null -ne $lastPresent) {
+                Add-StageSample 'Accepted DXGI present gap (includes repeats)' (($time - $lastPresent) * 1e6)
+            }
+            $lastPresent = $time
+        }
+        foreach ($sample in [regex]::Matches($Matches[3], '(\d+):(\d+)(?::(native|d3d11|fallback))?')) {
+            Add-Sample ([int]$sample.Groups[1].Value) ([long]$sample.Groups[2].Value) $time $sample.Groups[3].Value
+        }
+    } elseif (!$hasUnifiedPresents -and !$Unified -and $line -match '^\s*(\d+\.\d+) VCS_GRID_TILE ([A-H]) (native|fallback|other) (\d+)') {
         Add-Sample (([int][char]$Matches[2]) - [int][char]'A') ([long]$Matches[4]) ([double]$Matches[1]) $Matches[3]
     } elseif ($line -match 'VCS_NATIVE_TARGET_ALLOC ') {
         $allocations++
-    } elseif ($line -match '^\s*(\d+\.\d+) VCS_PLACEBO_SLOW lock_us=(\d+)') {
+    } elseif ($line -match '^\s*(\d+\.\d+) VCS_PLACEBO_SLOW lock_us=(\d+) call_us=(\d+)') {
         $lockMax = [math]::Max($lockMax, [double]$Matches[2] / 1000)
+        if ($TraceStages -and [double]$Matches[1] -ge 2.0) {
+            if ([double]$Matches[2] -ge 3000) { Add-StageSample 'HDR mapper context wait >=3 ms' ([double]$Matches[2]) }
+            if ([double]$Matches[3] -ge 5000) { Add-StageSample 'HDR mapper CPU submission >=5 ms' ([double]$Matches[3]) }
+        }
+    } elseif ($TraceStages -and $line -match '^\s*(\d+\.\d+) VCS_STAGE (\w+) (.*)$' -and [double]$Matches[1] -ge 2.0) {
+        $fields = $Matches[3] -split ' '
+        switch ($Matches[2]) {
+            'decode_lock' { Add-StageSample 'FFmpeg shared context wait >=3 ms' ([double]$fields[0]) }
+            'decode_delivery' {
+                if ([double]$fields[1] -ge 12000) { Add-StageSample 'Decoder generation >=12 ms' ([double]$fields[1]) }
+                if ([double]$fields[2] -ge 28000) { Add-StageSample 'Decoder queue wait >=28 ms' ([double]$fields[2]) }
+            }
+            'compose' {
+                if ([double]$fields[0] -ge 3000) { Add-StageSample 'Compositor context retry span >=3 ms' ([double]$fields[0]) }
+                if ([double]$fields[1] -ge 5000) { Add-StageSample 'Compositor submission >=5 ms' ([double]$fields[1]) }
+            }
+            'ui_gap' { Add-StageSample 'UI timer gap >=18 ms' ([double]$fields[0]) }
+        }
     }
 }
 Write-Output "Log: $log"
@@ -107,7 +157,12 @@ for ($slot = 0; $slot -lt $Tiles; ++$slot) {
     'Tile {0}: {1:N2} distinct frames/s, P95 gap {2:N1} ms, longest gap {3:N1} ms, fallback presents {4}' -f ($slot + 1), $fps, $p95, $gaps[-1], $row.Fallback
     if ($fps -lt $MinimumFps) { $belowMinimum = $true }
 }
-if ($belowMinimum) { throw "A tile missed the $MinimumFps fps target" }
+foreach ($stage in ($stageSamples.Keys | Sort-Object)) {
+    $samples = @($stageSamples[$stage] | Sort-Object)
+    $p95 = $samples[[math]::Ceiling($samples.Count * 0.95) - 1]
+    '{0} | {1} samples | P95 {2:N1} ms | max {3:N1} ms' -f $stage, $samples.Count, $p95, $samples[-1]
+}
 if ($TraceContention) {
     'Max logged libplacebo lock wait: {0:N1} ms' -f $lockMax
 }
+if ($belowMinimum) { throw "A tile missed the $MinimumFps fps target" }

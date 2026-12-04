@@ -5,6 +5,8 @@
 
 struct AVFrame;
 struct VcsPlaceboD3D11;
+struct VcsPlaceboInput;
+struct VcsPlaceboOutput;
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +15,8 @@ extern "C" {
 // All calls must be serialized with users of the shared immediate context.
 struct VcsPlaceboD3D11 *vcs_placebo_d3d11_create(ID3D11Device *device);
 void vcs_placebo_d3d11_destroy(struct VcsPlaceboD3D11 *bridge);
+void vcs_placebo_d3d11_release_input(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput **input);
+void vcs_placebo_d3d11_release_output(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboOutput **output);
 
 // Render limited-range BT.2020 HLG/PQ into a caller-owned RGBA8 render target
 // on the same device. The caller retains the frame through this call.
@@ -24,6 +28,10 @@ bool vcs_placebo_d3d11_render(struct VcsPlaceboD3D11 *bridge,
                               const struct AVFrame *frame, ID3D11Texture2D *target,
                               bool use_authored_curve, bool use_vivid_statistics,
                               bool *vivid_statistics_used);
+bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
+                                     struct VcsPlaceboInput **input, const struct AVFrame *frame,
+                                     struct VcsPlaceboOutput **output, ID3D11Texture2D *target, bool use_authored_curve,
+                                     bool use_vivid_statistics, bool *vivid_statistics_used);
 
 #ifdef __cplusplus
 }

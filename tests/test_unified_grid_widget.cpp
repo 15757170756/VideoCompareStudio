@@ -1,5 +1,7 @@
 #include "render/d3d11_context.h"
 #include "render/unified_grid_view.h"
+#include "media/decoder_session.h"
+#include "media/media_probe.h"
 
 #include <QApplication>
 #include <QMouseEvent>
@@ -22,6 +24,77 @@ extern "C" {
 #include <cmath>
 #include <cstdio>
 
+namespace {
+bool verifySourceSwitch(vcs::D3D11Context& context, const QStringList& arguments)
+{
+    vcs::UnifiedGridView grid(&context);
+    grid.resize(800, 460);
+    grid.setTileCount(4);
+    grid.setFillMode(true);
+    grid.setOverlayEnabled(false);
+    grid.show();
+    std::array<vcs::DecoderSession, 4> decoders;
+    const auto take = [](vcs::DecoderSession& decoder) {
+        vcs::DecodedFramePtr frame;
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!decoder.tryTakeNextFrame(frame) && deadline.elapsed() < 10000) {
+            QApplication::processEvents();
+            QThread::msleep(5);
+        }
+        return frame;
+    };
+    for (int index = 2; index < arguments.size(); ++index) {
+        const bool hdr = index == 3;
+        const auto probe = vcs::MediaProbe{}.probe(arguments[index]);
+        if (!probe.ok || probe.metadata.isHdr != hdr) return false;
+        for (auto& decoder : decoders) {
+            decoder.setNativePreviewTargetSize(QSize(400, 230));
+            if (!decoder.start(probe.metadata, &context, 4)) return false;
+        }
+        for (auto& decoder : decoders) {
+            if (!take(decoder)) return false;
+            decoder.seek(3'300'000);
+        }
+        for (int slot = 0; slot < 4; ++slot) {
+            const auto frame = take(decoders[slot]);
+            if (!frame || decoders[slot].activeMode() != vcs::DecodeMode::HardwareD3D11VA) return false;
+            if (hdr && frame->nativeSdrPreview && frame->nativeDoviRpuUsed) {
+                grid.setTileGpuPreview(slot, frame);
+            } else if (!hdr && frame->nativeFrame) {
+                grid.setTileHardwareFrame(slot, frame->nativeFrame);
+            } else {
+                return false;
+            }
+        }
+        const auto initialCount = grid.frameCount();
+        QElapsedTimer deadline;
+        deadline.start();
+        while (grid.frameCount() == initialCount && deadline.elapsed() < 2000) {
+            QApplication::processEvents();
+            grid.presentVideoFrames();
+            QThread::msleep(5);
+        }
+        QImage capture;
+        if (grid.frameCount() == initialCount || !grid.readBackBuffer(capture)) return false;
+        for (int slot = 0; slot < 4; ++slot) {
+            int lit = 0;
+            for (int y = 1; y <= 7; ++y) {
+                for (int x = 1; x <= 7; ++x) {
+                    const auto color = capture.pixelColor(
+                        (8 * (slot % 2) + x) * capture.width() / 16,
+                        (8 * (slot / 2) + y) * capture.height() / 16);
+                    if (qMax(color.red(), qMax(color.green(), color.blue())) > 20) ++lit;
+                }
+            }
+            std::printf("%s tile %d: %d/49 lit samples\n", hdr ? "Dolby Vision" : "SDR", slot + 1, lit);
+            if (lit < 39) return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
@@ -29,6 +102,11 @@ int main(int argc, char** argv)
     if (!context.initialize()) {
         std::printf("SKIP: D3D11 unavailable: %s\n", context.errorString().toUtf8().constData());
         return 0;
+    }
+
+    const auto arguments = app.arguments();
+    if (arguments.size() == 4 && arguments[1] == QStringLiteral("--verify-source-switch")) {
+        return verifySourceSwitch(context, arguments) ? 0 : 1;
     }
 
     vcs::UnifiedGridView grid(&context);
@@ -281,6 +359,18 @@ int main(int argc, char** argv)
         frame.reset();
         previewTexture.Reset();
         previewView.Reset();
+        // The tone mapper renders into a tile-sized target on this same context.
+        D3D11_RASTERIZER_DESC rasterizer{};
+        rasterizer.FillMode = D3D11_FILL_SOLID;
+        rasterizer.CullMode = D3D11_CULL_NONE;
+        rasterizer.DepthClipEnable = TRUE;
+        rasterizer.ScissorEnable = TRUE;
+        Microsoft::WRL::ComPtr<ID3D11RasterizerState> toneMapState;
+        check(SUCCEEDED(context.device()->CreateRasterizerState(&rasterizer, toneMapState.GetAddressOf())),
+              "tone mapper scissor state created");
+        const D3D11_RECT clip{0, 0, captured.width() / 2, captured.height() / 2};
+        context.immediateContext()->RSSetState(toneMapState.Get());
+        context.immediateContext()->RSSetScissorRects(1, &clip);
         grid.repaint();
         QApplication::processEvents();
         grid.repaint();
@@ -295,7 +385,7 @@ int main(int argc, char** argv)
                 allTilesSampled &= pixel.blue() > 200 && pixel.red() < 60;
             }
         }
-        check(allTilesSampled, "all four tiles sample the same caller-owned RGBA GPU preview");
+        check(allTilesSampled, "all four GPU preview tiles render beyond the tone mapper's old scissor");
     } else {
         check(false, "unified grid samples a caller-owned RGBA GPU preview");
     }

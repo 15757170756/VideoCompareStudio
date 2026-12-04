@@ -1,4 +1,5 @@
 #include "render/d3d11_context.h"
+#include "render/playback_trace.h"
 
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
 #include "render/placebo_d3d11_input.h"
@@ -6,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <QElapsedTimer>
 
 #include <dxgi1_2.h>
@@ -19,6 +21,11 @@ extern "C" {
 
 namespace vcs {
 
+namespace {
+thread_local qint64 ffmpegWaitUs = 0;
+thread_local unsigned ffmpegLockDepth = 0;
+}
+
 D3D11Context::~D3D11Context()
 {
     releaseHardwareDeviceContext();
@@ -27,6 +34,13 @@ D3D11Context::~D3D11Context()
 void D3D11Context::ffmpegLockImmediateContext(void* context)
 {
     auto* self = static_cast<D3D11Context*>(context);
+    if (tracePlaybackStages() && ffmpegLockDepth++ == 0) {
+        QElapsedTimer wait;
+        wait.start();
+        self->immediateContextMutex_.lock();
+        ffmpegWaitUs = wait.nsecsElapsed() / 1000;
+        return;
+    }
     self->immediateContextMutex_.lock();
 }
 
@@ -34,6 +48,9 @@ void D3D11Context::ffmpegUnlockImmediateContext(void* context)
 {
     auto* self = static_cast<D3D11Context*>(context);
     self->immediateContextMutex_.unlock();
+    if (tracePlaybackStages() && --ffmpegLockDepth == 0 && ffmpegWaitUs >= 3000) {
+        qInfo("VCS_STAGE decode_lock %lld", static_cast<long long>(ffmpegWaitUs));
+    }
 }
 
 bool D3D11Context::nativeHdrPreviewEnabled() const
@@ -49,18 +66,21 @@ bool D3D11Context::nativeHdrPreviewEnabled() const
 }
 
 std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
-    const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed)
+    const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed,
+    VcsPlaceboInput*& input)
 {
     vividStatisticsUsed = false;
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
     if (!frame || !width || !height || !device_) return {};
     static const int traceMode = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT");
-    const bool trace = traceMode == 1;
+    const bool trace = traceMode == 1 || tracePlaybackStages();
+    static const bool cacheInput = qEnvironmentVariable("VCS_NATIVE_INPUT_CACHE") != QStringLiteral("0");
     static const bool authored = qEnvironmentVariableIntValue("VCS_HDR10PLUS_AUTHORED_CURVE") == 1;
     static const bool vivid = qEnvironmentVariableIntValue("VCS_CUVA_SCENE_STATISTICS") == 1;
     QElapsedTimer timer;
     if (trace) timer.start();
     std::shared_ptr<PreviewTarget> target;
+    std::shared_ptr<PreviewTarget> displaced;
     {
         const std::lock_guard lock(previewTargetsMutex_);
         const auto free = [](const auto& item) { return item.use_count() == 1; };
@@ -87,23 +107,26 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
             if (FAILED(device_->CreateTexture2D(&desc, nullptr, target->texture.GetAddressOf()))
                 || FAILED(device_->CreateShaderResourceView(target->texture.Get(), nullptr,
                                                              target->view.GetAddressOf()))) return {};
-            if (idle != previewTargets_.end()) *idle = target;
+            if (idle != previewTargets_.end()) displaced = std::exchange(*idle, target);
             else previewTargets_.push_back(target);
             if (traceMode) qInfo("VCS_NATIVE_TARGET_ALLOC %ux%u", width, height);
         }
     }
+    if (trace) timer.restart();
     qint64 lockUs = 0;
     bool ok;
     {
         const std::lock_guard lock(immediateContextMutex_);
         if (trace) lockUs = timer.nsecsElapsed() / 1000;
         if (!nativeHdrPreview_) nativeHdrPreview_ = vcs_placebo_d3d11_create(device_.Get());
-        ok = vcs_placebo_d3d11_render(nativeHdrPreview_, frame, target->texture.Get(),
-                                     authored, vivid, &vividStatisticsUsed);
+        if (displaced) vcs_placebo_d3d11_release_output(nativeHdrPreview_, &displaced->nativeOutput);
+        ok = vcs_placebo_d3d11_render_cached(nativeHdrPreview_, cacheInput ? &input : nullptr,
+                                               frame, cacheInput ? &target->nativeOutput : nullptr,
+                                               target->texture.Get(), authored, vivid, &vividStatisticsUsed);
     }
     if (trace) {
         const auto totalUs = timer.nsecsElapsed() / 1000;
-        if (totalUs >= 10000) qInfo("VCS_PLACEBO_SLOW lock_us=%lld call_us=%lld",
+        if (lockUs >= 3000 || totalUs - lockUs >= 5000) qInfo("VCS_PLACEBO_SLOW lock_us=%lld call_us=%lld",
             static_cast<long long>(lockUs), static_cast<long long>(totalUs - lockUs));
     }
     if (!ok) return {};
@@ -113,7 +136,19 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     Q_UNUSED(frame);
     Q_UNUSED(width);
     Q_UNUSED(height);
+    Q_UNUSED(input);
     return {};
+#endif
+}
+
+void D3D11Context::releaseNativeHdrInput(VcsPlaceboInput*& input)
+{
+#ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
+    if (!input) return;
+    const std::lock_guard lock(immediateContextMutex_);
+    vcs_placebo_d3d11_release_input(nativeHdrPreview_, &input);
+#else
+    Q_UNUSED(input);
 #endif
 }
 
@@ -121,6 +156,9 @@ void D3D11Context::releaseHardwareDeviceContext()
 {
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
     const std::lock_guard lock(immediateContextMutex_);
+    for (const auto& target : previewTargets_) {
+        vcs_placebo_d3d11_release_output(nativeHdrPreview_, &target->nativeOutput);
+    }
     vcs_placebo_d3d11_destroy(nativeHdrPreview_);
     nativeHdrPreview_ = nullptr;
     previewTargets_.clear();

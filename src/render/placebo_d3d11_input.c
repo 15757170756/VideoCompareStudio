@@ -14,6 +14,40 @@ struct VcsPlaceboD3D11 {
     pl_renderer renderer;
 };
 
+struct VcsPlaceboPlanes {
+    pl_tex y, uv;
+};
+
+struct VcsPlaceboInput {
+    ID3D11Texture2D *texture;
+    D3D11_TEXTURE2D_DESC description;
+    struct VcsPlaceboPlanes planes[];
+};
+
+struct VcsPlaceboOutput {
+    pl_tex wrapped;
+};
+
+void vcs_placebo_d3d11_release_input(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput **input)
+{
+    if (!input || !*input) return;
+    struct VcsPlaceboInput *cached = *input;
+    for (unsigned slice = 0; slice < cached->description.ArraySize; ++slice) {
+        pl_tex_destroy(bridge->d3d->gpu, &cached->planes[slice].uv);
+        pl_tex_destroy(bridge->d3d->gpu, &cached->planes[slice].y);
+    }
+    free(cached);
+    *input = NULL;
+}
+
+void vcs_placebo_d3d11_release_output(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboOutput **output)
+{
+    if (!output || !*output) return;
+    pl_tex_destroy(bridge->d3d->gpu, &(*output)->wrapped);
+    free(*output);
+    *output = NULL;
+}
+
 struct VcsPlaceboD3D11 *vcs_placebo_d3d11_create(ID3D11Device *device)
 {
     if (!device) return NULL;
@@ -117,11 +151,12 @@ static bool map_vivid_statistics(const AVFrame *frame, struct pl_hdr_metadata *h
     return true;
 }
 
-static bool render_frame(pl_gpu gpu, pl_renderer renderer, const AVFrame *frame,
+static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput **cache, const AVFrame *frame,
                          pl_tex target, bool use_authored_curve, bool use_vivid_statistics,
                          bool *vivid_statistics_used)
 {
-    if (!gpu || !renderer || !target || !target->params.renderable || !frame ||
+    pl_gpu gpu = bridge->d3d->gpu;
+    if (!target || !target->params.renderable || !frame ||
         frame->format != AV_PIX_FMT_D3D11 || !frame->data[0] ||
         frame->color_primaries != AVCOL_PRI_BT2020 || frame->colorspace != AVCOL_SPC_BT2020_NCL ||
         (frame->color_range != AVCOL_RANGE_MPEG && frame->color_range != AVCOL_RANGE_JPEG) ||
@@ -130,7 +165,8 @@ static bool render_frame(pl_gpu gpu, pl_renderer renderer, const AVFrame *frame,
 
     ID3D11Texture2D *texture = (ID3D11Texture2D *) frame->data[0];
     D3D11_TEXTURE2D_DESC desc;
-    texture->lpVtbl->GetDesc(texture, &desc);
+    if (cache && *cache && (*cache)->texture == texture) desc = (*cache)->description;
+    else texture->lpVtbl->GetDesc(texture, &desc);
     const intptr_t slice = (intptr_t) frame->data[1];
     const bool p010 = desc.Format == DXGI_FORMAT_P010;
     if ((!p010 && desc.Format != DXGI_FORMAT_NV12) || slice < 0 ||
@@ -144,11 +180,28 @@ static bool render_frame(pl_gpu gpu, pl_renderer renderer, const AVFrame *frame,
         .fmt = p010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM,
         .w = desc.Width, .h = desc.Height,
     };
-    pl_tex y = pl_d3d11_wrap(gpu, &wrap);
-    wrap.fmt = p010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
-    wrap.w /= 2;
-    wrap.h /= 2;
-    pl_tex uv = y ? pl_d3d11_wrap(gpu, &wrap) : NULL;
+    struct VcsPlaceboPlanes temporary = {0};
+    struct VcsPlaceboPlanes *planes = &temporary;
+    if (cache) {
+        if (*cache && (*cache)->texture != texture) vcs_placebo_d3d11_release_input(bridge, cache);
+        if (!*cache && desc.ArraySize > 1) {
+            *cache = calloc(1, sizeof(**cache) + desc.ArraySize * sizeof(*planes));
+            if (*cache) {
+                (*cache)->texture = texture;
+                (*cache)->description = desc;
+            }
+        }
+        if (*cache) planes = &(*cache)->planes[slice];
+    }
+    if (!planes->y) planes->y = pl_d3d11_wrap(gpu, &wrap);
+    if (planes->y && !planes->uv) {
+        wrap.fmt = p010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
+        wrap.w /= 2;
+        wrap.h /= 2;
+        planes->uv = pl_d3d11_wrap(gpu, &wrap);
+    }
+    pl_tex y = planes->y;
+    pl_tex uv = planes->uv;
     bool ok = false;
     bool mapped_vivid = false;
     if (y && uv && y->params.sampleable && uv->params.sampleable) {
@@ -203,15 +256,61 @@ static bool render_frame(pl_gpu gpu, pl_renderer renderer, const AVFrame *frame,
         params.color_map_params = &colors;
         // A renderer is shared across sources; do not carry peak history between them.
         params.peak_detect_params = NULL;
-        ok = pl_render_image(renderer, &src, &out, &params);
+        ok = pl_render_image(bridge->renderer, &src, &out, &params);
         // The decoder, mapper and compositor enqueue onto the same immediate
         // context. Resource references and slice reuse are ordered there, so
         // an explicit driver Flush per decoded frame is unnecessary.
         ok = ok && !pl_gpu_is_failed(gpu);
     }
-    pl_tex_destroy(gpu, &uv);
-    pl_tex_destroy(gpu, &y);
+    pl_tex_destroy(gpu, &temporary.uv);
+    pl_tex_destroy(gpu, &temporary.y);
     if (vivid_statistics_used) *vivid_statistics_used = ok && mapped_vivid;
+    return ok;
+}
+
+bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
+                                     struct VcsPlaceboInput **cache, const AVFrame *frame,
+                                     struct VcsPlaceboOutput **output, ID3D11Texture2D *target, bool use_authored_curve,
+                                     bool use_vivid_statistics, bool *vivid_statistics_used)
+{
+    if (vivid_statistics_used) *vivid_statistics_used = false;
+    if (!bridge || !target || !frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0])
+        return false;
+    ID3D11Texture2D *input = (ID3D11Texture2D *) frame->data[0];
+    if (!cache || !*cache || (*cache)->texture != input) {
+        ID3D11Device *device = NULL;
+        input->lpVtbl->GetDevice(input, &device);
+        bool same = device == bridge->d3d->device;
+        device->lpVtbl->Release(device);
+        if (!same) return false;
+    }
+
+    pl_gpu gpu = bridge->d3d->gpu;
+    pl_tex temporary = NULL;
+    pl_tex out = output && *output ? (*output)->wrapped : NULL;
+    if (!out) {
+        ID3D11Device *device = NULL;
+        target->lpVtbl->GetDevice(target, &device);
+        bool same = device == bridge->d3d->device;
+        device->lpVtbl->Release(device);
+        if (!same) return false;
+        D3D11_TEXTURE2D_DESC desc;
+        target->lpVtbl->GetDesc(target, &desc);
+        if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.ArraySize != 1 ||
+            !(desc.BindFlags & D3D11_BIND_RENDER_TARGET)) return false;
+        temporary = out = pl_d3d11_wrap(gpu, &(struct pl_d3d11_wrap_params) {
+            .tex = (ID3D11Resource *) target,
+        });
+        if (out && output) {
+            *output = malloc(sizeof(**output));
+            if (*output) {
+                (*output)->wrapped = out;
+                temporary = NULL;
+            }
+        }
+    }
+    bool ok = out && render_frame(bridge, cache, frame, out, use_authored_curve, use_vivid_statistics, vivid_statistics_used);
+    pl_tex_destroy(gpu, &temporary);
     return ok;
 }
 
@@ -220,27 +319,6 @@ bool vcs_placebo_d3d11_render(struct VcsPlaceboD3D11 *bridge,
                               bool use_authored_curve, bool use_vivid_statistics,
                               bool *vivid_statistics_used)
 {
-    if (vivid_statistics_used) *vivid_statistics_used = false;
-    if (!bridge || !target || !frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0])
-        return false;
-    ID3D11Texture2D *input = (ID3D11Texture2D *) frame->data[0];
-    ID3D11Device *input_device = NULL, *target_device = NULL;
-    input->lpVtbl->GetDevice(input, &input_device);
-    target->lpVtbl->GetDevice(target, &target_device);
-    bool same = input_device == bridge->d3d->device && target_device == bridge->d3d->device;
-    input_device->lpVtbl->Release(input_device);
-    target_device->lpVtbl->Release(target_device);
-    if (!same) return false;
-    D3D11_TEXTURE2D_DESC desc;
-    target->lpVtbl->GetDesc(target, &desc);
-    if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.ArraySize != 1 ||
-        !(desc.BindFlags & D3D11_BIND_RENDER_TARGET)) return false;
-
-    pl_gpu gpu = bridge->d3d->gpu;
-    pl_tex out = pl_d3d11_wrap(gpu, &(struct pl_d3d11_wrap_params) {
-        .tex = (ID3D11Resource *) target,
-    });
-    bool ok = out && render_frame(gpu, bridge->renderer, frame, out, use_authored_curve, use_vivid_statistics, vivid_statistics_used);
-    pl_tex_destroy(gpu, &out);
-    return ok;
+    return vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, target,
+                                          use_authored_curve, use_vivid_statistics, vivid_statistics_used);
 }

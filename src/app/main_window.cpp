@@ -1,6 +1,7 @@
 #include "app/main_window.h"
 
 #include "render/d3d11_context.h"
+#include "render/playback_trace.h"
 #include "ui/frame_step_button.h"
 #include "ui/inspector_panel.h"
 #include "ui/media_panel.h"
@@ -191,6 +192,7 @@ void MainWindow::buildUi()
     fillToggle_->setCheckable(true);
     fillToggle_->setToolTip("Fill each tile by cropping instead of letterboxing");
     topLayout->addWidget(fillToggle_);
+    connect(fillToggle_, &QToolButton::clicked, this, [this] { fillChosen_ = true; });
     connect(fillToggle_, &QToolButton::toggled, this, [this](bool on) {
         if (videoGrid_) {
             videoGrid_->setFillMode(on);
@@ -1269,6 +1271,7 @@ void MainWindow::startDecoderForSlot(int slot)
 void MainWindow::refreshMediaViews()
 {
     videoGrid_->setActiveTileCount(activeSlotCount_);
+    updateDefaultFill();
 
     QVector<QPair<int, MediaMetadata>> sources;
     for (int slot = 0; slot < MaxSources; ++slot) {
@@ -1289,6 +1292,31 @@ void MainWindow::refreshMediaViews()
     mediaPanel_->setSources(sources);
     inspector_->setSlotMedia(slotMedia_, slotLoaded_);
     updatePlaybackDuration();
+}
+
+void MainWindow::updateDefaultFill()
+{
+    if (fillChosen_) return;
+    int visibleSources = 0;
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        if (slotHasMedia(slot)) ++visibleSources;
+    }
+    fillToggle_->setChecked(visibleSources > 1 && compareMode_ == static_cast<int>(CompareMode::Grid));
+}
+
+int MainWindow::gridCadenceAnchor() const
+{
+    int anchor = -1;
+    bool mixedRates = false;
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        if (!slotLoaded_[slot]) continue;
+        const auto& media = slotMedia_[slot];
+        if (!decoderStarted_[slot] || sourceLocal_[slot] || sourceStartPending_[slot] || forceNextFrame_[slot]
+            || media.variableFrameRate || std::abs(media.frameRate - 60.0) > 0.1) return -1;
+        if (anchor < 0) anchor = slot;
+        else if (std::abs(media.frameRate - slotMedia_[anchor].frameRate) > 0.01) mixedRates = true;
+    }
+    return mixedRates ? anchor : -1;
 }
 
 void MainWindow::updatePlaybackDuration()
@@ -1377,6 +1405,7 @@ void MainWindow::onCompareSettingsChanged(
         && mode != static_cast<int>(CompareMode::Grid);
 
     compareMode_ = mode;
+    if (modeChanged) updateDefaultFill();
     referenceSlot_ = newReference;
     targetSlot_ = newTarget;
     if (pairChanged) {
@@ -1575,19 +1604,19 @@ void MainWindow::updateComparisonPreview()
 
 }
 
-void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame)
+void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame, bool requestPaint)
 {
     if (!unifiedGridMode_ || !unifiedGrid_ || !frame) {
         return;
     }
-    const auto present = [this](int target, const DecodedFramePtr& source) {
+    const auto present = [this, requestPaint](int target, const DecodedFramePtr& source) {
         if (!source) return;
         if (source->nativeSdrPreview) {
-            unifiedGrid_->setTileGpuPreview(target, source);
+            unifiedGrid_->setTileGpuPreview(target, source, requestPaint);
         } else if (source->nativeFrame && source->nativeFrame->format == AV_PIX_FMT_D3D11) {
-            unifiedGrid_->setTileHardwareFrame(target, source->nativeFrame);
+            unifiedGrid_->setTileHardwareFrame(target, source->nativeFrame, requestPaint);
         } else if (!source->softwarePreview.isNull()) {
-            unifiedGrid_->setTileImage(target, source->softwarePreview);
+            unifiedGrid_->setTileImage(target, source->softwarePreview, requestPaint);
         }
     };
     present(slot, abSwapUnified_ && slot == referenceSlot_ ? currentFrames_[targetSlot_] : frame);
@@ -1690,17 +1719,36 @@ void MainWindow::updateTimeline()
 {
     static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
     QElapsedTimer uiTick;
-    if (trace) uiTick.start();
+    if (trace || tracePlaybackStages()) uiTick.start();
+    if (tracePlaybackStages() && masterClock_.isPlaying()) {
+        if (gridPlaybackTick_.isValid()) {
+            const auto gapUs = gridPlaybackTick_.nsecsElapsed() / 1000;
+            if (gapUs >= 18000) qInfo("VCS_STAGE ui_gap %lld", static_cast<long long>(gapUs));
+        }
+        gridPlaybackTick_.start();
+    } else {
+        gridPlaybackTick_.invalidate();
+    }
     struct TickReporter {
         bool active;
         QElapsedTimer& timer;
+        qint64 frameStageStart = 0;
+        qint64 presentStageStart = 0;
+        qint64 controlsStageStart = 0;
         ~TickReporter() {
             if (active) {
                 const qint64 us = timer.nsecsElapsed() / 1000;
                 if (us >= 8000) qInfo("VCS_UI_TICK %lld", static_cast<long long>(us));
+                if (tracePlaybackStages() && us >= 18000) {
+                    qInfo("VCS_STAGE ui_sections %lld %lld %lld %lld",
+                          static_cast<long long>(frameStageStart),
+                          static_cast<long long>(presentStageStart - frameStageStart),
+                          static_cast<long long>(controlsStageStart - presentStageStart),
+                          static_cast<long long>(us - controlsStageStart));
+                }
             }
         }
-    } tickReporter{trace, uiTick};
+    } tickReporter{trace || tracePlaybackStages(), uiTick};
     updateSourceOffsetBar();
     updateGridLayout();
     {
@@ -1785,8 +1833,15 @@ void MainWindow::updateTimeline()
         }
     }
     const double masterSeconds = masterClock_.currentTime();
+    if (tickReporter.active) tickReporter.frameStageStart = uiTick.nsecsElapsed() / 1000;
     const qint64 masterPtsUs = static_cast<qint64>(masterSeconds * 1000000.0);
+    const bool submitGrid = unifiedGridMode_ && unifiedGrid_->isVisible()
+        && compareMode_ == static_cast<int>(CompareMode::Grid);
+    const int cadenceAnchor = submitGrid && masterClock_.isPlaying() ? gridCadenceAnchor() : -1;
+    qint64 cadencePtsUs = -1;
+    std::array<bool, MaxSources> refillSlots{};
     bool unifiedFramesChanged = false;
+    bool immediatePositionUpdate = false;
 
     for (int i = 0; i < activeSlotCount_; ++i) {
         if (!slotLoaded_[i] || !decoderStarted_[i]) continue;
@@ -1794,9 +1849,10 @@ void MainWindow::updateTimeline()
         if (sourceStartPending_[i] || forceNextFrame_[i]) {
             DecodedFramePtr frame;
             if (decoders_[i].tryTakeNextFrame(frame)) {
+                immediatePositionUpdate = true;
                 currentFrames_[i] = frame;
                 if (unifiedGridMode_) {
-                    updateUnifiedTile(i, frame);
+                    updateUnifiedTile(i, frame, !submitGrid);
                     unifiedFramesChanged = true;
                 } else {
                     videoGrid_->setFrame(i, frame);
@@ -1836,20 +1892,56 @@ void MainWindow::updateTimeline()
                     "Requested start/seek frame is beyond the available video range."));
             }
         } else if (sourceLocal_[i] ? sourceClocks_[i].isPlaying() : masterClock_.isPlaying()) {
-            const qint64 targetSourcePtsUs = sourceLocal_[i]
+            qint64 targetSourcePtsUs = sourceLocal_[i]
                 ? static_cast<qint64>(sourceClocks_[i].currentTime() * 1000000.0)
                 : sourceStartPtsUs_[i] + masterPtsUs + sourceOffsetUs_[i];
+            if (cadencePtsUs >= 0) {
+                // Pick the closest PTS to the anchor's displayed frame. The
+                // half-frame window groups 59.94 and 60 Hz sources in one present.
+                targetSourcePtsUs = sourceStartPtsUs_[i] + sourceOffsetUs_[i]
+                    + cadencePtsUs + qRound64(500000.0 / slotMedia_[i].frameRate);
+            }
             DecodedFramePtr frame;
-            if (decoders_[i].tryTakeFrameForTime(targetSourcePtsUs, frame)) {
+            if (decoders_[i].tryTakeFrameForTime(targetSourcePtsUs, frame, submitGrid)) {
+                refillSlots[i] = submitGrid;
                 currentFrames_[i] = frame;
                 if (unifiedGridMode_) {
-                    updateUnifiedTile(i, frame);
+                    updateUnifiedTile(i, frame, !submitGrid);
                     unifiedFramesChanged = true;
                 } else {
                     videoGrid_->setFrame(i, frame);
                 }
             }
+            if (i == cadenceAnchor && currentFrames_[i]) {
+                const qint64 anchorPtsUs = currentFrames_[i]->timelinePtsUs - sourceStartPtsUs_[i] - sourceOffsetUs_[i];
+                // Keep the other tiles advancing if the anchor decoder stalls.
+                if (masterPtsUs - anchorPtsUs < 32000) cadencePtsUs = anchorPtsUs;
+            }
         }
+        if (unifiedGridMode_ && currentFrames_[i]) {
+            const auto& frame = currentFrames_[i];
+            const bool playing = sourceLocal_[i] ? sourceClocks_[i].isPlaying() : masterClock_.isPlaying();
+            unifiedGrid_->setTileHud(i, videoGrid_->tileHudPrefix(i),
+                                    QSize(frame->width, frame->height), playing, frame->timelinePtsUs);
+        }
+    }
+
+    // Submit the selected frames before waking workers that share the GPU context.
+    if (tickReporter.active) tickReporter.presentStageStart = uiTick.nsecsElapsed() / 1000;
+    if (unifiedFramesChanged && submitGrid) unifiedGrid_->presentVideoFrames();
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (refillSlots[i]) decoders_[i].notifyFrameConsumed();
+    }
+    if (tickReporter.active) tickReporter.controlsStageStart = uiTick.nsecsElapsed() / 1000;
+
+    // Transport text and sliders do not need to redraw at the video frame rate.
+    const bool updatePosition = !submitGrid || !masterClock_.isPlaying() || immediatePositionUpdate
+        || !gridPositionUpdate_.isValid() || gridPositionUpdate_.hasExpired(80);
+    if (updatePosition) gridPositionUpdate_.start();
+
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i] || !decoderStarted_[i]) continue;
+
         if (sourceLocal_[i] && (decoders_[i].isTerminal() && !decoders_[i].hasQueuedFrames())) {
             sourceClocks_[i].pause();
             decoders_[i].setPlaying(false);
@@ -1866,12 +1958,12 @@ void MainWindow::updateTimeline()
         if (sourcePlayButtons_[i]->text() != icon) sourcePlayButtons_[i]->setText(icon);
         sourceSyncButtons_[i]->setEnabled(sourceLocal_[i]);
         auto* position = sourcePositionSliders_[i];
-        if (!position->isSliderDown() && slotMedia_[i].durationSeconds > 0.0) {
+        if (updatePosition && !position->isSliderDown() && slotMedia_[i].durationSeconds > 0.0) {
             const QSignalBlocker blocked(position);
             const double seconds = currentFrames_[i] ? currentFrames_[i]->timelinePtsUs / 1000000.0 : 0.0;
             position->setValue(qRound(qBound(0.0, seconds / slotMedia_[i].durationSeconds, 1.0) * 100000));
         }
-        if (auto* info = sourceInfoLabels_[i]; info && slotMedia_[i].durationSeconds > 0.0) {
+        if (auto* info = sourceInfoLabels_[i]; updatePosition && info && slotMedia_[i].durationSeconds > 0.0) {
             const double duration = slotMedia_[i].durationSeconds;
             const double current = currentFrames_[i]
                 ? currentFrames_[i]->timelinePtsUs / 1000000.0 : 0.0;
@@ -1888,19 +1980,6 @@ void MainWindow::updateTimeline()
         }
         videoGrid_->setPlaybackActive(i, localPlaying);
         videoGrid_->setPlaybackStatus(i, decoders_[i].statusMessage());
-        if (unifiedGridMode_ && currentFrames_[i]) {
-            const auto& frame = currentFrames_[i];
-            unifiedGrid_->setTileHud(i, videoGrid_->tileHudPrefix(i),
-                                    QSize(frame->width, frame->height), localPlaying, frame->timelinePtsUs);
-        }
-    }
-
-    // Submit a single paint after all tiles have been advanced. Leaving a
-    // deferred QWidget update pending across ticks can replace a 60 Hz frame
-    // before the compositor ever samples it.
-    if (unifiedFramesChanged && unifiedGrid_->isVisible()
-        && compareMode_ == static_cast<int>(CompareMode::Grid)) {
-        unifiedGrid_->repaint();
     }
 
     if (stepAnchorPending_) {
@@ -1951,9 +2030,11 @@ void MainWindow::updateTimeline()
 
     updateFullResolutionRoi();
     updateComparisonPreview();
-    timeline_->setCurrentTime(masterClock_.currentTime());
-    timeline_->setFrameNumber(slotFrameNumber(referenceSlot_));
-    timeline_->setTotalFrames(slotTotalFrames(referenceSlot_));
+    if (updatePosition || !masterClock_.isPlaying()) {
+        timeline_->setCurrentTime(masterClock_.currentTime());
+        timeline_->setFrameNumber(slotFrameNumber(referenceSlot_));
+        timeline_->setTotalFrames(slotTotalFrames(referenceSlot_));
+    }
     if (!masterClock_.isPlaying()) {
         timeline_->setPlaying(false);
     }

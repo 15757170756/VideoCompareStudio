@@ -8,7 +8,10 @@
 struct AVFrame;
 
 #include <QImage>
+#include <QByteArray>
 #include <QElapsedTimer>
+#include <QFutureWatcher>
+#include <QTimer>
 #include <QWidget>
 
 #include <array>
@@ -33,9 +36,10 @@ public:
     void setTileCount(int count);
     void setSoloTile(int slot);
     QRect tileRect(int slot) const;
-    void setTileImage(int slot, const QImage& image);
-    void setTileHardwareFrame(int slot, std::shared_ptr<const AVFrame> frame);
-    void setTileGpuPreview(int slot, DecodedFramePtr frame);
+    void setTileImage(int slot, const QImage& image, bool requestPaint = true);
+    void setTileHardwareFrame(int slot, std::shared_ptr<const AVFrame> frame, bool requestPaint = true);
+    void setTileGpuPreview(int slot, DecodedFramePtr frame, bool requestPaint = true);
+    void presentVideoFrames();
     QSize previewContentSize(int slot, const QSize& sourceSize) const;
     void clearTile(int slot);
     void setTileLabel(int slot, const QString& text);
@@ -78,23 +82,42 @@ private:
     void clampPan(ViewTransform& view) const;
 
 private:
-    bool ensureSwapChain();
+    bool ensureSwapChain(const QSize& physical);
     QSize swapChainClientSize_;
     bool createRenderTarget();
     bool ensureTexture(int slot, const QImage& image);
     void releaseSwapChain();
     void schedulePresentRetry();
+    void presentGrid();
+    void prepareHudLabels(const QSize& physical, int columns, int rows);
+    void requestHudImage(int slot, QSize size, qreal dpr, bool detailed);
+    void drawHudLabels(int columns, int rows);
+    bool setP010Planes(int slot, const AVFrame& frame, D3D11Compositor::TileInput& tile);
 
     D3D11Context* context_ = nullptr;
     D3D11Compositor compositor_;
     bool compositorTried_ = false;
-    bool presentRetryPending_ = false;
+    QTimer presentRetryTimer_;
+    QElapsedTimer contextRetryTimer_;
+    QElapsedTimer presentTraceClock_;
+    QByteArray bufferedPresentTrace_;
+    unsigned dxgiBusyPresents_ = 0;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> renderTargetView_;
     std::array<QImage, 8> images_;
     // A COM texture reference does not pin its decoder-pool slice.
     std::array<std::shared_ptr<const AVFrame>, 8> hardwareFrames_;
     std::array<HardwareFrameConverter, 8> hardwareConverters_;
+    struct P010Planes {
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> y;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> uv;
+    };
+    struct P010Source {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        std::vector<P010Planes> slices;
+        QSize size;
+    };
+    std::array<P010Source, 8> p010Sources_;
     std::array<ID3D11ShaderResourceView*, 8> convertedHardwareViews_{};
     std::array<QSize, 8> convertedHardwareSizes_;
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 8> textures_;
@@ -104,11 +127,19 @@ private:
     std::array<int, 8> textureWidths_{};
     std::array<int, 8> textureHeights_{};
     std::array<QImage, 8> labelImages_;
+    struct HudImage {
+        QString text;
+        QImage image;
+        QSize size;
+    };
+    std::array<QFutureWatcher<HudImage>*, 8> hudJobs_{};
+    std::array<QString, 8> rasterizedLabels_;
+    std::array<QSize, 8> hudImageSizes_;
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 8> labelTextures_;
     std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 8> labelViews_;
     std::array<QString, 8> labels_;
-    std::array<int, 8> labelWidths_{};
-    std::array<int, 8> labelHeights_{};
+    std::array<QSize, 8> labelTextureSizes_;
+    std::array<qint64, 8> uploadedLabelKeys_{};
     struct TileHud {
         QString prefix;
         QSize source;

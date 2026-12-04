@@ -70,6 +70,7 @@ private:
     QVector<VideoTile*> tiles_;
     int activeTileCount_ = 2;
     bool linkedViews_ = true;
+    bool fullscreen_ = false;
     bool fillMode_ = false;
     bool overlayEnabled_ = true;
     bool gpuComparisonActive_ = false;

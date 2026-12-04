@@ -3,7 +3,9 @@
 
 #include "media/decode_planner.h"
 #include "render/d3d11_context.h"
+#include "render/playback_trace.h"
 
+#include <QElapsedTimer>
 #include <QFileInfo>
 
 #include <algorithm>
@@ -243,7 +245,7 @@ void DecoderSession::step(int frameDelta, qint64 currentDisplayedPtsUs)
     commandCondition_.notify_all();
 }
 
-bool DecoderSession::tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame)
+bool DecoderSession::tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& frame, bool deferRefill)
 {
     std::lock_guard lock(frameMutex_);
     if (frames_.empty()) {
@@ -260,10 +262,15 @@ bool DecoderSession::tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& fr
         frame = frames_.front();
         frames_.pop_front();
         lastDisplayedPtsUs_.store(frame->timelinePtsUs);
-        frameCondition_.notify_all();
+        if (!deferRefill) notifyFrameConsumed();
         return true;
     }
     return false;
+}
+
+void DecoderSession::notifyFrameConsumed()
+{
+    frameCondition_.notify_all();
 }
 
 bool DecoderSession::tryTakeNextFrame(DecodedFramePtr& frame)
@@ -460,6 +467,7 @@ bool DecoderSession::openDecoder(bool hardware)
 
 void DecoderSession::closeDecoder()
 {
+    if (nativeHdrInput_) d3d11Context_->releaseNativeHdrInput(nativeHdrInput_);
     if (codecContext_) {
         avcodec_free_context(&codecContext_);
     }
@@ -892,7 +900,8 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         }
         bool vividStatisticsUsed = false;
         auto view = d3d11Context_->renderNativeHdrPreview(
-            rawFrame, static_cast<unsigned>(targetWidth), static_cast<unsigned>(targetHeight), vividStatisticsUsed);
+            rawFrame, static_cast<unsigned>(targetWidth), static_cast<unsigned>(targetHeight),
+            vividStatisticsUsed, nativeHdrInput_);
         if (view) {
             auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
             if (!decoded) return false;
@@ -1171,6 +1180,11 @@ void DecoderSession::pushFrame(const DecodedFramePtr& frame)
     if (!frame) {
         return;
     }
+    QElapsedTimer wait;
+    static thread_local QElapsedTimer decodeGap;
+    const auto decodeUs = tracePlaybackStages() && decodeGap.isValid()
+        ? decodeGap.nsecsElapsed() / 1000 : 0;
+    if (tracePlaybackStages()) wait.start();
     std::unique_lock lock(frameMutex_);
     frameCondition_.wait(lock, [this]() {
         return frames_.size() < MaxQueuedFrames || stopRequested_.load();
@@ -1189,6 +1203,16 @@ void DecoderSession::pushFrame(const DecodedFramePtr& frame)
     frames_.push_back(frame);
     lastQueuedPtsUs_.store(frame->timelinePtsUs);
     frameCondition_.notify_all();
+    lock.unlock();
+    if (tracePlaybackStages()) {
+        const auto waitUs = wait.nsecsElapsed() / 1000;
+        if (decodeUs >= 12000 || waitUs >= 28000) {
+            qInfo("VCS_STAGE decode_delivery %lld %lld %lld",
+                  static_cast<long long>(frame->timelinePtsUs),
+                  static_cast<long long>(decodeUs), static_cast<long long>(waitUs));
+        }
+        decodeGap.start();
+    }
 }
 
 void DecoderSession::clearFrames()

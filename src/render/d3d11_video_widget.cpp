@@ -1239,6 +1239,8 @@ bool D3D11VideoWidget::drawTextureRegion(ID3D11ShaderResourceView* view, const Q
     viewport.Width = static_cast<float>(destination.width());
     viewport.Height = static_cast<float>(destination.height());
     viewport.MaxDepth = 1.0f;
+    // The native HDR mapper can leave a smaller scissor on this context.
+    immediate->RSSetState(nullptr);
     immediate->RSSetViewports(1, &viewport);
     immediate->IASetInputLayout(nullptr);
     immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

@@ -10,6 +10,8 @@
 struct AVBufferRef;
 struct AVFrame;
 struct VcsPlaceboD3D11;
+struct VcsPlaceboInput;
+struct VcsPlaceboOutput;
 
 namespace vcs {
 
@@ -36,7 +38,9 @@ public:
     bool nativeHdrPreviewEnabled() const;
     // The returned view leases its target until the last consumer releases it.
     std::shared_ptr<ID3D11ShaderResourceView> renderNativeHdrPreview(
-        const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed);
+        const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed,
+        VcsPlaceboInput*& input);
+    void releaseNativeHdrInput(VcsPlaceboInput*& input);
 
 private:
     void releaseHardwareDeviceContext();
@@ -56,6 +60,7 @@ private:
         unsigned height = 0;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+        VcsPlaceboOutput* nativeOutput = nullptr;
     };
     std::mutex previewTargetsMutex_;
     std::vector<std::shared_ptr<PreviewTarget>> previewTargets_;

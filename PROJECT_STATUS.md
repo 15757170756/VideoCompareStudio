@@ -4,6 +4,19 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Four-source playback acceptance — 2026-12-05
+
+- Fixed partial black grids after switching from SDR to Dolby Vision. The shared D3D11 context retained libplacebo's tile-sized scissor rectangle. Grid, comparison, HUD, and per-tile texture draws now bind their own rasterizer state. The regression test injects the old state and checks all four tiles. A local check also switched four D3D11VA decoders from the DJI SDR source to the DJI Dolby Vision P8.4 source in the same grid and verified the rendered pixels in all four tiles near 3.3 seconds.
+- The default portable Release build passed the 59 fps gate on RTX 4060 Ti in two 60-second runs using four independent decoders per run and DJI originals from G:. Main 10 SDR measured 59.94 distinct source frames/s per tile, with a 25.0 ms longest submission gap. Dolby Vision P8.4 to SDR measured 60.00 fps per tile, with a 28.3 ms longest submission gap. Neither run had any software-preview presents.
+- HUD rasterization runs off the playback thread. The unified grid reuses decoder and libplacebo texture views, and eligible SDR P010 frames are sampled directly. The acceptance benchmark writes its buffered submission records after playback. Release CTest passed 18/18. [Playback stage timing](docs/performance_4k60.md#view-reuse-and-buffered-benchmarking)
+- Four different DJI 4K SDR/Dolby Vision sources at 59.94 and 60 fps also passed a 60-second run at 59.95 fps in each tile. The grid grouped nearby decoded timestamps into one submission, with at most 8.33 ms between source timestamps in the measured frames.
+
+## Four-source playback stage timing — 2026-12-04
+
+- Maximized playback with four independent DJI decoders on RTX 4060 Ti measured 57.19–57.23 distinct frames/s per tile for Main 10 SDR and 52.92–52.95 for Dolby Vision P8.4 to SDR. Both missed the 59 fps target. Release CTest passed 18/18.
+- The renderer submits the grid before asking workers to refill, bypasses Qt repaints for video frames, and reuses HUD textures. With stage tracing, SDR compositor retry events of at least 3 ms fell from 928 to 52 in 35 seconds. Long UI timing gaps are still present. [Playback stage timing](docs/performance_4k60.md#playback-stage-timing)
+- Grid view defaults to Fill when multiple sources are visible, so adjacent pictures meet at the cell edges. An explicit Fill choice stays in effect for the session. The D3D11 compositor readback test verifies both center seams and the final row and column at odd physical dimensions.
+
 ## Four-source HDR GPU preview — 2026-12-03
 
 - The opt-in unified grid uses pooled native D3D11 libplacebo output textures and one nonblocking SDR swap-chain present. Eligible HDR video pixels stay on the shared GPU from decode through composition.

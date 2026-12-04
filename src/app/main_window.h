@@ -83,6 +83,8 @@ private:
     void buildUi();
     void updateABSwapState();
     void refreshMediaViews();
+    void updateDefaultFill();
+    int gridCadenceAnchor() const;
     void startDecoderForSlot(int slot);
     void updatePlaybackDuration();
     void beginPlaybackWhenReady();
@@ -91,7 +93,7 @@ private:
     void updatePreviewRequirements();
     void updateFullResolutionRoi();
     void applyHdrOutputMode();
-    void updateUnifiedTile(int slot, const DecodedFramePtr& frame);
+    void updateUnifiedTile(int slot, const DecodedFramePtr& frame, bool requestPaint = true);
     void restartPlaybackLoop();
     bool anyStartSeekPending() const;
     void dispatchGlobalStep();
@@ -120,6 +122,8 @@ private:
         qint64 lastHdrStatusMs_ = 0;
     qint64 lastDifferenceStatsMs_ = 0;
     qint64 lastFpsMs_ = 0;
+    QElapsedTimer gridPositionUpdate_;
+    QElapsedTimer gridPlaybackTick_;
     qint64 lastFrameCount_ = 0;
     bool fullResolutionRoi_ = false;
     std::array<bool, MaxSources> roiRefreshPending_{};
@@ -136,6 +140,7 @@ private:
     QToolButton* timelineToggle_ = nullptr;
     QToolButton* fullscreenToggle_ = nullptr;
     QToolButton* fillToggle_ = nullptr;
+    bool fillChosen_ = false;
     QToolButton* infoToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
     QLabel* hdrStatusLabel_ = nullptr;
