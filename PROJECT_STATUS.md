@@ -4,6 +4,21 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Fullscreen screenshot — 2026-12-08
+
+- F12 captures the screen containing the fullscreen player and saves the desktop image as an SDR PNG in `Pictures/VideoCompareStudio`. PNG encoding and saving run in the background. On the 3840×2160 display, all 720 sampled RGB pixels matched an independent desktop capture of the paused Dolby Vision clip in SDR preview. Release CTest passed 18/18.
+- Matched screenshots for the DJI Dolby Vision P8.4 clip against decoded display-order frames using image gradients. PotPlayer's PNG and the centered video region of the iPhone HEIC both matched source frame 1156 (one-based). The player PNGs matched source frames 1154 and 1200. FFmpeg identified separate base and gain map images in the iPhone HEIC.
+
+## DJI Dolby Vision SDR reference preview — 2026-12-09
+
+- The opt-in Color preset uses native D3D11/libplacebo to map the Dolby Vision P8.4 HLG base layer to SDR using BT.2446 Method A. It applies the gamma and saturation adjustments from the mpv comparison and replaces the previous per-channel output curve.
+- On DJI frame 1156 (one-based), 640×360 GPU readback MAE against the aligned PotPlayer SDR PNG was 7.35 in 8-bit RGB codes over the inner 616×336 pixels, versus 40.49 with default BT.2390/RPU. MAE against the mpv preset was 7.19 on frame 1156 and 5.32 on frame 1891. Release CTest passed 18/18, including the GPU check that removing RPU leaves the reference result unchanged.
+
+## Live HDR settings changes — 2026-12-08
+
+- Auto, BT.2446 A, Hable and Mobius now use the native D3D11 mapper when the source qualifies. Editing the peak preference no longer seeks the decoders. A request for HDR10 or scRGB on an SDR display retains the shared SDR swap chain when the workload qualifies.
+- Repeatedly switched eight Output mode and Tone mapping combinations while playing four copies of the DJI Dolby Vision sample on the SDR monitor. Each tile submitted 59.69 distinct frames/s across the run. The longest interval was 87.6 ms and all measured previews stayed on the native GPU path. Release CTest passed 18/18, including repeated native operator changes.
+
 ## Four-source playback acceptance — 2026-12-05
 
 - Fixed partial black grids after switching from SDR to Dolby Vision. The shared D3D11 context retained libplacebo's tile-sized scissor rectangle. Grid, comparison, HUD, and per-tile texture draws now bind their own rasterizer state. The regression test injects the old state and checks all four tiles. A local check also switched four D3D11VA decoders from the DJI SDR source to the DJI Dolby Vision P8.4 source in the same grid and verified the rendered pixels in all four tiles near 3.3 seconds.

@@ -30,6 +30,8 @@ extern "C" {
 namespace vcs {
 namespace {
 
+constexpr int ReferenceSdrToneMap = 5;
+
 QString toneMapAlgorithmName(int algorithm)
 {
     switch (algorithm) {
@@ -210,7 +212,7 @@ void DecoderSession::setAnalysisPreviewRequired(bool required)
 
 void DecoderSession::setHdrToneMapAlgorithm(int algorithm)
 {
-    toneMapAlgorithm_.store(qBound(0, algorithm, 4));
+    toneMapAlgorithm_.store(qBound(0, algorithm, ReferenceSdrToneMap));
 }
 
 void DecoderSession::setNativePreviewTargetSize(QSize size)
@@ -870,15 +872,18 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     }
 
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
+    const int nativeToneMap = toneMapAlgorithm_.load();
+    const bool referenceSdr = nativeToneMap == ReferenceSdrToneMap
+        && doviProfile_ == 8 && doviCompatibilityId_ == 4 && !doviElPresent_;
     // SDR GPU previews only, including single-layer P8.1/P8.4 with parsed RPU.
     // CPU comparison, HDR output and other DV profiles retain the filter path.
     if (d3d11Context_ && d3d11Context_->nativeHdrPreviewEnabled()
         && rawFrame->format == AV_PIX_FMT_D3D11
-        && ((doviProfile_ <= 0 && !dynamicHdr.dovi && doviMetadataFrameCount_ == 0)
+        && (referenceSdr || (doviProfile_ <= 0 && !dynamicHdr.dovi && doviMetadataFrameCount_ == 0)
             || (doviProfile_ == 8 && (doviCompatibilityId_ == 1 || doviCompatibilityId_ == 4)
                 && !doviElPresent_ && dynamicHdr.dovi))
         && !previewRequired_.load() && rawFrame->width > 0 && rawFrame->height > 0
-        && hdrOutputTarget_.load() == 0 && toneMapAlgorithm_.load() == 1) {
+        && hdrOutputTarget_.load() == 0) {
         // Tone-map straight to the displayed pixel count when the tile is not
         // zoomed; the source raster is kept for ROI inspection.
         int targetWidth = rawFrame->width;
@@ -901,7 +906,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         bool vividStatisticsUsed = false;
         auto view = d3d11Context_->renderNativeHdrPreview(
             rawFrame, static_cast<unsigned>(targetWidth), static_cast<unsigned>(targetHeight),
-            vividStatisticsUsed, nativeHdrInput_);
+            vividStatisticsUsed, nativeHdrInput_, nativeToneMap, referenceSdr);
         if (view) {
             auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
             if (!decoded) return false;
@@ -911,7 +916,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             // would pin the decoder array slice until the presentation queue drains.
             decoded->nativeFrame.reset();
             decoded->vividStatisticsUsed = vividStatisticsUsed;
-            decoded->nativeDoviRpuUsed = dynamicHdr.dovi;
+            decoded->nativeDoviRpuUsed = dynamicHdr.dovi && !referenceSdr;
             toneMapActive_ = true;
             decodedPending_.push_back(std::move(decoded));
             return true;
@@ -1365,7 +1370,7 @@ void DecoderSession::workerMain()
     // the decoder attaches them.
     if (firstFrame->nativeSdrPreview) {
         activeText += QStringLiteral(" · HDR→SDR tone map (native libplacebo D3D11)");
-        if (doviMetadataFrameCount_ > 0) {
+        if (firstFrame->nativeDoviRpuUsed) {
             activeText += QStringLiteral(" · DV RPU applied on GPU");
         }
         if (vividFrameCount_ > 0) {

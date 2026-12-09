@@ -35,6 +35,10 @@ extern "C" {
 #include <QMouseEvent>
 #include <QPair>
 #include <QScreen>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QToolTip>
+#include <QUuid>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QStatusBar>
@@ -537,6 +541,11 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
             if (!keyEvent->isAutoRepeat()) toggleFullscreen();
             return true;
         }
+        if (keyEvent->key() == Qt::Key_F12 && fullscreenMode_ && isActiveWindow()
+            && keyEvent->modifiers() == Qt::NoModifier) {
+            if (!keyEvent->isAutoRepeat()) captureFullscreen();
+            return true;
+        }
         if (keyEvent->key() == Qt::Key_Escape && fullscreenMode_) {
             toggleFullscreen();
             return true;
@@ -761,8 +770,38 @@ void MainWindow::toggleFullscreen()
     statusBar()->setVisible(!fullscreenMode_);
     updateGridLayout();
     statusBar()->showMessage(
-        fullscreenMode_ ? "Fullscreen playback · F11 or Esc to exit" : "Windowed mode",
+        fullscreenMode_ ? "Fullscreen playback · F12 screenshot · F11 or Esc to exit" : "Windowed mode",
         2000);
+}
+
+void MainWindow::captureFullscreen()
+{
+    auto* display = screen();
+    const QImage image = display ? display->grabWindow(0).toImage() : QImage();
+    if (image.isNull()) {
+        QToolTip::showText(mapToGlobal(QPoint(16, 16)), tr("Screen capture failed."), this);
+        return;
+    }
+
+    const QString folder = QDir(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation))
+        .filePath(QStringLiteral("VideoCompareStudio"));
+    const QString filename = QStringLiteral("VideoCompare-%1-%2.png")
+        .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")),
+             QUuid::createUuid().toString(QUuid::Id128).left(8));
+    const QString path = QDir(folder).filePath(filename);
+    auto* result = new QFutureWatcher<bool>(this);
+    connect(result, &QFutureWatcher<bool>::finished, this, [this, result, path] {
+        const QString message = result->result()
+            ? tr("Screenshot saved to %1").arg(QDir::toNativeSeparators(path))
+            : tr("Could not save screenshot to %1").arg(QDir::toNativeSeparators(path));
+        result->deleteLater();
+        QToolTip::showText(mapToGlobal(QPoint(16, 16)), message, this);
+    });
+    result->setFuture(QtConcurrent::run([image, folder, path] {
+        if (!QDir().mkpath(folder)) return false;
+        QSaveFile file(path);
+        return file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit();
+    }));
 }
 
 void MainWindow::updateFullscreenTransport(bool revealFromClick)
@@ -1503,27 +1542,37 @@ void MainWindow::updateFullResolutionRoi()
 
 void MainWindow::onHdrSettingsChanged(int outputMode, int targetPeakNits, int toneMapMode)
 {
-    const int previousOutputMode = hdrOutputMode_;
+    const bool outputChanged = hdrOutputMode_ != outputMode;
+    const bool toneMapChanged = hdrToneMapMode_ != toneMapMode;
+    const int previousEffectiveOutput = effectiveHdrOutputMode_;
     hdrOutputMode_ = outputMode;
     hdrTargetPeakNits_ = targetPeakNits;
     hdrToneMapMode_ = toneMapMode;
-    if (hdrOutputMode_ != previousOutputMode) {
+    if (!outputChanged && !toneMapChanged) return;
+    if (toneMapChanged) {
+        for (auto& decoder : decoders_) decoder.setHdrToneMapAlgorithm(hdrToneMapMode_);
+    }
+    if (outputChanged) {
         hdrSwapChainRejected_ = false;
         updateGridRenderer();
         applyHdrOutputMode();
     }
-    for (int i = 0; i < MaxSources; ++i) {
-        decoders_[i].setHdrToneMapAlgorithm(hdrToneMapMode_);
+    // Playing sources pick up the new tone map as their bounded queues drain.
+    // An actual output format change already refreshes frames in applyHdrOutputMode().
+    if (toneMapChanged && effectiveHdrOutputMode_ == previousEffectiveOutput) {
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (!slotLoaded_[i] || !decoderStarted_[i] || !slotMedia_[i].isHdr
+                || sourceStartPending_[i] || !currentFrames_[i]) continue;
+            if (sourceLocal_[i] ? sourceClocks_[i].isPlaying() : masterClock_.isPlaying()) continue;
+            decoders_[i].seek(currentFrames_[i]->timelinePtsUs);
+            forceNextFrame_[i] = true;
+        }
     }
-    // Rebuild the graph on the next frame and refresh paused HDR tiles so the
-    // algorithm change is visible immediately.
-    for (int i = 0; i < activeSlotCount_; ++i) {
-        if (!slotLoaded_[i] || !decoderStarted_[i] || !slotMedia_[i].isHdr) continue;
-        const qint64 pts = currentFrames_[i] ? currentFrames_[i]->timelinePtsUs : 0;
-        decoders_[i].seek(pts);
-        forceNextFrame_[i] = true;
-    }
+    if (!toneMapChanged) return;
     statusBar()->showMessage(
+        hdrToneMapMode_ == 5
+            ? tr("DJI reference uses BT.2446 A on the P8.4 HLG base layer for native SDR preview.")
+            :
         QStringLiteral("Tone map set to %1 · SDR BT.709 preview updates now; "
                        "output mode and target peak remain preferences.")
             .arg(hdrToneMapMode_ == 0 ? QStringLiteral("auto")
@@ -1649,8 +1698,9 @@ void MainWindow::updateGridRenderer()
         if (slotLoaded_[slot] && media.width >= 3840 && media.height >= 2160
             && media.frameRate >= 50.0) ++demandingSources;
     }
+    const bool canPresentHdr = hdrOutputMode_ >= 2 && !hdrSwapChainRejected_ && windowDisplayHdrEnabled();
     const bool unified = d3d11Context_ && d3d11Context_->isInitialized()
-        && (override == "1" || (override != "0" && demandingSources >= 4 && hdrOutputMode_ < 2));
+        && (override == "1" || (override != "0" && demandingSources >= 4 && !canPresentHdr));
     if (unifiedGridMode_ == unified) return;
 
     videoGrid_->setABSwapActive(false);
@@ -1774,11 +1824,13 @@ void MainWindow::updateTimeline()
             if (monitor != hdrMonitor_ || enabled != hdrMonitorEnabled_) {
                 hdrSwapChainRejected_ = false;
                 videoGrid_->setHdrOutputPreference(0);
+                updateGridRenderer();
                 applyHdrOutputMode();
             } else if (effectiveHdrOutputMode_ >= 2 && videoGrid_->anyHdrOutputRejected()) {
                 // WCG/HDR may be enabled while the requested DXGI color space
                 // still fails. Regenerate real SDR frames instead of blank PQ tiles.
                 hdrSwapChainRejected_ = true;
+                updateGridRenderer();
                 applyHdrOutputMode();
             }
             const int active = videoGrid_->hdrActiveCount();

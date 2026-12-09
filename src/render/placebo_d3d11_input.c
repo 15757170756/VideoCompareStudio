@@ -1,5 +1,6 @@
 #include "placebo_d3d11_input.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <libplacebo/renderer.h>
@@ -153,6 +154,7 @@ static bool map_vivid_statistics(const AVFrame *frame, struct pl_hdr_metadata *h
 
 static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput **cache, const AVFrame *frame,
                          pl_tex target, bool use_authored_curve, bool use_vivid_statistics,
+                         int tone_map_mode, bool use_reference_sdr,
                          bool *vivid_statistics_used)
 {
     pl_gpu gpu = bridge->d3d->gpu;
@@ -238,16 +240,29 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
         };
         struct pl_render_params params = pl_render_default_params;
         struct pl_color_map_params colors = pl_color_map_default_params;
-        colors.tone_mapping_function = &pl_tone_map_bt2390;
+        switch (tone_map_mode) {
+        case 2: colors.tone_mapping_function = &pl_tone_map_bt2446a; break;
+        case 3: colors.tone_mapping_function = &pl_tone_map_hable; break;
+        case 4: colors.tone_mapping_function = &pl_tone_map_mobius; break;
+        default: colors.tone_mapping_function = &pl_tone_map_bt2390; break;
+        }
+        struct pl_color_adjustment adjustment = pl_color_adjustment_neutral;
+        if (use_reference_sdr) {
+            // Match mpv gpu-next's equalizer for gamma -18 and saturation -8.
+            adjustment.gamma = powf(8.0f, -0.18f);
+            adjustment.saturation = 0.92f;
+            params.color_adjustment = &adjustment;
+            colors.tone_mapping_function = &pl_tone_map_bt2446a;
+        }
         struct pl_dovi_metadata dovi = {0};
         const AVFrameSideData *rpu = av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA);
-        if (rpu && rpu->size >= sizeof(AVDOVIMetadata)) {
+        if (!use_reference_sdr && rpu && rpu->size >= sizeof(AVDOVIMetadata)) {
             pl_map_avdovi_metadata(&src.color, &src.repr, &dovi, (const AVDOVIMetadata *) rpu->data);
-        } else if (map_hdr10plus_scene(frame, &src.color.hdr)) {
+        } else if (!use_reference_sdr && map_hdr10plus_scene(frame, &src.color.hdr)) {
             colors.metadata = PL_HDR_METADATA_HDR10PLUS;
-            if (use_authored_curve && map_hdr10plus_curve(frame, &src.color.hdr))
+            if (tone_map_mode <= 1 && use_authored_curve && map_hdr10plus_curve(frame, &src.color.hdr))
                 colors.tone_mapping_function = &pl_tone_map_st2094_40;
-        } else if (use_vivid_statistics && map_vivid_statistics(frame, &src.color.hdr)) {
+        } else if (!use_reference_sdr && use_vivid_statistics && map_vivid_statistics(frame, &src.color.hdr)) {
             mapped_vivid = true;
             // Despite the enum name this selects generic scene_max/scene_avg
             // luminance fields; no HDR10+ nor CUVA authored curve is used.
@@ -271,7 +286,8 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
 bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
                                      struct VcsPlaceboInput **cache, const AVFrame *frame,
                                      struct VcsPlaceboOutput **output, ID3D11Texture2D *target, bool use_authored_curve,
-                                     bool use_vivid_statistics, bool *vivid_statistics_used)
+                                     bool use_vivid_statistics, int tone_map_mode, bool use_reference_sdr,
+                                     bool *vivid_statistics_used)
 {
     if (vivid_statistics_used) *vivid_statistics_used = false;
     if (!bridge || !target || !frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0])
@@ -309,7 +325,8 @@ bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
             }
         }
     }
-    bool ok = out && render_frame(bridge, cache, frame, out, use_authored_curve, use_vivid_statistics, vivid_statistics_used);
+    bool ok = out && render_frame(bridge, cache, frame, out, use_authored_curve,
+                                 use_vivid_statistics, tone_map_mode, use_reference_sdr, vivid_statistics_used);
     pl_tex_destroy(gpu, &temporary);
     return ok;
 }
@@ -320,5 +337,5 @@ bool vcs_placebo_d3d11_render(struct VcsPlaceboD3D11 *bridge,
                               bool *vivid_statistics_used)
 {
     return vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, target,
-                                          use_authored_curve, use_vivid_statistics, vivid_statistics_used);
+                                          use_authored_curve, use_vivid_statistics, 1, false, vivid_statistics_used);
 }

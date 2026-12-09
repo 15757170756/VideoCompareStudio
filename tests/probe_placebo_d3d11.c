@@ -71,9 +71,28 @@ static bool read_rgb(ID3D11DeviceContext *ctx, ID3D11Texture2D *rgb,
     return true;
 }
 
+static bool dump_rgb(ID3D11DeviceContext *ctx, ID3D11Texture2D *staging,
+                     const D3D11_TEXTURE2D_DESC *desc, const char *path)
+{
+    FILE *file = NULL;
+    if (fopen_s(&file, path, "wb") != 0) return false;
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    bool ok = SUCCEEDED(ctx->lpVtbl->Map(ctx, (ID3D11Resource *) staging, 0, D3D11_MAP_READ, 0, &mapped));
+    if (ok) {
+        for (unsigned y = 0; y < desc->Height && ok; ++y) {
+            const unsigned char *row = (const unsigned char *) mapped.pData + y * mapped.RowPitch;
+            ok = fwrite(row, 4, desc->Width, file) == desc->Width;
+        }
+        ctx->lpVtbl->Unmap(ctx, (ID3D11Resource *) staging, 0);
+    }
+    return fclose(file) == 0 && ok;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 2 || argc > 4) return 2;
+    const bool dump_calibrated = argc == 5 && strcmp(argv[3], "--dump-calibrated") == 0;
+    const bool dump_reference = dump_calibrated || (argc == 5 && strcmp(argv[3], "--dump-reference") == 0);
+    if (argc < 2 || (argc > 4 && !dump_reference)) return 2;
     const bool require_authored = argc == 4 && strcmp(argv[3], "--require-authored-curve") == 0;
     const bool require_vivid = argc == 4 && strcmp(argv[3], "--require-vivid-statistics") == 0;
     const bool require_rpu = argc == 4 && strcmp(argv[3], "--require-rpu") == 0;
@@ -134,7 +153,8 @@ int main(int argc, char **argv)
     for (int i = 0; i < frame_count; ++i) {
         if (i && receive_next(input, decoder, stream, packet, frame, &flushing) < 0)
             goto done;
-        if (!vcs_placebo_d3d11_render(bridge, frame, rgb, false, false, NULL)) {
+        if ((!dump_reference || i == frame_count - 1)
+            && !vcs_placebo_d3d11_render(bridge, frame, rgb, false, false, NULL)) {
             fprintf(stderr, "Frame %d failed\n", i + 1);
             goto done;
         }
@@ -151,6 +171,29 @@ int main(int argc, char **argv)
     uint64_t original = 0;
     if (!read_rgb(ctx, rgb, staging, output.Width, output.Height, &original, &min, &max))
         goto done;
+    uint64_t sdr_reference = 0;
+    if (require_rpu || dump_calibrated) {
+        stage = "P8.4 HLG base-layer SDR output";
+        if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb, false, false, 5, true, NULL)
+            || !read_rgb(ctx, rgb, staging, output.Width, output.Height, &sdr_reference, NULL, NULL)
+            || sdr_reference == original || sdr_reference == 0) goto done;
+        printf("SDR reference RGB sum: %llu vs default %llu\n",
+               (unsigned long long) sdr_reference, (unsigned long long) original);
+    }
+    if (dump_reference && !dump_rgb(ctx, staging, &output, argv[4])) goto done;
+    if (require_rpu) {
+        stage = "repeated native SDR operator changes";
+        const int modes[] = {4, 2, 0, 3, 1, 2, 4, 0, 1};
+        for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+            uint64_t sum = 0;
+            const int mode = modes[i];
+            if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb,
+                                                 false, false, mode, false, NULL)
+                || !read_rgb(ctx, rgb, staging, output.Width, output.Height, &sum, NULL, NULL)
+                || !sum || ((mode <= 1) != (sum == original))) goto done;
+        }
+        puts("PASS: repeated GPU operator changes and BT.2390 restoration");
+    }
     printf("RGB sum range: %u..%u\n", min, max);
     if (max == min) goto done;
     printf("PASS: rendered %ld consecutive hardware frames; last RGB output is non-uniform\n", frame_count);
@@ -222,6 +265,13 @@ int main(int argc, char **argv)
         printf("Dolby Vision RGB sums: %llu with RPU vs %llu without\n",
                (unsigned long long) with_rpu, (unsigned long long) without_rpu);
         if (with_rpu == without_rpu) goto done;
+        if (sdr_reference) {
+            stage = "P8.4 HLG base-layer SDR output is independent of RPU";
+            uint64_t stripped_reference = 0;
+            if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb, false, false, 5, true, NULL)
+                || !read_rgb(ctx, rgb, staging, output.Width, output.Height, &stripped_reference, NULL, NULL)
+                || stripped_reference != sdr_reference) goto done;
+        }
     }
     // Controlled PQ input: hold pixel codes constant and vary only synthetic
     // ST 2094-40 scene metadata. This is not a real HDR10+ conformance sample.

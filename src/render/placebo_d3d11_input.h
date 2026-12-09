@@ -31,7 +31,8 @@ bool vcs_placebo_d3d11_render(struct VcsPlaceboD3D11 *bridge,
 bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
                                      struct VcsPlaceboInput **input, const struct AVFrame *frame,
                                      struct VcsPlaceboOutput **output, ID3D11Texture2D *target, bool use_authored_curve,
-                                     bool use_vivid_statistics, bool *vivid_statistics_used);
+                                     bool use_vivid_statistics, int tone_map_mode, bool use_reference_sdr,
+                                     bool *vivid_statistics_used);
 
 #ifdef __cplusplus
 }

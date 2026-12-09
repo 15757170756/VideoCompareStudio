@@ -102,6 +102,7 @@ private:
     int loadedSourceCount() const;
     void updatePanelVisibility();
     void toggleFullscreen();
+    void captureFullscreen();
     void updateSourceOffsetBar();
     void updateFullscreenTransport(bool revealFromClick = false);
     void toggleSourcePlayback(int slot);

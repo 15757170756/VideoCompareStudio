@@ -67,7 +67,7 @@ bool D3D11Context::nativeHdrPreviewEnabled() const
 
 std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed,
-    VcsPlaceboInput*& input)
+    VcsPlaceboInput*& input, int toneMapMode, bool referenceSdr)
 {
     vividStatisticsUsed = false;
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
@@ -122,7 +122,8 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
         if (displaced) vcs_placebo_d3d11_release_output(nativeHdrPreview_, &displaced->nativeOutput);
         ok = vcs_placebo_d3d11_render_cached(nativeHdrPreview_, cacheInput ? &input : nullptr,
                                                frame, cacheInput ? &target->nativeOutput : nullptr,
-                                               target->texture.Get(), authored, vivid, &vividStatisticsUsed);
+                                               target->texture.Get(), authored, vivid, toneMapMode,
+                                               referenceSdr, &vividStatisticsUsed);
     }
     if (trace) {
         const auto totalUs = timer.nsecsElapsed() / 1000;
@@ -137,6 +138,8 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     Q_UNUSED(width);
     Q_UNUSED(height);
     Q_UNUSED(input);
+    Q_UNUSED(toneMapMode);
+    Q_UNUSED(referenceSdr);
     return {};
 #endif
 }

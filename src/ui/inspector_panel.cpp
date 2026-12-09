@@ -183,7 +183,10 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     hdrOutput_ = new QComboBox(colorTab);
     hdrOutput_->addItems({"Auto (monitor)", "SDR BT.709", "HDR scRGB FP16", "HDR10 PQ"});
     toneMap_ = new QComboBox(colorTab);
-    toneMap_->addItems({"Auto / metadata-aware", "BT.2390", "BT.2446 Method A", "Hable", "Mobius"});
+    toneMap_->addItems({"Auto / metadata-aware", "BT.2390", "BT.2446 Method A", "Hable", "Mobius",
+                       "DJI Dolby Vision · PotPlayer SDR reference"});
+    toneMap_->setItemData(5, tr("BT.2446 Method A and mpv-equivalent gamma and saturation on the native D3D11 P8.4 HLG base layer."),
+                          Qt::ToolTipRole);
     targetPeak_ = new QSpinBox(colorTab);
     targetPeak_->setRange(80, 10000);
     targetPeak_->setValue(600);
@@ -210,10 +213,8 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     colorSourceTable_->setMaximumHeight(230);
     colorLayout->addWidget(colorSourceTable_);
     hdrStatusLabel_ = new QLabel(
-        "HDR (PQ/HLG) sources are tone-mapped to SDR BT.709 for preview with the "
-        "FFmpeg libplacebo filter (BT.2390). The controls above are preferences only: "
-        "HDR output modes, target peak and Dolby Vision RPU / CUVA processing are not "
-        "applied, so do not treat this preview as reference-grade HDR.",
+        "SDR preview maps HDR (PQ/HLG) to BT.709. The DJI reference preset uses the "
+        "P8.4 HLG base layer without Dolby Vision RPU on native D3D11 SDR preview.",
         colorTab);
     hdrStatusLabel_->setWordWrap(true);
     hdrStatusLabel_->setStyleSheet("color: #e0b66b; font-size: 10px;");
