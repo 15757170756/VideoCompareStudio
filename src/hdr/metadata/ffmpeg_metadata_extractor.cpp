@@ -1,12 +1,48 @@
-#include "media/hdr_metadata.h"
+#include "hdr/metadata/hdr_metadata.h"
 
 extern "C" {
-#include <libavutil/frame.h>
-#include <libavutil/hdr_dynamic_metadata.h>
-#include <libavutil/hdr_dynamic_vivid_metadata.h>
+#include "hdr/metadata/ffmpeg_metadata_view.h"
 }
 
 namespace vcs {
+
+template <typename T>
+static std::shared_ptr<const T> retainSideData(
+    const AVFrame* frame, AVFrameSideDataType type, unsigned& present, HdrBlock block)
+{
+    const auto* side = av_frame_get_side_data(frame, type);
+    if (!side) return {};
+    present |= block;
+    if (!vcs_hdr_has_size(side, sizeof(T)) || !side->buf) return {};
+    auto* ref = av_buffer_ref(side->buf);
+    if (!ref) return {};
+    std::shared_ptr<AVBufferRef> buffer(ref, [](AVBufferRef* value) { av_buffer_unref(&value); });
+    return {std::move(buffer), reinterpret_cast<const T*>(side->data)};
+}
+
+HdrFrameMetadata extractHdrFrameMetadata(const AVFrame* frame)
+{
+    if (!frame) return {};
+    HdrFrameMetadata metadata;
+    metadata.primaries = frame->color_primaries;
+    metadata.transfer = frame->color_trc;
+    metadata.matrix = frame->colorspace;
+    metadata.range = frame->color_range;
+    auto& present = metadata.present;
+    metadata.mastering = retainSideData<AVMasteringDisplayMetadata>(
+        frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, present, HdrMastering);
+    metadata.light = retainSideData<AVContentLightMetadata>(
+        frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, present, HdrContentLight);
+    metadata.dolbyVision = retainSideData<AVDOVIMetadata>(
+        frame, AV_FRAME_DATA_DOVI_METADATA, present, HdrDolbyVision);
+    metadata.hdr10Plus = retainSideData<AVDynamicHDRPlus>(
+        frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS, present, Hdr10Plus);
+    metadata.vivid = retainSideData<AVDynamicHDRVivid>(
+        frame, AV_FRAME_DATA_DYNAMIC_HDR_VIVID, present, HdrVivid);
+    metadata.ambient = retainSideData<AVAmbientViewingEnvironment>(
+        frame, AV_FRAME_DATA_AMBIENT_VIEWING_ENVIRONMENT, present, HdrAmbient);
+    return metadata;
+}
 
 DynamicHdrFlags detectDynamicHdr(const AVFrame* frame)
 {

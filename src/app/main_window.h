@@ -9,6 +9,7 @@
 #include "sync/master_clock.h"
 
 #include <QMainWindow>
+#include <QByteArray>
 #include <QEvent>
 #include <QElapsedTimer>
 #include <QFutureWatcher>
@@ -89,6 +90,8 @@ private:
     void updatePlaybackDuration();
     void beginPlaybackWhenReady();
     void updateDecoderStatus();
+    void recordHdrDecision(int slot, const DecodedFrame& frame);
+    void flushHdrDecisions();
     void updateComparisonPreview();
     void updatePreviewRequirements();
     void updateFullResolutionRoi();
@@ -197,6 +200,10 @@ private:
     std::array<qint64, MaxSources> requestedStartFrames_{};
 
     QTimer* uiTimer_ = nullptr;
+    QByteArray hdrTraceBatch_;
+    QFuture<void> hdrTraceWrite_;
+    QElapsedTimer hdrTraceAge_;
+    unsigned hdrTraceDropped_ = 0;
     QFutureWatcher<QVector<MediaProbeResult>>* probeWatcher_ = nullptr;
     QFutureWatcher<VideoExportResult>* exportWatcher_ = nullptr;
     QToolButton* exportButton_ = nullptr;
@@ -218,7 +225,8 @@ private:
     quintptr hdrMonitor_ = 0;
     bool hdrSwapChainRejected_ = false;
     bool hdrMonitorEnabled_ = false;
-    bool windowDisplayHdrEnabled(quintptr* monitorId = nullptr) const;
+    bool windowDisplayHdrEnabled(quintptr* monitorId = nullptr, QString* displayInfo = nullptr) const;
+    int hdrOutputRequest() const;
     int hdrTargetPeakNits_ = 600;
     int hdrToneMapMode_ = 0;
     qint64 lastCompareReferenceImageKey_ = -1;

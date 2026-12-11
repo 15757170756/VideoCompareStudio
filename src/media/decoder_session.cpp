@@ -1,5 +1,5 @@
 #include "media/decoder_session.h"
-#include "media/hdr_metadata.h"
+#include "hdr/metadata/hdr_metadata.h"
 
 #include "media/decode_planner.h"
 #include "render/d3d11_context.h"
@@ -36,7 +36,9 @@ QString toneMapAlgorithmName(int algorithm)
 {
     switch (algorithm) {
     case 0: return QStringLiteral("auto");
-    case 2: return QStringLiteral("bt.2446a");
+    case 2:
+    case VCS_HDR_TONE_P84_SDR:
+    case VCS_HDR_TONE_HLG_SDR: return QStringLiteral("bt.2446a");
     case 3: return QStringLiteral("hable");
     case 4: return QStringLiteral("mobius");
     default: return QStringLiteral("bt.2390");
@@ -571,6 +573,9 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
 
     auto result = std::make_shared<DecodedFrame>();
     result->nativeFrame = std::move(rawFrame);
+    if (!toneMapped || nativePreviewOnly) {
+        result->sourceColor = extractHdrFrameMetadata(frame);
+    }
     result->width = frame->width;
     result->height = frame->height;
     result->pixelFormat = frame->format;
@@ -812,7 +817,8 @@ bool DecoderSession::drainToneMapper(QString& error)
 
     std::vector<AVFrame*> sdrFrames;
     QString filterError;
-    if (!toneMapper_->flush(sdrFrames, filterError)) {
+    std::vector<HdrToneMapper::FrameRecord> records;
+    if (!toneMapper_->flush(sdrFrames, filterError, &records)) {
         toneMapFailure_ = filterError;
         toneMapDisabled_ = true;
         toneMapActive_ = false;
@@ -821,11 +827,11 @@ bool DecoderSession::drainToneMapper(QString& error)
         }
         return true; // keep the decoder alive; the queue simply ends earlier
     }
-    for (AVFrame* toneMapped : sdrFrames) {
-        auto decoded = makeDecodedFrame(ownFrame(toneMapped), error, true);
-        if (!decoded) {
-            return false;
-        }
+    for (size_t i = 0; i < sdrFrames.size(); ++i) {
+        auto decoded = makeDecodedFrame(ownFrame(sdrFrames[i]), error, true);
+        if (!decoded) return false;
+        decoded->sourceColor = std::move(records[i].source);
+        decoded->hdrDecision = records[i].decision;
         decodedPending_.push_back(std::move(decoded));
     }
     return true;
@@ -867,12 +873,33 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         if (!decoded) {
             return false;
         }
+        decoded->hdrDecision.fallback = toneMapDisabled_;
         decodedPending_.push_back(std::move(decoded));
         return true;
     }
 
+    static const bool fixedComparison = qEnvironmentVariableIntValue("VCS_HDR_FIXED_SDR") == 1;
+    const int requestedTarget = hdrOutputTarget_.load();
+    const bool fixedSdr = fixedComparison && requestedTarget == 0
+        && (doviProfile_ <= 0 ? doviMetadataFrameCount_ == 0
+            : doviProfile_ == 8 && !doviElPresent_ &&
+                  (doviCompatibilityId_ == 1 || doviCompatibilityId_ == 4));
+    const int selectedToneMap = toneMapAlgorithm_.load();
+    const bool autoSdr = !fixedSdr && requestedTarget == 0 && selectedToneMap == VCS_HDR_TONE_AUTO;
+    const bool p84AutoSdr = autoSdr
+        && doviProfile_ == 8 && doviCompatibilityId_ == 4 && !doviElPresent_;
+    const bool hlgAutoSdr = autoSdr && doviProfile_ <= 0 && doviMetadataFrameCount_ == 0 &&
+        (rawFrame->color_trc == AVCOL_TRC_ARIB_STD_B67 ||
+         (rawFrame->color_trc == AVCOL_TRC_UNSPECIFIED && metadata_.colorTransfer == AVCOL_TRC_ARIB_STD_B67));
+    int toneMapAlgorithm = selectedToneMap;
+    if (fixedSdr) toneMapAlgorithm = VCS_HDR_TONE_BT2390;
+    else if (p84AutoSdr) toneMapAlgorithm = VCS_HDR_TONE_P84_SDR;
+    else if (hlgAutoSdr) toneMapAlgorithm = VCS_HDR_TONE_HLG_SDR;
+    VcsHdrDecision decision{};
+    decision.fixed_sdr = fixedSdr;
+    decision.tone_map_mode = toneMapAlgorithm == ReferenceSdrToneMap ? VCS_HDR_TONE_BT2390 : toneMapAlgorithm;
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
-    const int nativeToneMap = toneMapAlgorithm_.load();
+    const int nativeToneMap = toneMapAlgorithm;
     const bool referenceSdr = nativeToneMap == ReferenceSdrToneMap
         && doviProfile_ == 8 && doviCompatibilityId_ == 4 && !doviElPresent_;
     // SDR GPU previews only, including single-layer P8.1/P8.4 with parsed RPU.
@@ -883,7 +910,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             || (doviProfile_ == 8 && (doviCompatibilityId_ == 1 || doviCompatibilityId_ == 4)
                 && !doviElPresent_ && dynamicHdr.dovi))
         && !previewRequired_.load() && rawFrame->width > 0 && rawFrame->height > 0
-        && hdrOutputTarget_.load() == 0) {
+        && requestedTarget == 0) {
         // Tone-map straight to the displayed pixel count when the tile is not
         // zoomed; the source raster is kept for ROI inspection.
         int targetWidth = rawFrame->width;
@@ -906,7 +933,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         bool vividStatisticsUsed = false;
         auto view = d3d11Context_->renderNativeHdrPreview(
             rawFrame, static_cast<unsigned>(targetWidth), static_cast<unsigned>(targetHeight),
-            vividStatisticsUsed, nativeHdrInput_, nativeToneMap, referenceSdr);
+            vividStatisticsUsed, nativeHdrInput_, nativeToneMap, referenceSdr, decision);
         if (view) {
             auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
             if (!decoded) return false;
@@ -916,17 +943,20 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             // would pin the decoder array slice until the presentation queue drains.
             decoded->nativeFrame.reset();
             decoded->vividStatisticsUsed = vividStatisticsUsed;
-            decoded->nativeDoviRpuUsed = dynamicHdr.dovi && !referenceSdr;
+            decoded->hdrDecision = decision;
+            decoded->nativeDoviRpuUsed = decision.metadata == VCS_HDR_METADATA_DOLBY_VISION;
             toneMapActive_ = true;
             decodedPending_.push_back(std::move(decoded));
             return true;
         }
+        decision.fallback = true;
     }
 #endif
 
     // The fallback FFmpeg libplacebo graph consumes system-memory frames.
     std::shared_ptr<AVFrame> toneInput = ownedFrame;
     if (rawFrame->format == AV_PIX_FMT_D3D11) {
+        decision.cpu_pixel_transfer = true;
         AVFrame* transferred = av_frame_alloc();
         // Hardware transfer copies pixels, not timing, color tags or RPU/HDR side data.
         if (!transferred || av_hwframe_transfer_data(transferred, rawFrame, 0) < 0
@@ -942,28 +972,28 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             if (!decoded) {
                 return false;
             }
+            decoded->hdrDecision.fallback = true;
             decodedPending_.push_back(std::move(decoded));
             return true;
         }
         toneInput = ownFrame(transferred);
-
     }
 
     const HdrSourceFormat format = resolveHdrFormat(toneInput.get());
-    const int requestedAlgorithm = toneMapAlgorithm_.load();
-    const int requestedTarget = hdrOutputTarget_.load();
+    const int requestedAlgorithm = toneMapAlgorithm;
+    const float gamma = vcs_hdr_sdr_gamma(toneMapAlgorithm);
     if (!toneMapper_) {
         toneMapper_ = std::make_unique<HdrToneMapper>();
         appliedToneMapAlgorithm_ = requestedAlgorithm;
         appliedHdrOutputTarget_ = requestedTarget;
-        toneMapper_->setTonemapping(toneMapAlgorithmName(requestedAlgorithm));
+        toneMapper_->setTonemapping(toneMapAlgorithmName(requestedAlgorithm), gamma);
         toneMapper_->setOutputTarget(requestedTarget == 1
             ? HdrToneMapper::OutputTarget::Hdr10Pq
             : HdrToneMapper::OutputTarget::SdrBt709);
     } else {
         if (requestedAlgorithm != appliedToneMapAlgorithm_) {
             appliedToneMapAlgorithm_ = requestedAlgorithm;
-            toneMapper_->setTonemapping(toneMapAlgorithmName(requestedAlgorithm));
+            toneMapper_->setTonemapping(toneMapAlgorithmName(requestedAlgorithm), gamma);
         }
         if (requestedTarget != appliedHdrOutputTarget_) {
             appliedHdrOutputTarget_ = requestedTarget;
@@ -972,6 +1002,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
                 : HdrToneMapper::OutputTarget::SdrBt709);
         }
     }
+    toneMapper_->setFixedSdr(fixedSdr);
     if (!toneMapper_->isConfigured() || !toneMapper_->matches(format)) {
         QString configureError;
         if (!toneMapper_->configure(format, configureError)) {
@@ -982,6 +1013,8 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             if (!decoded) {
                 return false;
             }
+            decoded->hdrDecision.fallback = true;
+            decoded->hdrDecision.cpu_pixel_transfer = decision.cpu_pixel_transfer;
             decodedPending_.push_back(std::move(decoded));
             return true;
         }
@@ -992,7 +1025,8 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     toneMapDrained_ = false;
     std::vector<AVFrame*> sdrFrames;
     QString filterError;
-    if (!toneMapper_->process(toneInput.get(), sdrFrames, filterError)) {
+    std::vector<HdrToneMapper::FrameRecord> records;
+    if (!toneMapper_->process(toneInput.get(), sdrFrames, filterError, &records, decision)) {
         for (AVFrame* frame : sdrFrames) {
             av_frame_free(&frame);
         }
@@ -1005,6 +1039,8 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         if (!decoded) {
             return false;
         }
+        decoded->hdrDecision.fallback = true;
+        decoded->hdrDecision.cpu_pixel_transfer = decision.cpu_pixel_transfer;
         decodedPending_.push_back(std::move(decoded));
         return true;
     }
@@ -1012,11 +1048,11 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     if (!sdrFrames.empty()) {
         toneMapActive_ = true;
     }
-    for (AVFrame* toneMapped : sdrFrames) {
-        auto decoded = makeDecodedFrame(ownFrame(toneMapped), error, true);
-        if (!decoded) {
-            return false;
-        }
+    for (size_t i = 0; i < sdrFrames.size(); ++i) {
+        auto decoded = makeDecodedFrame(ownFrame(sdrFrames[i]), error, true);
+        if (!decoded) return false;
+        decoded->sourceColor = std::move(records[i].source);
+        decoded->hdrDecision = records[i].decision;
         decodedPending_.push_back(std::move(decoded));
     }
     return true;
@@ -1374,7 +1410,7 @@ void DecoderSession::workerMain()
             activeText += QStringLiteral(" · DV RPU applied on GPU");
         }
         if (vividFrameCount_ > 0) {
-            activeText += qEnvironmentVariableIntValue("VCS_CUVA_SCENE_STATISTICS") == 1
+            activeText += firstFrame->vividStatisticsUsed
                 ? QStringLiteral(" | CUVA detected; scene statistics only when valid")
                 : QStringLiteral(" | CUVA metadata not applied");
         }

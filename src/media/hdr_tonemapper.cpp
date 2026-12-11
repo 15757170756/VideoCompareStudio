@@ -107,12 +107,13 @@ void HdrToneMapper::setOutputTarget(OutputTarget target)
     destroyGraph();
 }
 
-void HdrToneMapper::setTonemapping(const QString& tonemapping)
+void HdrToneMapper::setTonemapping(const QString& tonemapping, float gamma)
 {
-    if (tonemapping_ == tonemapping) {
+    if (tonemapping_ == tonemapping && gamma_ == gamma) {
         return;
     }
     tonemapping_ = tonemapping;
+    gamma_ = gamma;
     // Keep the format so the next process() rebuilds the graph.
     destroyGraph();
 }
@@ -188,12 +189,19 @@ bool HdrToneMapper::buildGraph(QString& error)
     // filter consumes AV_FRAME_DATA_DOVI_METADATA when present and is a no-op
     // for plain HLG/PQ sources. The frame clone in process() preserves that
     // side data from the decoder.
-    QString toneMapArguments = QStringLiteral("tonemapping=%1:range=tv:apply_dolbyvision=1")
-                                   .arg(tonemapping_);
+    QString toneMapArguments = QStringLiteral("tonemapping=%1:range=tv:apply_dolbyvision=%2")
+                                   .arg(tonemapping_).arg(fixedSdr_ ? 0 : 1);
+    if (fixedSdr_) toneMapArguments += QStringLiteral(":peak_detect=0");
+    if (gamma_ != 1.0f) {
+        toneMapArguments += QStringLiteral(":gamma=%1:peak_detect=0:contrast_recovery=0").arg(gamma_);
+    }
     if (outputTarget_ == OutputTarget::Hdr10Pq) {
         // HDR10 presentation: PQ BT.2020 in a 10-bit buffer.
         toneMapArguments += QStringLiteral(
             ":colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084:format=x2rgb10le");
+    } else if (fixedSdr_ || gamma_ != 1.0f) {
+        toneMapArguments += QStringLiteral(
+            ":colorspace=bt709:color_primaries=bt709:color_trc=iec61966-2-1:format=bgra");
     } else {
         toneMapArguments += QStringLiteral(
             ":colorspace=bt709:color_primaries=bt709:color_trc=bt709:format=bgra");
@@ -245,8 +253,16 @@ bool HdrToneMapper::buildGraph(QString& error)
     return true;
 }
 
+void HdrToneMapper::setFixedSdr(bool fixed)
+{
+    if (fixedSdr_ == fixed) return;
+    fixedSdr_ = fixed;
+    destroyGraph();
+}
+
 bool HdrToneMapper::process(
-    const AVFrame* input, std::vector<AVFrame*>& outputs, QString& error)
+    const AVFrame* input, std::vector<AVFrame*>& outputs, QString& error,
+    std::vector<FrameRecord>* records, VcsHdrDecision decision)
 {
     if (!input) {
         error = QStringLiteral("HDR tone mapper received a null frame.");
@@ -261,7 +277,7 @@ bool HdrToneMapper::process(
             return false;
         }
         // A rebuilt graph starts a fresh timeline.
-        pendingInputPts_.clear();
+        pendingInputs_.clear();
         hasLastInputPts_ = false;
         ptsMatchingVerified_ = false;
     }
@@ -282,6 +298,13 @@ bool HdrToneMapper::process(
         staged->chroma_location = static_cast<AVChromaLocation>(format_.chromaLocation);
     }
 
+    if (fixedSdr_) {
+        av_frame_remove_side_data(staged, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+        av_frame_remove_side_data(staged, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+        av_frame_remove_side_data(staged, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
+        av_frame_remove_side_data(staged, AV_FRAME_DATA_DYNAMIC_HDR_VIVID);
+        av_frame_remove_side_data(staged, AV_FRAME_DATA_AMBIENT_VIEWING_ENVIRONMENT);
+    }
     const qint64 inputPts = staged->pts;
     const int addResult = av_buffersrc_add_frame_flags(
         source_, staged, AV_BUFFERSRC_FLAG_KEEP_REF);
@@ -290,14 +313,23 @@ bool HdrToneMapper::process(
         error = QStringLiteral("libplacebo rejected the HDR frame: %1")
             .arg(ffmpegErrorString(addResult));
         destroyGraph();
-        pendingInputPts_.clear();
+        pendingInputs_.clear();
         hasLastInputPts_ = false;
         return false;
     }
     // libplacebo is asynchronous: this frame's output usually arrives with the
     // next input. Remember the PTS so a late output can be matched to the input
     // that produced it, and stale pre-seek outputs can be discarded.
-    pendingInputPts_.push_back(inputPts);
+    FrameRecord record;
+    if (records) {
+        record.source = extractHdrFrameMetadata(input);
+        decision.path = outputTarget_ == OutputTarget::Hdr10Pq ? VCS_HDR_FILTER_PQ : VCS_HDR_FILTER_SDR;
+        if (!fixedSdr_ && record.source.dolbyVision) {
+            decision.metadata = VCS_HDR_METADATA_FILTER_DOLBY_VISION;
+        }
+        record.decision = decision;
+    }
+    pendingInputs_.push_back({inputPts, std::move(record)});
     if (inputPts != AV_NOPTS_VALUE) {
         lastInputPts_ = inputPts;
         hasLastInputPts_ = true;
@@ -305,18 +337,18 @@ bool HdrToneMapper::process(
 
     if (!drain(outputs, error)) {
         destroyGraph();
-        pendingInputPts_.clear();
+        pendingInputs_.clear();
         hasLastInputPts_ = false;
         return false;
     }
-    retainMatchedOutputs(outputs);
+    retainMatchedOutputs(outputs, records);
     return true;
 }
 
-bool HdrToneMapper::flush(std::vector<AVFrame*>& outputs, QString& error)
+bool HdrToneMapper::flush(std::vector<AVFrame*>& outputs, QString& error, std::vector<FrameRecord>* records)
 {
     if (!graph_) {
-        pendingInputPts_.clear();
+        pendingInputs_.clear();
         hasLastInputPts_ = false;
         return true;
     }
@@ -325,15 +357,15 @@ bool HdrToneMapper::flush(std::vector<AVFrame*>& outputs, QString& error)
         error = QStringLiteral("Cannot flush the HDR tone mapper: %1")
             .arg(ffmpegErrorString(result));
         destroyGraph();
-        pendingInputPts_.clear();
+        pendingInputs_.clear();
         hasLastInputPts_ = false;
         return false;
     }
     const bool drained = drain(outputs, error);
     if (drained) {
-        retainMatchedOutputs(outputs);
+        retainMatchedOutputs(outputs, records);
     }
-    pendingInputPts_.clear();
+    pendingInputs_.clear();
     hasLastInputPts_ = false;
     ptsMatchingVerified_ = false;
     // A filter graph is not reusable after end-of-stream. Release it; process()
@@ -356,7 +388,7 @@ void HdrToneMapper::prepareForSeek(qint64 targetPts)
 void HdrToneMapper::reset()
 {
     destroyGraph();
-    pendingInputPts_.clear();
+    pendingInputs_.clear();
     hasLastInputPts_ = false;
     lastInputPts_ = 0;
     ptsMatchingVerified_ = false;
@@ -388,12 +420,12 @@ bool HdrToneMapper::drain(std::vector<AVFrame*>& outputs, QString& error)
     }
 }
 
-void HdrToneMapper::retainMatchedOutputs(std::vector<AVFrame*>& outputs)
+void HdrToneMapper::retainMatchedOutputs(std::vector<AVFrame*>& outputs, std::vector<FrameRecord>* records)
 {
     std::vector<AVFrame*> matched;
     matched.reserve(outputs.size());
     for (AVFrame* frame : outputs) {
-        if (pendingInputPts_.empty()) {
+        if (pendingInputs_.empty()) {
             // No input is waiting for this output; it belongs to a discarded
             // pre-seek graph state.
             av_frame_free(&frame);
@@ -401,19 +433,20 @@ void HdrToneMapper::retainMatchedOutputs(std::vector<AVFrame*>& outputs)
             continue;
         }
         const qint64 outputPts = frame->pts;
-        auto position = pendingInputPts_.end();
+        auto position = pendingInputs_.end();
         bool matchedByPts = false;
-        if (outputPts != AV_NOPTS_VALUE && ptsMatchingVerified_) {
-            position = std::find(pendingInputPts_.begin(), pendingInputPts_.end(), outputPts);
-            matchedByPts = position != pendingInputPts_.end();
+        if (outputPts != AV_NOPTS_VALUE) {
+            position = std::find_if(pendingInputs_.begin(), pendingInputs_.end(),
+                                    [outputPts](const auto& input) { return input.pts == outputPts; });
+            matchedByPts = position != pendingInputs_.end();
         }
-        if (position == pendingInputPts_.end()) {
+        if (position == pendingInputs_.end()) {
             if (!ptsMatchingVerified_) {
                 // Missing timestamps, or a filter that has not yet proven it
                 // preserves input PTS: pair in FIFO order so the preview cannot
                 // freeze. Once a PTS match succeeds, stale pre-seek completions
                 // are dropped instead.
-                position = pendingInputPts_.begin();
+                position = pendingInputs_.begin();
             } else {
                 // A different timestamp means this completion predates the last
                 // decoder seek. Drop it rather than display a pre-seek frame.
@@ -426,16 +459,17 @@ void HdrToneMapper::retainMatchedOutputs(std::vector<AVFrame*>& outputs)
         // outputs frequently have AV_NOPTS_VALUE or a graph-relative PTS, which
         // makes every tone-mapped frame look like PTS 0 downstream and breaks
         // frame stepping (all candidates compare equal to the step base).
-        if (position != pendingInputPts_.end() && *position != AV_NOPTS_VALUE) {
-            frame->pts = *position;
+        if (position->pts != AV_NOPTS_VALUE) {
+            frame->pts = position->pts;
             // Filter outputs can keep a stale best_effort_timestamp of 0; the
             // decoder prefers it over pts, so it must be updated too.
-            frame->best_effort_timestamp = *position;
+            frame->best_effort_timestamp = position->pts;
         }
         if (matchedByPts) {
             ptsMatchingVerified_ = true;
         }
-        pendingInputPts_.erase(pendingInputPts_.begin(), std::next(position));
+        if (records) records->push_back(std::move(position->record));
+        pendingInputs_.erase(pendingInputs_.begin(), std::next(position));
         matched.push_back(frame);
     }
     outputs.swap(matched);

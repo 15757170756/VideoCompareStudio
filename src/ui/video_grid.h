@@ -46,7 +46,7 @@ public:
     void setFillMode(bool fill);
     void setOverlayEnabled(bool enabled);
     void setPlaybackActive(int slotIndex, bool active);
-    void setHdrOutputPreference(int mode);
+    void setTileHdrOutputPreference(int slotIndex, int mode);
     int hdrActiveCount() const;
     bool anyHdrOutputRejected() const;
     qint64 frameCount() const;

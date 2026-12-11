@@ -1,4 +1,5 @@
-#include "media/hdr_metadata.h"
+#include "hdr/metadata/hdr_metadata.h"
+#include "hdr/pipeline/hdr_processing_policy.h"
 
 extern "C" {
 #include <libavutil/frame.h>
@@ -12,8 +13,10 @@ extern "C" {
 int main()
 {
     int failures = 0;
+    int checks = 0;
     const auto check = [&](bool condition, const char* label) {
         std::printf("%s  %s\n", condition ? "PASS" : "FAIL", label);
+        ++checks;
         if (!condition) ++failures;
     };
 
@@ -25,6 +28,10 @@ int main()
     check(vcs::detectDynamicHdr(&frame).vivid, "CUVA/HDR Vivid side data detected");
     av_frame_new_side_data(&frame, AV_FRAME_DATA_DOVI_METADATA, 8);
     check(vcs::detectDynamicHdr(&frame).dovi, "Dolby Vision side data detected");
+    const auto malformed = vcs::extractHdrFrameMetadata(&frame);
+    check(malformed.present == (vcs::Hdr10Plus | vcs::HdrVivid | vcs::HdrDolbyVision)
+              && !malformed.hdr10Plus && !malformed.vivid && !malformed.dolbyVision,
+          "Short metadata is recognizable but not interpreted");
     av_frame_unref(&frame);
 
     // HDR10+ / CUVA peaks parsed from real side-data layouts.
@@ -52,7 +59,14 @@ int main()
         check(false, "CUVA dynamic side data created");
         check(false, "CUVA invalid target fixture created");
     }
+    dynamicFrame.buf[0] = av_buffer_alloc(32);
+    const auto snapshot = vcs::extractHdrFrameMetadata(&dynamicFrame);
+    check(dynamicFrame.buf[0] && av_buffer_get_ref_count(dynamicFrame.buf[0]) == 1,
+          "Snapshot does not reference pixel storage");
     av_frame_unref(&dynamicFrame);
+    check(snapshot.hdr10Plus && snapshot.hdr10Plus->targeted_system_display_maximum_luminance.num == 1000
+              && snapshot.vivid && snapshot.vivid->num_windows == 1,
+          "Metadata survives release of its source frame");
 
     const QString profile8 = vcs::doviStatusText(8);
     check(profile8.contains(QStringLiteral("P8")) && profile8.contains(QStringLiteral("enabled")),
@@ -70,7 +84,19 @@ int main()
               && profile5.contains(QStringLiteral("no compatible base layer")),
           "Profile 5 does not claim a compatible base layer");
     check(vcs::doviStatusText(0).isEmpty(), "no profile produces no DV status");
+    const int autoHdr = vcs::requestedHdrOutput(0, true, false);
+    check(autoHdr == 2 && vcs::effectiveHdrOutput(autoHdr, true, false, false) == 2,
+          "Auto HDR source on an active HDR display uses scRGB");
+    check(vcs::requestedHdrOutput(0, false, false) == 0 &&
+              vcs::requestedHdrOutput(0, true, true) == 0 &&
+              vcs::requestedHdrOutput(1, true, false) == 0,
+          "SDR sources, fixed comparison, and explicit SDR stay SDR");
+    check(vcs::effectiveHdrOutput(autoHdr, false, false, false) == 0 &&
+              vcs::effectiveHdrOutput(autoHdr, true, true, false) == 0 &&
+              vcs::effectiveHdrOutput(autoHdr, true, false, true) == 0 &&
+              vcs::requestedHdrOutput(3, true, false) == 3,
+          "Auto falls back safely and explicit HDR10 remains selectable");
 
-    std::printf("\nHDR metadata checks: %d/13 passed\n", 13 - failures);
+    std::printf("\nHDR metadata checks: %d/%d passed\n", checks - failures, checks);
     return failures == 0 ? 0 : 1;
 }

@@ -91,7 +91,11 @@ static bool dump_rgb(ID3D11DeviceContext *ctx, ID3D11Texture2D *staging,
 int main(int argc, char **argv)
 {
     const bool dump_calibrated = argc == 5 && strcmp(argv[3], "--dump-calibrated") == 0;
-    const bool dump_reference = dump_calibrated || (argc == 5 && strcmp(argv[3], "--dump-reference") == 0);
+    const bool dump_p84 = argc == 5 && strcmp(argv[3], "--dump-p84-highlights") == 0;
+    const bool dump_vivid = argc == 5 && strcmp(argv[3], "--dump-vivid-statistics") == 0;
+    const bool dump_hlg = argc == 5 && strcmp(argv[3], "--dump-auto-hlg") == 0;
+    const bool dump_reference = dump_calibrated || dump_p84 || dump_vivid || dump_hlg ||
+        (argc == 5 && strcmp(argv[3], "--dump-reference") == 0);
     if (argc < 2 || (argc > 4 && !dump_reference)) return 2;
     const bool require_authored = argc == 4 && strcmp(argv[3], "--require-authored-curve") == 0;
     const bool require_vivid = argc == 4 && strcmp(argv[3], "--require-vivid-statistics") == 0;
@@ -174,13 +178,33 @@ int main(int argc, char **argv)
     uint64_t sdr_reference = 0;
     if (require_rpu || dump_calibrated) {
         stage = "P8.4 HLG base-layer SDR output";
-        if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb, false, false, 5, true, NULL)
+        if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb, false, false, 5, true, NULL, NULL)
             || !read_rgb(ctx, rgb, staging, output.Width, output.Height, &sdr_reference, NULL, NULL)
             || sdr_reference == original || sdr_reference == 0) goto done;
         printf("SDR reference RGB sum: %llu vs default %llu\n",
                (unsigned long long) sdr_reference, (unsigned long long) original);
     }
-    if (dump_reference && !dump_rgb(ctx, staging, &output, argv[4])) goto done;
+    if (dump_p84 || require_rpu) {
+        stage = "P8.4 highlight-preserving SDR with RPU";
+        VcsHdrDecision decision = {0};
+        uint64_t p84 = 0;
+        if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb, false, false,
+                                             VCS_HDR_TONE_P84_SDR, false, NULL, &decision) ||
+            !read_rgb(ctx, rgb, staging, output.Width, output.Height, &p84, NULL, NULL) ||
+            p84 == 0 || p84 >= original || decision.metadata != VCS_HDR_METADATA_DOLBY_VISION ||
+            decision.tone_map_mode != VCS_HDR_TONE_P84_SDR) goto done;
+        printf("P8.4 highlight SDR RGB sum: %llu vs BT.2390 %llu\n",
+               (unsigned long long) p84, (unsigned long long) original);
+    }
+    if (dump_hlg) {
+        stage = "automatic HLG SDR render";
+        uint64_t hlg_sum = 0;
+        if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb, false, true,
+                                             VCS_HDR_TONE_HLG_SDR, false, NULL, NULL) ||
+            !read_rgb(ctx, rgb, staging, output.Width, output.Height, &hlg_sum, NULL, NULL) ||
+            hlg_sum == 0 || hlg_sum >= original) goto done;
+    }
+    if (dump_reference && !dump_vivid && !dump_rgb(ctx, staging, &output, argv[4])) goto done;
     if (require_rpu) {
         stage = "repeated native SDR operator changes";
         const int modes[] = {4, 2, 0, 3, 1, 2, 4, 0, 1};
@@ -188,7 +212,7 @@ int main(int argc, char **argv)
             uint64_t sum = 0;
             const int mode = modes[i];
             if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb,
-                                                 false, false, mode, false, NULL)
+                                                 false, false, mode, false, NULL, NULL)
                 || !read_rgb(ctx, rgb, staging, output.Width, output.Height, &sum, NULL, NULL)
                 || !sum || ((mode <= 1) != (sum == original))) goto done;
         }
@@ -198,7 +222,7 @@ int main(int argc, char **argv)
     if (max == min) goto done;
     printf("PASS: rendered %ld consecutive hardware frames; last RGB output is non-uniform\n", frame_count);
     const bool has_vivid = av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_VIVID) != NULL;
-    if (require_vivid && !has_vivid) {
+    if ((require_vivid || dump_vivid) && !has_vivid) {
         stage = "expected CUVA side data in the bitstream";
         goto done;
     }
@@ -212,6 +236,7 @@ int main(int argc, char **argv)
         printf("Bitstream CUVA RGB sums: %llu with statistics vs %llu without\n",
                (unsigned long long) adapted, (unsigned long long) original);
         if (adapted == original) goto done;
+        if (dump_vivid && !dump_rgb(ctx, staging, &output, argv[4])) goto done;
     }
     if (av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS)) {
         const AVFrameSideData *sd = av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
@@ -268,7 +293,7 @@ int main(int argc, char **argv)
         if (sdr_reference) {
             stage = "P8.4 HLG base-layer SDR output is independent of RPU";
             uint64_t stripped_reference = 0;
-            if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb, false, false, 5, true, NULL)
+            if (!vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, rgb, false, false, 5, true, NULL, NULL)
                 || !read_rgb(ctx, rgb, staging, output.Width, output.Height, &stripped_reference, NULL, NULL)
                 || stripped_reference != sdr_reference) goto done;
         }

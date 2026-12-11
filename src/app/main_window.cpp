@@ -52,7 +52,9 @@ extern "C" {
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
+#include <utility>
 
 
 namespace vcs {
@@ -163,6 +165,9 @@ MainWindow::~MainWindow()
     for (auto& decoder : decoders_) {
         decoder.stop();
     }
+    hdrTraceWrite_.waitForFinished();
+    flushHdrDecisions();
+    hdrTraceWrite_.waitForFinished();
 }
 
 void MainWindow::buildUi()
@@ -429,12 +434,6 @@ void MainWindow::buildUi()
     root->addWidget(timeline_);
     playbackLayout->addWidget(sourceOffsetBar_);
     setCentralWidget(central);
-
-    if (d3d11Context_) {
-        bool hdrAvailable = false;
-        const QString displayInfo = d3d11Context_->displayHdrInfo(&hdrAvailable);
-        inspector_->setDisplayHdrInfo(displayInfo, hdrAvailable);
-    }
 
     // An explicit override can select either renderer before the first source.
     updateGridRenderer();
@@ -867,44 +866,43 @@ void MainWindow::setHdrOutputMode(int mode)
 {
     hdrSwapChainRejected_ = false;
     hdrOutputMode_ = qBound(0, mode, 3);
-    if (inspector_) {
-        inspector_->setHdrOutputAllowed(hdrOutputMode_ >= 2);
-    }
     updateGridRenderer();
-    applyHdrOutputMode();
 }
 
-bool MainWindow::windowDisplayHdrEnabled(quintptr* monitorId) const
+bool MainWindow::windowDisplayHdrEnabled(quintptr* monitorId, QString* displayInfo) const
 {
     bool enabled = false;
     if (d3d11Context_) {
         const auto monitor = MonitorFromWindow(reinterpret_cast<HWND>(winId()), MONITOR_DEFAULTTONEAREST);
         if (monitorId) *monitorId = reinterpret_cast<quintptr>(monitor);
-        if (monitor) d3d11Context_->displayHdrInfo(&enabled, monitor);
+        if (monitor) {
+            const auto info = d3d11Context_->displayHdrInfo(&enabled, monitor);
+            if (displayInfo) *displayInfo = info;
+        }
     }
     return enabled;
 }
 
+int MainWindow::hdrOutputRequest() const
+{
+    bool hasHdr = false;
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        hasHdr |= slotLoaded_[slot] && slotMedia_[slot].isHdr;
+    }
+    static const bool fixedSdr = qEnvironmentVariableIntValue("VCS_HDR_FIXED_SDR") == 1;
+    return requestedHdrOutput(hdrOutputMode_, hasHdr, fixedSdr);
+}
+
 void MainWindow::applyHdrOutputMode()
 {
-    hdrMonitorEnabled_ = hdrOutputMode_ >= 2 && windowDisplayHdrEnabled(&hdrMonitor_);
-    const int effectiveMode = hdrMonitorEnabled_ && !hdrSwapChainRejected_ && !unifiedGridMode_
-        ? hdrOutputMode_ : 0;
-    effectiveHdrOutputMode_ = effectiveMode;
-    auto output = D3D11VideoWidget::DisplayOutput::Sdr;
-    if (effectiveMode == 2) {
-        output = D3D11VideoWidget::DisplayOutput::ScRgb;
-    } else if (effectiveMode == 3) {
-        output = D3D11VideoWidget::DisplayOutput::Hdr10;
-    }
-    if (videoGrid_) {
-        videoGrid_->setHdrOutputPreference(effectiveMode);
-    }
+    const int previous = effectiveHdrOutputMode_;
+    effectiveHdrOutputMode_ = effectiveHdrOutput(hdrOutputRequest(), hdrMonitorEnabled_,
+                                                unifiedGridMode_, hdrSwapChainRejected_);
     updatePreviewRequirements();
-    if (output != D3D11VideoWidget::DisplayOutput::Sdr) {
+    if (effectiveHdrOutputMode_ >= 2 && effectiveHdrOutputMode_ != previous) {
         statusBar()->showMessage(
             QStringLiteral("%1 output requested · refreshing tiles…")
-                .arg(output == D3D11VideoWidget::DisplayOutput::Hdr10
+                .arg(effectiveHdrOutputMode_ == 3
                          ? QStringLiteral("HDR10")
                          : QStringLiteral("scRGB")),
             4000);
@@ -1291,6 +1289,7 @@ void MainWindow::startDecoderForSlot(int slot)
     const bool previewRequired = compareMode_ != static_cast<int>(CompareMode::Grid)
         && (slot == referenceSlot_ || slot == targetSlot_);
     decoders_[slot].setPreviewRequired(previewRequired);
+    decoders_[slot].setHdrToneMapAlgorithm(hdrToneMapMode_);
     const bool started = decoders_[slot].start(
         slotMedia_[slot], d3d11Context_, qMax(1, loadedSourceCount()));
     decoderStarted_[slot] = started;
@@ -1496,10 +1495,17 @@ void MainWindow::updatePreviewRequirements()
             && (i == referenceSlot_ || i == targetSlot_) && slotLoaded_[i];
         decoders_[i].setPreviewRequired(needed);
         // Comparison consumes real SDR operands, never packed PQ interpreted as BGRA.
-        const bool changed = decoders_[i].setHdrOutputTarget(effectiveHdrOutputMode_ >= 2 && !needed ? 1 : 0);
+        const bool hdrTile = effectiveHdrOutputMode_ >= 2 && !needed &&
+            i < activeSlotCount_ && slotLoaded_[i] && slotMedia_[i].isHdr;
+        videoGrid_->setTileHdrOutputPreference(i, hdrTile ? effectiveHdrOutputMode_ : 0);
+        const bool changed = decoders_[i].setHdrOutputTarget(hdrTile ? 1 : 0);
         if (changed && i < activeSlotCount_ && slotLoaded_[i] && decoderStarted_[i]
-            && slotMedia_[i].isHdr && !sourceStartPending_[i]) {
-            decoders_[i].seek(currentFrames_[i] ? currentFrames_[i]->timelinePtsUs : 0);
+            && slotMedia_[i].isHdr) {
+            if (sourceStartPending_[i]) {
+                decoders_[i].seekToFrameIndex(requestedStartFrames_[i]);
+            } else {
+                decoders_[i].seek(currentFrames_[i] ? currentFrames_[i]->timelinePtsUs : 0);
+            }
             forceNextFrame_[i] = true;
         }
     }
@@ -1555,7 +1561,6 @@ void MainWindow::onHdrSettingsChanged(int outputMode, int targetPeakNits, int to
     if (outputChanged) {
         hdrSwapChainRejected_ = false;
         updateGridRenderer();
-        applyHdrOutputMode();
     }
     // Playing sources pick up the new tone map as their bounded queues drain.
     // An actual output format change already refreshes frames in applyHdrOutputMode().
@@ -1698,10 +1703,23 @@ void MainWindow::updateGridRenderer()
         if (slotLoaded_[slot] && media.width >= 3840 && media.height >= 2160
             && media.frameRate >= 50.0) ++demandingSources;
     }
-    const bool canPresentHdr = hdrOutputMode_ >= 2 && !hdrSwapChainRejected_ && windowDisplayHdrEnabled();
+    quintptr monitor = 0;
+    QString displayInfo;
+    const bool displayHdr = windowDisplayHdrEnabled(&monitor, &displayInfo);
+    if (monitor != hdrMonitor_ || displayHdr != hdrMonitorEnabled_) {
+        hdrSwapChainRejected_ = false;
+        for (int slot = 0; slot < MaxSources; ++slot) videoGrid_->setTileHdrOutputPreference(slot, 0);
+    }
+    hdrMonitor_ = monitor;
+    hdrMonitorEnabled_ = displayHdr;
+    if (inspector_ && !displayInfo.isEmpty()) inspector_->setDisplayHdrInfo(displayInfo, displayHdr);
+    const bool canPresentHdr = effectiveHdrOutput(hdrOutputRequest(), displayHdr, false, hdrSwapChainRejected_) >= 2;
     const bool unified = d3d11Context_ && d3d11Context_->isInitialized()
         && (override == "1" || (override != "0" && demandingSources >= 4 && !canPresentHdr));
-    if (unifiedGridMode_ == unified) return;
+    if (unifiedGridMode_ == unified) {
+        applyHdrOutputMode();
+        return;
+    }
 
     videoGrid_->setABSwapActive(false);
     for (int slot = 0; slot < MaxSources; ++slot) {
@@ -1765,6 +1783,46 @@ void MainWindow::updateGridLayout()
     }
 }
 
+void MainWindow::recordHdrDecision(int slot, const DecodedFrame& frame)
+{
+    const auto& source = frame.sourceColor;
+    const auto& decision = frame.hdrDecision;
+    if (!source.present && decision.path == VCS_HDR_DIRECT && !decision.fallback) return;
+    if (hdrTraceBatch_.size() >= 32 * 1024) {
+        ++hdrTraceDropped_;
+        return;
+    }
+    char line[384];
+    const int length = std::snprintf(
+        line, sizeof(line),
+        "VCS_HDR_FRAME tile=%d pts=%lld timeline_us=%lld synthesized=%d "
+        "primaries=%d transfer=%d matrix=%d range=%d blocks=0x%x "
+        "path=%s used=%s operator=%s fixed_sdr=%d fallback=%d cpu_transfer=%d\n",
+        slot + 1, static_cast<long long>(frame.sourcePts),
+        static_cast<long long>(frame.timelinePtsUs), int(frame.synthesizedTimestamp),
+        source.primaries, source.transfer, source.matrix, source.range, source.present,
+        hdrPathName(decision.path), hdrMetadataUseName(decision.metadata), hdrToneMapName(decision.tone_map_mode),
+        int(decision.fixed_sdr), int(decision.fallback), int(decision.cpu_pixel_transfer));
+    if (length < 0 || length >= static_cast<int>(sizeof(line))) {
+        ++hdrTraceDropped_;
+        return;
+    }
+    if (hdrTraceBatch_.isEmpty()) hdrTraceAge_.start();
+    hdrTraceBatch_.append(line, length);
+}
+
+void MainWindow::flushHdrDecisions()
+{
+    if (hdrTraceWrite_.isRunning() || (hdrTraceBatch_.isEmpty() && !hdrTraceDropped_)) return;
+    // The worker owns text only. Logging cannot pin a decoder or preview texture.
+    auto batch = std::exchange(hdrTraceBatch_, {});
+    const unsigned dropped = std::exchange(hdrTraceDropped_, 0);
+    hdrTraceWrite_ = QtConcurrent::run([batch = std::move(batch), dropped] {
+        if (!batch.isEmpty()) qInfo("%s", batch.constData());
+        if (dropped) qWarning("VCS_HDR_TRACE dropped=%u", dropped);
+    });
+}
+
 void MainWindow::updateTimeline()
 {
     static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
@@ -1815,40 +1873,36 @@ void MainWindow::updateTimeline()
             lastFrameCount_ = total;
         }
     }
-    if (hdrOutputMode_ >= 2 && videoGrid_) {
+    if (videoGrid_) {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (now - lastHdrStatusMs_ >= 500) {
             lastHdrStatusMs_ = now;
             quintptr monitor = 0;
             const bool enabled = windowDisplayHdrEnabled(&monitor);
             if (monitor != hdrMonitor_ || enabled != hdrMonitorEnabled_) {
-                hdrSwapChainRejected_ = false;
-                videoGrid_->setHdrOutputPreference(0);
                 updateGridRenderer();
-                applyHdrOutputMode();
             } else if (effectiveHdrOutputMode_ >= 2 && videoGrid_->anyHdrOutputRejected()) {
                 // WCG/HDR may be enabled while the requested DXGI color space
                 // still fails. Regenerate real SDR frames instead of blank PQ tiles.
                 hdrSwapChainRejected_ = true;
                 updateGridRenderer();
-                applyHdrOutputMode();
             }
             const int active = videoGrid_->hdrActiveCount();
             if (hdrStatusLabel_) {
-                hdrStatusLabel_->setVisible(true);
+                hdrStatusLabel_->setVisible(hdrOutputRequest() >= 2);
                 hdrStatusLabel_->setText(
                     effectiveHdrOutputMode_ < 2
-                        ? (!hdrMonitorEnabled_ ? QStringLiteral("SDR fallback · Windows HDR not active on this display")
+                        ? (!hdrMonitorEnabled_ ? (hdrOutputMode_ == 0
+                                 ? QStringLiteral("Auto · HDR→SDR")
+                                 : QStringLiteral("SDR fallback · Windows HDR not active on this display"))
                            : unifiedGridMode_ ? QStringLiteral("SDR fallback · unified grid uses SDR")
                            : QStringLiteral("SDR fallback · requested DXGI HDR swap chain rejected"))
                         : QStringLiteral("%1 output · %2 tile(s) HDR active")
-                        .arg(hdrOutputMode_ == 3 ? QStringLiteral("HDR10")
+                        .arg(effectiveHdrOutputMode_ == 3 ? QStringLiteral("HDR10")
                                                  : QStringLiteral("scRGB"))
                         .arg(active));
             }
         }
-    } else if (hdrStatusLabel_ && hdrStatusLabel_->isVisible()) {
-        hdrStatusLabel_->setVisible(false);
     }
 
     if (compareMode_ == static_cast<int>(CompareMode::Difference)
@@ -1895,12 +1949,15 @@ void MainWindow::updateTimeline()
     bool unifiedFramesChanged = false;
     bool immediatePositionUpdate = false;
 
+    static const bool traceHdr = qEnvironmentVariableIntValue("VCS_TRACE_HDR_DECISION") == 1;
+
     for (int i = 0; i < activeSlotCount_; ++i) {
         if (!slotLoaded_[i] || !decoderStarted_[i]) continue;
 
         if (sourceStartPending_[i] || forceNextFrame_[i]) {
             DecodedFramePtr frame;
             if (decoders_[i].tryTakeNextFrame(frame)) {
+                if (traceHdr) recordHdrDecision(i, *frame);
                 immediatePositionUpdate = true;
                 currentFrames_[i] = frame;
                 if (unifiedGridMode_) {
@@ -1955,6 +2012,7 @@ void MainWindow::updateTimeline()
             }
             DecodedFramePtr frame;
             if (decoders_[i].tryTakeFrameForTime(targetSourcePtsUs, frame, submitGrid)) {
+                if (traceHdr) recordHdrDecision(i, *frame);
                 refillSlots[i] = submitGrid;
                 currentFrames_[i] = frame;
                 if (unifiedGridMode_) {
@@ -1979,6 +2037,8 @@ void MainWindow::updateTimeline()
     }
 
     // Submit the selected frames before waking workers that share the GPU context.
+    if (traceHdr && !hdrTraceBatch_.isEmpty() &&
+        (hdrTraceBatch_.size() >= 8192 || hdrTraceAge_.elapsed() >= 250)) flushHdrDecisions();
     if (tickReporter.active) tickReporter.presentStageStart = uiTick.nsecsElapsed() / 1000;
     if (unifiedFramesChanged && submitGrid) unifiedGrid_->presentVideoFrames();
     for (int i = 0; i < activeSlotCount_; ++i) {

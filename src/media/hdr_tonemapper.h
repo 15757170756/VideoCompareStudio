@@ -1,5 +1,8 @@
 #pragma once
 
+#include "hdr/metadata/hdr_metadata.h"
+#include "hdr/pipeline/hdr_processing_policy.h"
+
 #include <QString>
 
 #include <deque>
@@ -35,9 +38,8 @@ struct HdrSourceFormat {
 //
 // The graph converts an HDR (PQ / HLG, including a Dolby Vision Profile 8 HLG
 // base layer) decoded frame to an SDR BT.709 BGRA frame using libplacebo's
-// BT.2390 tone mapping. The application does not parse Dolby Vision RPUs; any
-// DV side data present on the decoded frame is deliberately ignored so the
-// preview is a plain base-layer tone map and never claims DV rendering.
+// BT.2390 tone mapping by default. FFmpeg/libplacebo applies decoder-provided
+// Dolby Vision metadata unless the fixed SDR comparison policy disables it.
 //
 // One instance belongs to exactly one decoder session and is only touched from
 // that session's worker thread. Frame PTS are carried by the filter graph, so
@@ -67,17 +69,24 @@ public:
     // Selects the libplacebo tone-mapping function (bt.2390, bt.2446a, hable,
     // mobius, auto). Changing it releases the graph; the next process() rebuilds
     // it from the retained format.
-    void setTonemapping(const QString& tonemapping);
+    void setTonemapping(const QString& tonemapping, float gamma = 1.0f);
+    void setFixedSdr(bool fixed);
+
+    struct FrameRecord {
+        HdrFrameMetadata source;
+        VcsHdrDecision decision{};
+    };
 
     // Sends one decoded frame through the graph and collects everything the
     // filter emits. `outputs` receives caller-owned frames (av_frame_free).
     // An empty output list is not an error: libplacebo is frame-synchronous in
     // practice, but a buffering filter is still drained correctly at EOS.
-    bool process(const AVFrame* input, std::vector<AVFrame*>& outputs, QString& error);
+    bool process(const AVFrame* input, std::vector<AVFrame*>& outputs, QString& error,
+                 std::vector<FrameRecord>* records = nullptr, VcsHdrDecision decision = {});
 
     // Signals end-of-stream, drains remaining frames, then releases the graph.
     // The next process() call rebuilds the graph from the retained format.
-    bool flush(std::vector<AVFrame*>& outputs, QString& error);
+    bool flush(std::vector<AVFrame*>& outputs, QString& error, std::vector<FrameRecord>* records = nullptr);
 
     // Prepares for a decoder seek. libplacebo's frame queue assumes increasing
     // timestamps, so a backward seek requires a fresh graph; a forward seek just
@@ -93,11 +102,12 @@ public:
 private:
     bool buildGraph(QString& error);
     bool drain(std::vector<AVFrame*>& outputs, QString& error);
-    void retainMatchedOutputs(std::vector<AVFrame*>& outputs);
+    void retainMatchedOutputs(std::vector<AVFrame*>& outputs, std::vector<FrameRecord>* records);
     void destroyGraph();
 
     HdrSourceFormat format_;
     QString tonemapping_ = QStringLiteral("bt.2390");
+    float gamma_ = 1.0f;
     OutputTarget outputTarget_ = OutputTarget::SdrBt709;
     bool hasFormat_ = false;
     AVFilterGraph* graph_ = nullptr;
@@ -105,7 +115,12 @@ private:
     AVFilterContext* sink_ = nullptr;
     // PTS of frames added to the graph whose output has not been claimed yet.
     // libplacebo completes on the GPU asynchronously, so output lags input.
-    std::deque<qint64> pendingInputPts_;
+    struct PendingInput {
+        qint64 pts;
+        FrameRecord record;
+    };
+    std::deque<PendingInput> pendingInputs_;
+    bool fixedSdr_ = false;
     qint64 lastInputPts_ = 0;
     bool hasLastInputPts_ = false;
     // Set once an output PTS matched an input PTS. Until then, outputs are paired

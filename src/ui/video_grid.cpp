@@ -331,12 +331,10 @@ ViewTransform VideoGrid::viewTransform(int slotIndex) const
     return tiles_[slotIndex]->viewTransform();
 }
 
-void VideoGrid::setHdrOutputPreference(int mode)
+void VideoGrid::setTileHdrOutputPreference(int slotIndex, int mode)
 {
-    for (VideoTile* tile : tiles_) {
-        if (tile) {
-            tile->setHdrOutputPreference(mode);
-        }
+    if (slotIndex >= 0 && slotIndex < tiles_.size() && tiles_[slotIndex]) {
+        tiles_[slotIndex]->setHdrOutputPreference(mode);
     }
 }
 

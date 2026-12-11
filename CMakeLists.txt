@@ -79,7 +79,10 @@ if(VCS_PLACEBO_BUILD_DIR)
     endif()
     find_library(VCS_PLACEBO_LIBRARY NAMES libplacebo placebo
         PATHS "${VCS_PLACEBO_BUILD_DIR}/src" NO_DEFAULT_PATH REQUIRED)
-    add_library(vcs_placebo_d3d11 STATIC src/render/placebo_d3d11_input.c)
+    add_library(vcs_placebo_d3d11 STATIC
+        src/render/placebo_d3d11_input.c
+        src/hdr/pipeline/hdr10plus_metadata.c
+        src/hdr/pipeline/cuva_metadata.c)
     set_target_properties(vcs_placebo_d3d11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON AUTOMOC OFF)
     target_include_directories(vcs_placebo_d3d11 PUBLIC src PRIVATE
         "${VCS_PLACEBO_SOURCE_DIR}/src/include" "${VCS_PLACEBO_BUILD_DIR}/src/include")
@@ -92,7 +95,8 @@ endif()
 add_library(vcs_core STATIC
     src/media/ffmpeg_runtime.cpp
     src/media/media_probe.cpp
-    src/media/hdr_metadata.cpp
+    src/hdr/metadata/ffmpeg_metadata_extractor.cpp
+    src/hdr/pipeline/hdr_processing_policy.cpp
     src/media/decode_planner.cpp
     src/media/hdr_tonemapper.cpp
     src/media/decoder_session.cpp
@@ -301,9 +305,42 @@ if(BUILD_TESTING)
     target_link_libraries(test_composition_view PRIVATE vcs_core Qt6::Widgets)
     add_test(NAME composition_view COMMAND test_composition_view)
 
-    add_executable(test_hdr_metadata tests/test_hdr_metadata.cpp)
+    add_executable(test_hdr_metadata tests/hdr/test_hdr_metadata.cpp)
     target_link_libraries(test_hdr_metadata PRIVATE vcs_core)
     add_test(NAME hdr_metadata COMMAND test_hdr_metadata)
+    if(TARGET vcs_placebo_d3d11)
+        add_executable(test_hdr_frame_delivery tests/hdr/test_hdr_frame_delivery.cpp)
+        target_link_libraries(test_hdr_frame_delivery PRIVATE vcs_core)
+        set(VCS_HDR10PLUS_METADATA_CLIP "" CACHE FILEPATH "Single-frame HDR10+ metadata fixture")
+        set(VCS_HDR10PLUS_DELIVERY_CLIP "" CACHE FILEPATH "HDR10+ fixture with a scene metadata change on frame four")
+        function(vcs_hdr_delivery_test name clip format mode)
+            if(NOT clip)
+                return()
+            endif()
+            add_test(NAME "${name}" COMMAND test_hdr_frame_delivery "${clip}" "${format}" "${mode}")
+            set_tests_properties("${name}" PROPERTIES TIMEOUT 60 LABELS "d3d11;hdr"
+                ENVIRONMENT "VCS_NATIVE_PLACEBO_D3D11=1;VCS_CUVA_SCENE_STATISTICS=1;VCS_HDR10PLUS_AUTHORED_CURVE=0;VCS_HDR_FIXED_SDR=0")
+            set_property(TEST "${name}" PROPERTY ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+                "PATH=path_list_prepend:${VCS_PLACEBO_BUILD_DIR}/src"
+                "PATH=path_list_prepend:${VCS_PLACEBO_RUNTIME_DIR}"
+                "PATH=path_list_prepend:${FFMPEG_ROOT}/bin")
+        endfunction()
+        vcs_hdr_delivery_test(hdr_dovi_delivery "${VCS_PLACEBO_DOVI_CLIP}" dovi native)
+        vcs_hdr_delivery_test(hdr_dovi_pq_delivery "${VCS_PLACEBO_DOVI_CLIP}" dovi filter)
+        vcs_hdr_delivery_test(hdr_cuva_delivery "${VCS_PLACEBO_VIVID_CLIP}" cuva native)
+        vcs_hdr_delivery_test(hdr10plus_metadata_fixture "${VCS_HDR10PLUS_METADATA_CLIP}" hdr10plus single)
+        vcs_hdr_delivery_test(hdr10plus_delivery "${VCS_HDR10PLUS_DELIVERY_CLIP}" hdr10plus native)
+        function(vcs_hdr_fixed_sdr_test name clip format)
+            if(clip)
+                vcs_hdr_delivery_test("${name}" "${clip}" "${format}" native)
+                set_property(TEST "${name}" APPEND PROPERTY ENVIRONMENT "VCS_HDR_FIXED_SDR=1")
+            endif()
+        endfunction()
+        vcs_hdr_fixed_sdr_test(hdr_fixed_sdr_delivery "${VCS_PLACEBO_DOVI_CLIP}" dovi)
+        vcs_hdr_fixed_sdr_test(hdr_fixed_sdr_cuva "${VCS_PLACEBO_VIVID_CLIP}" cuva)
+        vcs_hdr_fixed_sdr_test(hdr_fixed_sdr_hdr10plus "${VCS_HDR10PLUS_DELIVERY_CLIP}" hdr10plus)
+    endif()
 
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)

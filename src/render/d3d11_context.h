@@ -1,5 +1,7 @@
 #pragma once
 
+#include "hdr/pipeline/hdr_processing_policy.h"
+
 #include <QString>
 #include <wrl/client.h>
 #include <memory>
@@ -39,7 +41,7 @@ public:
     // The returned view leases its target until the last consumer releases it.
     std::shared_ptr<ID3D11ShaderResourceView> renderNativeHdrPreview(
         const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed,
-        VcsPlaceboInput*& input, int toneMapMode, bool referenceSdr);
+        VcsPlaceboInput*& input, int toneMapMode, bool referenceSdr, VcsHdrDecision& decision);
     void releaseNativeHdrInput(VcsPlaceboInput*& input);
 
 private:

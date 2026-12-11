@@ -265,20 +265,6 @@ void InspectorPanel::setLinkViews(bool linked)
     linkViewsCheck_->setChecked(linked);
 }
 
-void InspectorPanel::setHdrOutputAllowed(bool allowed)
-{
-    if (!hdrOutput_) {
-        return;
-    }
-    if (auto* model = qobject_cast<QStandardItemModel*>(hdrOutput_->model())) {
-        for (int row = 2; row < model->rowCount(); ++row) {
-            if (QStandardItem* item = model->item(row)) {
-                item->setEnabled(allowed);
-            }
-        }
-    }
-}
-
 void InspectorPanel::setDisplayHdrInfo(const QString& text, bool hdrAvailable)
 {
     if (displayHdrLabel_) {
@@ -293,9 +279,6 @@ void InspectorPanel::setDisplayHdrInfo(const QString& text, bool hdrAvailable)
                 item->setEnabled(hdrAvailable);
             }
         }
-    }
-    if (!hdrAvailable && hdrOutput_->currentIndex() >= 2) {
-        hdrOutput_->setCurrentIndex(0);
     }
 }
 

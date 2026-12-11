@@ -67,7 +67,7 @@ bool D3D11Context::nativeHdrPreviewEnabled() const
 
 std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed,
-    VcsPlaceboInput*& input, int toneMapMode, bool referenceSdr)
+    VcsPlaceboInput*& input, int toneMapMode, bool referenceSdr, VcsHdrDecision& decision)
 {
     vividStatisticsUsed = false;
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
@@ -76,7 +76,9 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     const bool trace = traceMode == 1 || tracePlaybackStages();
     static const bool cacheInput = qEnvironmentVariable("VCS_NATIVE_INPUT_CACHE") != QStringLiteral("0");
     static const bool authored = qEnvironmentVariableIntValue("VCS_HDR10PLUS_AUTHORED_CURVE") == 1;
-    static const bool vivid = qEnvironmentVariableIntValue("VCS_CUVA_SCENE_STATISTICS") == 1;
+    static const QByteArray vividOverride = qgetenv("VCS_CUVA_SCENE_STATISTICS");
+    const bool vivid = vividOverride == "1" ||
+        (vividOverride.isEmpty() && toneMapMode == VCS_HDR_TONE_HLG_SDR);
     QElapsedTimer timer;
     if (trace) timer.start();
     std::shared_ptr<PreviewTarget> target;
@@ -123,7 +125,7 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
         ok = vcs_placebo_d3d11_render_cached(nativeHdrPreview_, cacheInput ? &input : nullptr,
                                                frame, cacheInput ? &target->nativeOutput : nullptr,
                                                target->texture.Get(), authored, vivid, toneMapMode,
-                                               referenceSdr, &vividStatisticsUsed);
+                                               referenceSdr, &vividStatisticsUsed, &decision);
     }
     if (trace) {
         const auto totalUs = timer.nsecsElapsed() / 1000;
@@ -140,6 +142,7 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     Q_UNUSED(input);
     Q_UNUSED(toneMapMode);
     Q_UNUSED(referenceSdr);
+    Q_UNUSED(decision);
     return {};
 #endif
 }
@@ -363,17 +366,28 @@ QString D3D11Context::displayHdrInfo(bool* hdrAvailable, HMONITOR monitor) const
     if (FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf()))) {
         return QStringLiteral("Display: unknown (no DXGI adapter)");
     }
-    Microsoft::WRL::ComPtr<IDXGIOutput> output;
-    bool found = false;
-    for (UINT index = 0; SUCCEEDED(adapter->EnumOutputs(index, output.ReleaseAndGetAddressOf())); ++index) {
-        DXGI_OUTPUT_DESC desc{};
-        if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop
-            && (!monitor || desc.Monitor == monitor)) {
-            found = true;
-            break;
+    const auto findOutput = [monitor](IDXGIAdapter* owner) {
+        Microsoft::WRL::ComPtr<IDXGIOutput> candidate;
+        for (UINT index = 0; SUCCEEDED(owner->EnumOutputs(index, candidate.ReleaseAndGetAddressOf())); ++index) {
+            DXGI_OUTPUT_DESC desc{};
+            if (SUCCEEDED(candidate->GetDesc(&desc)) && desc.AttachedToDesktop
+                && (!monitor || desc.Monitor == monitor)) return candidate;
+        }
+        return Microsoft::WRL::ComPtr<IDXGIOutput>{};
+    };
+    auto output = findOutput(adapter.Get());
+    if (!output && monitor) {
+        // On hybrid graphics the monitor can belong to another adapter.
+        Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+            Microsoft::WRL::ComPtr<IDXGIAdapter1> owner;
+            for (UINT index = 0; !output && SUCCEEDED(factory->EnumAdapters1(
+                     index, owner.ReleaseAndGetAddressOf())); ++index) {
+                output = findOutput(owner.Get());
+            }
         }
     }
-    if (!found) return QStringLiteral("Display: no matching attached output");
+    if (!output) return QStringLiteral("Display: no matching attached output");
     Microsoft::WRL::ComPtr<IDXGIOutput6> output6;
     if (FAILED(output.As(&output6))) {
         return QStringLiteral("Display: HDR query unavailable");

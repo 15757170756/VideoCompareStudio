@@ -4,6 +4,30 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Automatic HDR output and HLG preview — 2026-12-11
+
+- Auto output checks the window's display. It chooses scRGB for HDR tiles when Windows HDR is active and the renderer accepts the swap chain. SDR tiles retain SDR presentation. An SDR display, rejected HDR swap chain or forced SDR grid routes HDR sources to SDR preview.
+- The default HDR-to-SDR rule distinguishes Dolby Vision P8.4 from non-Dolby HLG. HLG uses BT.2446 A with a shared gamma of 0.64, selected from the two Windows Media Player reference captures. The native HDR Vivid path additionally applies valid CUVA scene-luminance statistics.
+- On the same aligned references used in the HLG verification below, native GPU mean RGB error changed from 55.19 to 7.19 on DJI HLG and from 51.95 to 9.16 on Huawei Vivid. This validates the sampled SDR presentation. HDR route selection is covered by policy tests and HDR presentation tests, while visual comparison on a physical HDR monitor remains unverified.
+
+## HLG and HDR Vivid SDR verification — 2026-12-11
+
+- Compared the current native BT.2390 SDR preview against the FFmpeg/libplacebo CLI with the same curve and peak detection disabled. Across three sampled frames per clip, RGB MAE was 0.32–0.33 for DJI `DJI_20260812221654_0011_D.MP4` and 0.92–1.10 for Huawei `VID_20250101_095359.MP4` on an 8-bit scale.
+- Aligned to Windows Media Player captures by image gradients. DJI frame 257 was the best match among several nearly identical frames (approximately 4.271 s). Huawei matched frame 131 (4.339 s). Native BT.2390 RGB MAE against the Windows captures was 55.19 and 51.95 respectively in the image area away from overlays. A BT.2446 A trial measured 27.07 and 25.69. The GPU previews contained almost no near-white clipping in the sampled regions, but the bright areas were much brighter than the Windows references.
+- HDR Vivid scene statistics changed the GPU output by 2.16–2.24 RGB codes on three other sampled frames. At frame 131, enabling them improved the Windows comparison from 51.95 to 49.80. The portable build also displayed this clip sideways because it did not apply the container's 90-degree display transform. The comparison image was rotated offline for colour measurement.
+
+## Dolby Vision P8.4 SDR highlight detail — 2026-12-10
+
+- The default SDR preview for single-layer P8.4 applies BT.2446 Method A and a global gamma of 0.8 with the RPU active. The native path uses libplacebo on D3D11 and the SDR filter applies the same mapping settings. New decoders take the Color inspector's tone-mapping selection before opening.
+- The Windows Media Player reference aligned to source frame 1659 (27.633 s). In the right-hand cloud patch, the 10th–90th percentile of 8-bit luma was 235–246 before, 176–203 after and 181–210 in the reference. Mean RGB error over the picture region above the controls dropped from 50.47 to 7.37. These figures describe this SDR reference frame. Release CTest passed 28/28.
+
+## Per-frame HDR metadata and processing policy — 2026-12-09
+
+- `DecodedFrame` retains FFmpeg's original colour tags and structured mastering, content-light, Dolby Vision, HDR10+, CUVA and ambient side data. The snapshot owns only side-data buffers. The existing FFmpeg/libplacebo filter associates delayed outputs with the input snapshot by PTS; the native D3D11 bridge records the operator and metadata it applied.
+- Real DJI P8.4, Huawei CUVA and HDR10+ clips pass matching checks for continuous playback, direct seek and frame stepping. The HDR10+ fixture changes average MaxRGB from 1037/100000 to 297/100000 at 125 ms, and all three routes retrieve the new value. The Dolby Vision filtered PQ route preserves the original HLG tags.
+- The opt-in fixed SDR comparison shares BT.2390 and the SDR target across compatible sources while bypassing metadata adaptation. Source-specific metadata remains available for inspection. `VCS_TRACE_HDR_DECISION=1` writes bounded background batches of per-frame decisions. HDR Vivid still applies only scene statistics when enabled.
+- In a 35-second paired portable run with four independent 4K60 P8.4 decoders on RTX 4060 Ti, the prior build measured 58.45 fps per tile and this build measured 60.00 fps. Each allocated 26 decoder slices per source and 24 preview targets during those runs, with zero fallback presents. A 25-second run with batched diagnostics measured 59.97 fps, with 5,706 frame decisions and zero CPU transfers, fallbacks or dropped log records. Other runs without diagnostics measured 55.67 and 57.13 fps, so sustained 59+ fps across repeated runs remains unverified.
+
 ## Fullscreen screenshot — 2026-12-08
 
 - F12 captures the screen containing the fullscreen player and saves the desktop image as an SDR PNG in `Pictures/VideoCompareStudio`. PNG encoding and saving run in the background. On the 3840×2160 display, all 720 sampled RGB pixels matched an independent desktop capture of the paused Dolby Vision clip in SDR preview. Release CTest passed 18/18.

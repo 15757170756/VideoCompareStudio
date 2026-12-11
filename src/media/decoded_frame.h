@@ -1,5 +1,8 @@
 #pragma once
 
+#include "hdr/metadata/hdr_metadata.h"
+#include "hdr/pipeline/hdr_processing_policy.h"
+
 #include <QImage>
 #include <QtGlobal>
 
@@ -16,6 +19,8 @@ struct DecodedFrame {
     // generated from an assumed constant frame rate.
     qint64 timelinePtsUs = 0;
     qint64 sourcePts = 0;
+    HdrFrameMetadata sourceColor;
+    VcsHdrDecision hdrDecision{VCS_HDR_DIRECT, VCS_HDR_METADATA_NONE, VCS_HDR_TONE_NONE, false, false, false};
     qint64 decodeOrdinal = 0;
     // Absolute display-order index, known from an origin scan or a verified PTS.
     qint64 displayOrdinal = -1;

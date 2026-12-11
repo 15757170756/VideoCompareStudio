@@ -4,9 +4,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <libplacebo/renderer.h>
-#include <libavutil/frame.h>
-#include <libavutil/hdr_dynamic_metadata.h>
-#include <libavutil/hdr_dynamic_vivid_metadata.h>
+#include "hdr/metadata/ffmpeg_metadata_view.h"
+#include "hdr/pipeline/placebo_metadata.h"
 #include <libplacebo/d3d11.h>
 #include <libplacebo/utils/libav.h>
 
@@ -69,93 +68,10 @@ void vcs_placebo_d3d11_destroy(struct VcsPlaceboD3D11 *bridge)
     free(bridge);
 }
 
-static float scene_nits(AVRational value)
-{
-    return value.den > 0 && value.num > 0 && value.num <= value.den
-        ? 10000.0f * value.num / value.den : 0.0f;
-}
-
-// Use ST 2094-40 scene luminance for BT.2390, not the targeted display peak.
-// The authored Bézier curve and multi-window transforms are not implemented.
-static bool map_hdr10plus_scene(const AVFrame *frame, struct pl_hdr_metadata *hdr)
-{
-    if (frame->color_trc != AVCOL_TRC_SMPTE2084) return false;
-    const AVFrameSideData *sd = av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
-    if (!sd || !sd->data || sd->size < sizeof(AVDynamicHDRPlus)) return false;
-    const AVDynamicHDRPlus *plus = (const AVDynamicHDRPlus *) sd->data;
-    if (plus->num_windows != 1 || plus->application_version > 1) return false;
-    const AVHDRPlusColorTransformParams *window = &plus->params[0];
-    const unsigned count = window->num_distribution_maxrgb_percentiles;
-    const float fallback = count && count <= sizeof(window->distribution_maxrgb) / sizeof(window->distribution_maxrgb[0])
-        ? scene_nits(window->distribution_maxrgb[count - 1].percentile) : 0.0f;
-    float peaks[3];
-    float max = 0.0f;
-    for (int i = 0; i < 3; ++i) {
-        const float value = scene_nits(window->maxscl[i]);
-        peaks[i] = value ? value : fallback;
-        if (peaks[i] > max) max = peaks[i];
-    }
-    const float average = scene_nits(window->average_maxrgb);
-    // libplacebo requires both a peak and an average for HDR10+ metadata.
-    if (!max || !average || average > max) return false;
-    for (int i = 0; i < 3; ++i) hdr->scene_max[i] = peaks[i];
-    hdr->scene_avg = average;
-    return true;
-}
-
-static bool unit_interval(AVRational value)
-{
-    return value.den > 0 && value.num >= 0 && value.num <= value.den;
-}
-
-// Only called after map_hdr10plus_scene validated the side-data buffer.
-static bool map_hdr10plus_curve(const AVFrame *frame, struct pl_hdr_metadata *hdr)
-{
-    const AVFrameSideData *sd = av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
-    const AVDynamicHDRPlus *plus = (const AVDynamicHDRPlus *) sd->data;
-    const AVHDRPlusColorTransformParams *w = &plus->params[0];
-    const AVRational target = plus->targeted_system_display_maximum_luminance;
-    const unsigned n = w->num_bezier_curve_anchors;
-    if (w->tone_mapping_flag != 1 || target.den <= 0 || target.num <= 0 ||
-        av_q2d(target) > 10000.0 || !unit_interval(w->knee_point_x) ||
-        !unit_interval(w->knee_point_y) || w->knee_point_x.num >= w->knee_point_x.den ||
-        n == 0 || n > sizeof(hdr->ootf.anchors) / sizeof(hdr->ootf.anchors[0]))
-        return false;
-    struct pl_hdr_bezier curve = {
-        .target_luma = av_q2d(target), .knee_x = av_q2d(w->knee_point_x),
-        .knee_y = av_q2d(w->knee_point_y), .num_anchors = n,
-    };
-    for (unsigned i = 0; i < n; ++i) {
-        if (!unit_interval(w->bezier_curve_anchors[i])) return false;
-        curve.anchors[i] = av_q2d(w->bezier_curve_anchors[i]);
-        if (i && curve.anchors[i] < curve.anchors[i - 1]) return false;
-    }
-    hdr->ootf = curve;
-    return true;
-}
-
-// T/UWA 005.1 Appendix A carries MaxRGB statistics in normalized PQ even
-// for HLG input. These are not the target-display or authored-curve fields.
-static bool map_vivid_statistics(const AVFrame *frame, struct pl_hdr_metadata *hdr)
-{
-    const AVFrameSideData *sd = av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_VIVID);
-    if (!sd || !sd->data || sd->size < sizeof(AVDynamicHDRVivid)) return false;
-    const AVDynamicHDRVivid *vivid = (const AVDynamicHDRVivid *) sd->data;
-    if (vivid->system_start_code != 1 || vivid->num_windows != 1) return false;
-    const AVRational maximum = vivid->params[0].maximum_maxrgb;
-    const AVRational average = vivid->params[0].average_maxrgb;
-    if (!unit_interval(maximum) || !unit_interval(average) || average.num == 0 ||
-        av_cmp_q(average, maximum) > 0) return false;
-    const float max_nits = pl_hdr_rescale(PL_HDR_PQ, PL_HDR_NITS, av_q2d(maximum));
-    hdr->scene_max[0] = hdr->scene_max[1] = hdr->scene_max[2] = max_nits;
-    hdr->scene_avg = pl_hdr_rescale(PL_HDR_PQ, PL_HDR_NITS, av_q2d(average));
-    return true;
-}
-
 static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput **cache, const AVFrame *frame,
                          pl_tex target, bool use_authored_curve, bool use_vivid_statistics,
                          int tone_map_mode, bool use_reference_sdr,
-                         bool *vivid_statistics_used)
+                         VcsHdrDecision *decision)
 {
     pl_gpu gpu = bridge->d3d->gpu;
     if (!target || !target->params.renderable || !frame ||
@@ -205,7 +121,7 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
     pl_tex y = planes->y;
     pl_tex uv = planes->uv;
     bool ok = false;
-    bool mapped_vivid = false;
+    VcsHdrMetadataUse metadata_used = VCS_HDR_METADATA_NONE;
     if (y && uv && y->params.sampleable && uv->params.sampleable) {
         struct pl_frame src = {
             .num_planes = 2,
@@ -214,7 +130,8 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
             .repr = {.sys = PL_COLOR_SYSTEM_BT_2020_NC, .levels = PL_COLOR_LEVELS_LIMITED,
                      .bits = {p010 ? 16 : 8, p010 ? 10 : 8, p010 ? 6 : 0}},
             .color = {.primaries = PL_COLOR_PRIM_BT_2020,
-                      .transfer = frame->color_trc == AVCOL_TRC_ARIB_STD_B67 ? PL_COLOR_TRC_HLG : PL_COLOR_TRC_PQ},
+                      .transfer = frame->color_trc == AVCOL_TRC_ARIB_STD_B67 || tone_map_mode == VCS_HDR_TONE_HLG_SDR
+                          ? PL_COLOR_TRC_HLG : PL_COLOR_TRC_PQ},
             .crop = {0, 0, frame->width, frame->height},
         };
         // NV12/P010 have subsampled chroma; use the decoded sample siting.
@@ -227,11 +144,13 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
             src.repr.sys = matrix;
         const enum pl_color_primaries primaries = pl_primaries_from_av(frame->color_primaries);
         if (primaries != PL_COLOR_PRIM_UNKNOWN) src.color.primaries = primaries;
-        const AVFrameSideData *mastering = av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
-        const AVFrameSideData *light = av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+        const AVFrameSideData *mastering = decision->fixed_sdr ? NULL : vcs_hdr_side_data(
+            frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, sizeof(AVMasteringDisplayMetadata));
+        const AVFrameSideData *light = decision->fixed_sdr ? NULL : vcs_hdr_side_data(
+            frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, sizeof(AVContentLightMetadata));
         pl_map_hdr_metadata(&src.color.hdr, &(struct pl_av_hdr_metadata) {
-            .mdm = mastering && mastering->size >= sizeof(AVMasteringDisplayMetadata) ? (const AVMasteringDisplayMetadata *) mastering->data : NULL,
-            .clm = light && light->size >= sizeof(AVContentLightMetadata) ? (const AVContentLightMetadata *) light->data : NULL,
+            .mdm = mastering ? (const AVMasteringDisplayMetadata *) mastering->data : NULL,
+            .clm = light ? (const AVContentLightMetadata *) light->data : NULL,
         });
         struct pl_frame out = {
             .num_planes = 1,
@@ -241,7 +160,9 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
         struct pl_render_params params = pl_render_default_params;
         struct pl_color_map_params colors = pl_color_map_default_params;
         switch (tone_map_mode) {
-        case 2: colors.tone_mapping_function = &pl_tone_map_bt2446a; break;
+        case 2:
+        case VCS_HDR_TONE_HLG_SDR:
+        case VCS_HDR_TONE_P84_SDR: colors.tone_mapping_function = &pl_tone_map_bt2446a; break;
         case 3: colors.tone_mapping_function = &pl_tone_map_hable; break;
         case 4: colors.tone_mapping_function = &pl_tone_map_mobius; break;
         default: colors.tone_mapping_function = &pl_tone_map_bt2390; break;
@@ -253,17 +174,30 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
             adjustment.saturation = 0.92f;
             params.color_adjustment = &adjustment;
             colors.tone_mapping_function = &pl_tone_map_bt2446a;
+        } else if (vcs_hdr_sdr_gamma(tone_map_mode) != 1.0f) {
+            adjustment.gamma = vcs_hdr_sdr_gamma(tone_map_mode);
+            params.color_adjustment = &adjustment;
         }
         struct pl_dovi_metadata dovi = {0};
-        const AVFrameSideData *rpu = av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA);
-        if (!use_reference_sdr && rpu && rpu->size >= sizeof(AVDOVIMetadata)) {
+        const bool use_dynamic = !use_reference_sdr && !decision->fixed_sdr;
+        const AVFrameSideData *rpu = vcs_hdr_side_data(frame, AV_FRAME_DATA_DOVI_METADATA, sizeof(AVDOVIMetadata));
+        const AVFrameSideData *plus = vcs_hdr_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS, sizeof(AVDynamicHDRPlus));
+        const AVFrameSideData *vivid = vcs_hdr_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_VIVID, sizeof(AVDynamicHDRVivid));
+        if (use_dynamic && rpu) {
+            metadata_used = VCS_HDR_METADATA_DOLBY_VISION;
             pl_map_avdovi_metadata(&src.color, &src.repr, &dovi, (const AVDOVIMetadata *) rpu->data);
-        } else if (!use_reference_sdr && map_hdr10plus_scene(frame, &src.color.hdr)) {
+        } else if (use_dynamic && plus && frame->color_trc == AVCOL_TRC_SMPTE2084 &&
+                   vcs_map_hdr10plus_scene((const AVDynamicHDRPlus *) plus->data, &src.color.hdr)) {
             colors.metadata = PL_HDR_METADATA_HDR10PLUS;
-            if (tone_map_mode <= 1 && use_authored_curve && map_hdr10plus_curve(frame, &src.color.hdr))
+            metadata_used = VCS_HDR_METADATA_HDR10PLUS_SCENE;
+            if (tone_map_mode <= 1 && use_authored_curve &&
+                vcs_map_hdr10plus_curve((const AVDynamicHDRPlus *) plus->data, &src.color.hdr)) {
                 colors.tone_mapping_function = &pl_tone_map_st2094_40;
-        } else if (!use_reference_sdr && use_vivid_statistics && map_vivid_statistics(frame, &src.color.hdr)) {
-            mapped_vivid = true;
+                metadata_used = VCS_HDR_METADATA_HDR10PLUS_CURVE;
+            }
+        } else if (use_dynamic && use_vivid_statistics && vivid &&
+                   vcs_map_cuva_statistics((const AVDynamicHDRVivid *) vivid->data, &src.color.hdr)) {
+            metadata_used = VCS_HDR_METADATA_CUVA_STATISTICS;
             // Despite the enum name this selects generic scene_max/scene_avg
             // luminance fields; no HDR10+ nor CUVA authored curve is used.
             colors.metadata = PL_HDR_METADATA_HDR10PLUS;
@@ -279,7 +213,7 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
     }
     pl_tex_destroy(gpu, &temporary.uv);
     pl_tex_destroy(gpu, &temporary.y);
-    if (vivid_statistics_used) *vivid_statistics_used = ok && mapped_vivid;
+    if (ok) decision->metadata = metadata_used;
     return ok;
 }
 
@@ -287,9 +221,11 @@ bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
                                      struct VcsPlaceboInput **cache, const AVFrame *frame,
                                      struct VcsPlaceboOutput **output, ID3D11Texture2D *target, bool use_authored_curve,
                                      bool use_vivid_statistics, int tone_map_mode, bool use_reference_sdr,
-                                     bool *vivid_statistics_used)
+                                     bool *vivid_statistics_used, VcsHdrDecision *decision)
 {
     if (vivid_statistics_used) *vivid_statistics_used = false;
+    VcsHdrDecision local = {0};
+    if (!decision) decision = &local;
     if (!bridge || !target || !frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0])
         return false;
     ID3D11Texture2D *input = (ID3D11Texture2D *) frame->data[0];
@@ -326,7 +262,21 @@ bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
         }
     }
     bool ok = out && render_frame(bridge, cache, frame, out, use_authored_curve,
-                                 use_vivid_statistics, tone_map_mode, use_reference_sdr, vivid_statistics_used);
+                                 use_vivid_statistics, tone_map_mode, use_reference_sdr, decision);
+    if (ok) {
+        decision->path = VCS_HDR_NATIVE_SDR;
+        if (use_reference_sdr) {
+            decision->tone_map_mode = VCS_HDR_TONE_SDR_REFERENCE;
+        } else if (vcs_hdr_sdr_gamma(tone_map_mode) != 1.0f) {
+            decision->tone_map_mode = tone_map_mode;
+        } else if (decision->metadata == VCS_HDR_METADATA_HDR10PLUS_CURVE) {
+            decision->tone_map_mode = VCS_HDR_TONE_ST2094_40;
+        } else {
+            decision->tone_map_mode = tone_map_mode >= VCS_HDR_TONE_BT2446A && tone_map_mode <= VCS_HDR_TONE_MOBIUS
+                ? tone_map_mode : VCS_HDR_TONE_BT2390;
+        }
+        if (vivid_statistics_used) *vivid_statistics_used = decision->metadata == VCS_HDR_METADATA_CUVA_STATISTICS;
+    }
     pl_tex_destroy(gpu, &temporary);
     return ok;
 }
@@ -337,5 +287,5 @@ bool vcs_placebo_d3d11_render(struct VcsPlaceboD3D11 *bridge,
                               bool *vivid_statistics_used)
 {
     return vcs_placebo_d3d11_render_cached(bridge, NULL, frame, NULL, target,
-                                          use_authored_curve, use_vivid_statistics, 1, false, vivid_statistics_used);
+                                          use_authored_curve, use_vivid_statistics, 1, false, vivid_statistics_used, NULL);
 }
