@@ -156,6 +156,7 @@ private:
     bool overlaySnapshotPending_ = true;
     bool overlayEnabled_ = true;
     bool playbackActive_ = false;
+    bool presentRetryPending_ = false;
     double mediaFrameRate_ = 0.0;
     bool mediaVariableFrameRate_ = false;
 

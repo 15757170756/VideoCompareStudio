@@ -28,6 +28,8 @@ public:
     void setLinkViews(bool linked);
     void setDisplayHdrInfo(const QString& text, bool hdrAvailable);
     QVector<qint64> startFrameValues() const;
+    void resetStartFrameValues();
+    void setCompareSlots(int reference, int target);
 
 signals:
     void startFramesApplyRequested(const QVector<qint64>& frameNumbers);

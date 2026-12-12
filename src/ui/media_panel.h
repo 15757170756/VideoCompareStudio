@@ -10,8 +10,11 @@
 class QComboBox;
 class QCheckBox;
 class QListWidget;
+class QPushButton;
 
 namespace vcs {
+
+class SceneBrowser;
 
 class MediaPanel : public QWidget {
     Q_OBJECT
@@ -21,6 +24,8 @@ public:
     // Number of visible comparison tiles (1-8). The grid layout expands to it.
     int comparisonCount() const;
     void setComparisonCount(int count);
+    SceneBrowser* sceneBrowser() const { return sceneBrowser_; }
+    void setSceneSwitchBusy(bool busy);
     bool linkViews() const;
     void setLinkViews(bool linked);
     // Rebuilds the source list from per-slot metadata.
@@ -32,6 +37,8 @@ signals:
     void linkViewsToggled(bool linked);
 
 private:
+    SceneBrowser* sceneBrowser_ = nullptr;
+    QPushButton* addButton_ = nullptr;
     QListWidget* listWidget_ = nullptr;
     QComboBox* countCombo_ = nullptr;
     QCheckBox* linkViewsCheck_ = nullptr;

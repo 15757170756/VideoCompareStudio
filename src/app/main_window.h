@@ -87,6 +87,11 @@ private:
     void updateDefaultFill();
     int gridCadenceAnchor() const;
     void startDecoderForSlot(int slot);
+    void openComparisonScene(const QStringList& paths, const QString& name);
+    void commitComparisonScene(const QVector<MediaProbeResult>& results);
+    void pollComparisonScene();
+    void setSceneTransportEnabled(bool enabled);
+    bool sceneSwitchBusy() const { return sceneProbePending_ || sceneFirstFramesPending_; }
     void updatePlaybackDuration();
     void beginPlaybackWhenReady();
     void updateDecoderStatus();
@@ -189,6 +194,15 @@ private:
     int activeSlotCount_ = 2;
     QVector<int> pendingProbeSlots_;
     QVector<QPair<int, QString>> queuedSlotLoads_;
+    bool sceneProbePending_ = false;
+    bool sceneFirstFramesPending_ = false;
+    bool sceneResumePlayback_ = false;
+    QString pendingSceneName_;
+    QString pendingSceneWarning_;
+    QStringList pendingScenePaths_;
+    QElapsedTimer sceneFirstFrameWait_;
+    std::array<DecodedFramePtr, MaxSources> sceneFirstFrames_{};
+    std::array<bool, MaxSources> scenePreviewRetried_{};
 
     MasterClock masterClock_;
     std::array<DecoderSession, MaxSources> decoders_;

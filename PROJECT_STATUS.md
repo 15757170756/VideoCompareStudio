@@ -4,6 +4,16 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Four-source 4K30 scene playback
+
+- The SDR unified renderer now covers four or more UHD sources at 29 fps or higher. With the original camera clips in scenes 00 and 02, separate swap chains had reduced tile D to 3.71 and 2.34 presented frames/s. The new automatic path delivered 29.99 and 29.42 frames/s per tile in the same tests. Loading the comparison JSON and switching 00 → 02 → 00 during playback also kept the unified renderer active. Windows Release CTest passed 30/30.
+
+## JDD/SR scene navigation — 2026-12-12
+
+- The Media panel's Folders tab supports one folder per model and fixed-size groups within one folder. Scene changes reuse the existing decoders and presentation paths, retaining view and comparison preferences.
+- Windows Release CTest passed 30/30, including the catalog and Qt sidebar cases. [Scene workflow and verification](docs/scene_navigation.md)
+- The single-folder name mode recognizes files such as `00_Luna_clip.mp4` and skips groups missing any selected model.
+
 ## Automatic HDR output and HLG preview — 2026-12-11
 
 - Auto output checks the window's display. It chooses scRGB for HDR tiles when Windows HDR is active and the renderer accepts the swap chain. SDR tiles retain SDR presentation. An SDR display, rejected HDR swap chain or forced SDR grid routes HDR sources to SDR preview.

@@ -108,6 +108,7 @@ add_library(vcs_core STATIC
     src/sync/pts_mapper.cpp
     src/compare/roi_mapper.cpp
     src/compare/compare_engine.cpp
+    src/compare/scene_catalog.cpp
     src/export/video_exporter.cpp
 )
 
@@ -138,6 +139,8 @@ qt_add_executable(VideoCompareStudio
     src/main.cpp
     src/app/main_window.cpp
     src/ui/media_panel.cpp
+    src/ui/scene_browser.cpp
+    src/ui/scene_browser.h
     src/ui/video_grid.cpp
     src/ui/video_tile.cpp
     src/ui/timeline_widget.cpp
@@ -345,6 +348,20 @@ if(BUILD_TESTING)
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)
     add_test(NAME compare_engine COMMAND test_compare_engine)
+
+    add_executable(test_scene_catalog tests/test_scene_catalog.cpp src/compare/scene_catalog.cpp)
+    target_include_directories(test_scene_catalog PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    add_test(NAME scene_catalog COMMAND test_scene_catalog)
+
+    add_executable(test_scene_browser tests/test_scene_browser.cpp
+        src/ui/scene_browser.cpp src/ui/scene_browser.h src/compare/scene_catalog.cpp)
+    target_include_directories(test_scene_browser PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_scene_browser PRIVATE Qt6::Widgets)
+    if(MSVC)
+        target_compile_options(test_scene_browser PRIVATE /utf-8)
+    endif()
+    add_test(NAME scene_browser COMMAND test_scene_browser)
+    set_tests_properties(scene_browser PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(test_view_transform tests/test_view_transform.cpp)
     target_include_directories(test_view_transform PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

@@ -8,6 +8,7 @@
 #include <QPainter>
 #include <QResizeEvent>
 #include <QMouseEvent>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <d3dcompiler.h>
@@ -1319,9 +1320,19 @@ HRESULT D3D11VideoWidget::present(UINT interval)
     if (trace) timer.start();
     // Never block the UI thread inside the shared context lock. With several
     // flip-model chains a blocking Present can stall decoding for a whole
-    // vblank each; leaving the frame in the back buffer is enough.
+    // vblank each. While paused, a busy swap chain needs a repaint because
+    // there may be no next video frame to trigger one.
     HRESULT result = swapChain_->Present(interval, DXGI_PRESENT_DO_NOT_WAIT);
-    if (result == DXGI_ERROR_WAS_STILL_DRAWING) result = S_FALSE;
+    if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
+        if (!playbackActive_ && !presentRetryPending_) {
+            presentRetryPending_ = true;
+            QTimer::singleShot(16, this, [this] {
+                presentRetryPending_ = false;
+                if (!playbackActive_ && isVisible()) update();
+            });
+        }
+        result = S_FALSE;
+    }
     if (traceMode != 0 && result == S_OK && currentFrame_ && !labelPrefix_.isEmpty()) {
         const char* route = currentFrame_->nativeSdrPreview ? "native"
             : currentFrame_->toneMapped ? "fallback" : "other";

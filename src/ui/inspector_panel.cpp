@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QSlider>
 #include <QSpinBox>
+#include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -366,6 +367,21 @@ void InspectorPanel::setSlotMedia(
             colorSourceTable_->setItem(row, column, cell);
         }
     }
+}
+
+void InspectorPanel::resetStartFrameValues()
+{
+    for (auto* spin : startFrameSpins_) {
+        const QSignalBlocker blocker(spin);
+        spin->setValue(0);
+    }
+}
+
+void InspectorPanel::setCompareSlots(int reference, int target)
+{
+    const QSignalBlocker r(referenceSource_), t(targetSource_);
+    referenceSource_->setCurrentIndex(referenceSource_->findData(reference));
+    targetSource_->setCurrentIndex(targetSource_->findData(target));
 }
 
 QVector<qint64> InspectorPanel::startFrameValues() const

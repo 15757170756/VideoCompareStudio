@@ -1,4 +1,7 @@
 #include "ui/media_panel.h"
+#include "ui/scene_browser.h"
+#include <QTabWidget>
+#include <QScrollArea>
 
 #include <QComboBox>
 #include <QCheckBox>
@@ -45,16 +48,28 @@ MediaPanel::MediaPanel(QWidget* parent)
         "video independently (right-click a tile to reset its view).");
     layout->addWidget(linkViewsCheck_);
 
-    auto* addButton = new QPushButton("＋  Add videos", this);
-    layout->addWidget(addButton);
+    auto* tabs = new QTabWidget(this);
+    auto* manual = new QWidget(tabs);
+    auto* manualLayout = new QVBoxLayout(manual);
+    manualLayout->setContentsMargins(2, 2, 2, 2);
+    addButton_ = new QPushButton("＋  Add videos", manual);
+    manualLayout->addWidget(addButton_);
 
     listWidget_ = new QListWidget(this);
     listWidget_->setStyleSheet(
         "QListWidget { background: #171b22; color: #d8dee9; border: 1px solid #343b46; }"
         "QListWidget::item { padding: 7px; }");
-    layout->addWidget(listWidget_, 1);
+    manualLayout->addWidget(listWidget_, 1);
+    tabs->addTab(manual, tr("Videos"));
+    auto* scroll = new QScrollArea(tabs);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    sceneBrowser_ = new SceneBrowser(scroll);
+    scroll->setWidget(sceneBrowser_);
+    tabs->addTab(scroll, tr("Folders"));
+    layout->addWidget(tabs, 1);
 
-    connect(addButton, &QPushButton::clicked, this, [this]() {
+    connect(addButton_, &QPushButton::clicked, this, [this]() {
         const QStringList paths = QFileDialog::getOpenFileNames(
             this,
             "Add video sources",
@@ -74,6 +89,12 @@ MediaPanel::MediaPanel(QWidget* parent)
     connect(linkViewsCheck_, &QCheckBox::toggled, this, [this](bool linked) {
         emit linkViewsToggled(linked);
     });
+}
+
+void MediaPanel::setSceneSwitchBusy(bool busy)
+{
+    countCombo_->setEnabled(!busy);
+    addButton_->setEnabled(!busy);
 }
 
 int MediaPanel::comparisonCount() const

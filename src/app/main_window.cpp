@@ -5,6 +5,8 @@
 #include "ui/frame_step_button.h"
 #include "ui/inspector_panel.h"
 #include "ui/media_panel.h"
+#include "ui/scene_browser.h"
+#include <QComboBox>
 #include "ui/timeline_widget.h"
 #include "ui/video_grid.h"
 
@@ -250,7 +252,7 @@ void MainWindow::buildUi()
 
     mediaPanel_ = new MediaPanel(mainSplitter);
     mediaPanel_->setMinimumWidth(150);
-    mediaPanel_->setMaximumWidth(300);
+    mediaPanel_->setMaximumWidth(360);
 
     auto* centerSplitter = new QSplitter(Qt::Horizontal, mainSplitter);
     videoGrid_ = new VideoGrid(d3d11Context_, centerSplitter);
@@ -438,6 +440,8 @@ void MainWindow::buildUi()
     // An explicit override can select either renderer before the first source.
     updateGridRenderer();
 
+    connect(mediaPanel_->sceneBrowser(), &SceneBrowser::sceneRequested,
+            this, &MainWindow::openComparisonScene);
     connect(mediaPanel_, &MediaPanel::filesSelected,
             this, &MainWindow::addMediaFiles);
     connect(mediaPanel_, &MediaPanel::comparisonCountChanged,
@@ -458,6 +462,7 @@ void MainWindow::buildUi()
     });
 
     connect(timeline_, &TimelineWidget::seekRequested, this, [this](double seconds) {
+        if (sceneFirstFramesPending_) return;
         deferredGlobalStep_ = 0;
         stepAnchorPending_ = false;
         masterClock_.seek(seconds);
@@ -551,14 +556,25 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         }
         // Space is the universal play/pause key in video players. Skip it while
         // a text field or spin box has focus so they keep their own Space.
-        // Arrow keys step one displayed frame, the usual player mapping.
+        // Scene mode changes only unmodified Left/Right; Ctrl+Left/Right
+        // retains the existing displayed-frame stepping behavior.
         if (keyEvent->key() == Qt::Key_Left || keyEvent->key() == Qt::Key_Right) {
             QWidget* focus = QApplication::focusWidget();
             const bool editingText = qobject_cast<QLineEdit*>(focus)
                 || qobject_cast<QAbstractSpinBox*>(focus);
-            if (!editingText) {
+            if (!editingText && isActiveWindow()) {
                 const int delta = keyEvent->key() == Qt::Key_Left ? -1 : 1;
                 const bool repeat = keyEvent->isAutoRepeat();
+                auto* browser = mediaPanel_->sceneBrowser();
+                if (sceneSwitchBusy()) return true;
+                if (browser->active()) {
+                    if (keyEvent->modifiers() == Qt::NoModifier) {
+                        if (qobject_cast<QComboBox*>(focus)) return false;
+                        if (!repeat) browser->navigate(delta);
+                        return true;
+                    }
+                    if (keyEvent->modifiers() != Qt::ControlModifier) return false;
+                }
                 const int focusedSlot = fullscreenStepSlot_ >= 0 ? fullscreenStepSlot_ : appliedSoloTile_;
                 if (fullscreenMode_ && slotHasMedia(focusedSlot) && focusedSlot < activeSlotCount_) {
                     stepSourceFrame(focusedSlot, delta, repeat);
@@ -579,7 +595,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
             QWidget* focus = QApplication::focusWidget();
             const bool editingText = qobject_cast<QLineEdit*>(focus)
                 || qobject_cast<QAbstractSpinBox*>(focus);
-            if (!editingText) {
+            if (!editingText && isActiveWindow()) {
                 togglePlayback();
                 return true;
             }
@@ -667,6 +683,7 @@ void MainWindow::enterLocalSource(int slot)
 
 void MainWindow::toggleSourcePlayback(int slot)
 {
+    if (sceneFirstFramesPending_) return;
     if (!slotHasMedia(slot) || !decoderStarted_[slot] || sourceStartPending_[slot]) return;
     enterLocalSource(slot);
     deferredLocalStep_[slot] = 0;
@@ -684,6 +701,7 @@ void MainWindow::toggleSourcePlayback(int slot)
 
 void MainWindow::stepSourceFrame(int slot, int delta, bool repeat)
 {
+    if (sceneFirstFramesPending_) return;
     if (!slotHasMedia(slot) || !decoderStarted_[slot] || sourceStartPending_[slot]
         || !currentFrames_[slot] || (repeat && forceNextFrame_[slot])) return;
     enterLocalSource(slot);
@@ -705,6 +723,7 @@ void MainWindow::dispatchLocalStep(int slot)
 
 void MainWindow::seekLocalSource(int slot, double seconds)
 {
+    if (sceneFirstFramesPending_) return;
     if (!decoderStarted_[slot] || sourceStartPending_[slot]) return;
     deferredLocalStep_[slot] = 0;
     enterLocalSource(slot);
@@ -911,7 +930,7 @@ void MainWindow::applyHdrOutputMode()
 
 void MainWindow::updateABSwapState()
 {
-    const bool active = abFlickerEnabled_ && (shiftHeld_ || abPreviewPersistent_)
+    const bool active = !sceneFirstFramesPending_ && abFlickerEnabled_ && (shiftHeld_ || abPreviewPersistent_)
         && slotHasMedia(referenceSlot_) && slotHasMedia(targetSlot_)
         && referenceSlot_ != targetSlot_;
     const bool wasActive = unifiedGridMode_ ? abSwapUnified_ : videoGrid_->abSwapActive();
@@ -962,6 +981,7 @@ void MainWindow::startPlayback()
 
 void MainWindow::stepFrames(int delta)
 {
+    if (sceneFirstFramesPending_) return;
     if (delta == 0 || loadedSourceCount() == 0) return;
     masterClock_.pause();
     playWhenReady_ = false;
@@ -975,6 +995,7 @@ void MainWindow::stepFrames(int delta)
 
 void MainWindow::togglePlayback()
 {
+    if (sceneFirstFramesPending_) return;
     if (loadedSourceCount() == 0) {
         return;
     }
@@ -1010,6 +1031,7 @@ void MainWindow::pausePlayback()
 
 void MainWindow::resumePlayback()
 {
+    if (sceneFirstFramesPending_) return;
     deferredGlobalStep_ = 0;
     if (anyStartSeekPending()) {
         playWhenReady_ = true;
@@ -1036,6 +1058,7 @@ void MainWindow::resumePlayback()
 
 void MainWindow::addMediaFiles(const QStringList& paths)
 {
+    if (sceneSwitchBusy()) return;
     if (paths.isEmpty()) {
         return;
     }
@@ -1099,6 +1122,7 @@ void MainWindow::addMediaFiles(const QStringList& paths)
             5000);
     }
 
+    mediaPanel_->sceneBrowser()->deactivate();
     pendingProbeSlots_ = targetSlots;
     statusBar()->showMessage(QStringLiteral("Reading metadata for %1 file(s) in background…").arg(accepted.size()));
     probeWatcher_->setFuture(QtConcurrent::run([accepted]() {
@@ -1112,10 +1136,231 @@ void MainWindow::addMediaFiles(const QStringList& paths)
     }));
 }
 
+void MainWindow::openComparisonScene(const QStringList& paths, const QString& name)
+{
+    auto* browser = mediaPanel_->sceneBrowser();
+    if (paths.isEmpty() || paths.size() > MaxSources || sceneSwitchBusy()
+        || !pendingProbeSlots_.isEmpty() || !queuedSlotLoads_.isEmpty() || exportRunning_) {
+        browser->finishRequest(false, tr("Cannot switch scenes while another load/export is in progress."));
+        return;
+    }
+    sceneProbePending_ = true;
+    pendingSceneName_ = name;
+    pendingSceneWarning_.clear();
+    pendingScenePaths_ = paths;
+    mediaPanel_->setSceneSwitchBusy(true);
+    statusBar()->showMessage(tr("Checking all files for scene %1…").arg(name));
+    // The old scene remains intact while the worker probes every candidate.
+    // A failed probe must never partially replace the current comparison.
+    probeWatcher_->setFuture(QtConcurrent::run([paths]() {
+        QVector<MediaProbeResult> results;
+        results.reserve(paths.size());
+        MediaProbe probe;
+        for (const QString& path : paths) results.append(probe.probe(path));
+        return results;
+    }));
+}
+
+void MainWindow::setSceneTransportEnabled(bool enabled)
+{
+    timeline_->setEnabled(enabled);
+    inspector_->setEnabled(enabled);
+    sourceTopBar_->setEnabled(enabled);
+    sourceOffsetBar_->setEnabled(enabled);
+    fullscreenTransport_->setEnabled(enabled);
+}
+
+void MainWindow::commitComparisonScene(const QVector<MediaProbeResult>& results)
+{
+    QStringList errors;
+    if (results.size() != pendingScenePaths_.size()) errors << tr("Incomplete probe results.");
+    for (int i = 0; i < results.size(); ++i) {
+        if (!results[i].ok) errors << tr("%1: %2").arg(pendingScenePaths_.value(i), results[i].error);
+    }
+    if (!errors.isEmpty()) {
+        const QString message = tr("Scene not switched: %1").arg(errors.join("; "));
+        mediaPanel_->sceneBrowser()->finishRequest(false, message);
+        mediaPanel_->setSceneSwitchBusy(false);
+        pendingScenePaths_.clear();
+        pendingSceneName_.clear();
+        statusBar()->showMessage(message, 8000);
+        return;
+    }
+    // Technical comparison may intentionally use different rasters/rates. Warn,
+    // rather than silently resize/re-time the sources or reject a valid scene.
+    QStringList mismatches;
+    const auto& reference = results.front().metadata;
+    for (int i = 1; i < results.size(); ++i) {
+        const auto& media = results[i].metadata;
+        if (media.width != reference.width || media.height != reference.height
+            || std::abs(media.frameRate - reference.frameRate) > 0.01
+            || media.variableFrameRate != reference.variableFrameRate) {
+            mismatches << QString(QChar(static_cast<ushort>('A' + i)));
+        }
+    }
+    if (!mismatches.isEmpty()) pendingSceneWarning_ = tr("Resolution/FPS differs from slot A: %1. Verify alignment.").arg(mismatches.join(", "));
+    sceneResumePlayback_ = masterClock_.isPlaying() || playWhenReady_;
+    for (int slot = 0; slot < activeSlotCount_; ++slot)
+        sceneResumePlayback_ |= sourceLocal_[slot] && sourceClocks_[slot].isPlaying();
+    pausePlayback();
+    sceneFirstFramesPending_ = true;
+    setSceneTransportEnabled(false);
+    autoPlayRequested_ = false;
+    // Restore the true ROI before dropping the transient Shift A/B view.
+    videoGrid_->setABSwapActive(false);
+    abSwapUnified_ = false;
+    videoGrid_->clearComparisonImages();
+    unifiedGrid_->clearComparison();
+    // Drop old surfaces before stopping decoders to avoid unnecessarily pinning
+    // hardware frame pools. No old/new image can coexist in the comparison grid.
+    for (int slot = 0; slot < MaxSources; ++slot) {
+        currentFrames_[slot].reset();
+        sceneFirstFrames_[slot].reset();
+        videoGrid_->setFrame(slot, {});
+        unifiedGrid_->clearTile(slot);
+        if (decoderStarted_[slot]) decoders_[slot].stop();
+        decoderStarted_[slot] = false;
+        slotLoaded_[slot] = false;
+        slotMedia_[slot] = {};
+        sourceLocal_[slot] = false;
+        sourceClocks_[slot] = MasterClock{};
+        sourceStartPtsUs_[slot] = 0;
+        sourceOffsetUs_[slot] = 0;
+        requestedStartFrames_[slot] = 0;
+        sourceStartPending_[slot] = false;
+        forceNextFrame_[slot] = false;
+        deferredLocalStep_[slot] = 0;
+        roiRefreshPending_[slot] = false;
+        scenePreviewRetried_[slot] = false;
+    }
+    masterClock_.seek(0.0);
+    deferredGlobalStep_ = 0;
+    stepAnchorPending_ = false;
+    lastCompareMode_ = -1;
+    lastCompareReferenceImageKey_ = -1;
+    lastCompareTargetImageKey_ = -1;
+    hasLastCompareViews_ = false;
+    lastDecoderStatus_.clear();
+    activeSlotCount_ = static_cast<int>(results.size());
+    referenceSlot_ = qBound(0, referenceSlot_, activeSlotCount_ - 1);
+    targetSlot_ = qBound(0, targetSlot_, activeSlotCount_ - 1);
+    if (targetSlot_ == referenceSlot_ && activeSlotCount_ > 1)
+        targetSlot_ = referenceSlot_ == 0 ? 1 : 0;
+    inspector_->setCompareSlots(referenceSlot_, targetSlot_);
+    inspector_->resetStartFrameValues();
+    mediaPanel_->setComparisonCount(activeSlotCount_);
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        slotMedia_[slot] = results[slot].metadata;
+        slotLoaded_[slot] = true;
+    }
+    refreshMediaViews();
+    videoGrid_->setABComparePair(referenceSlot_, targetSlot_);
+    updateGridLayout();
+    updateSourceOffsetBar();
+    // Configure the same HDR/ROI/analysis policies before starting the new workers.
+    updatePreviewRequirements();
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        const bool inPair = compareMode_ != static_cast<int>(CompareMode::Grid)
+            && (slot == referenceSlot_ || slot == targetSlot_);
+        const bool zoomed = inPair
+            ? activeViewTransform(referenceSlot_).scale > 1.0001 || activeViewTransform(targetSlot_).scale > 1.0001
+            : activeViewTransform(slot).scale > 1.0001;
+        decoders_[slot].setFullResolutionPreview(fullResolutionRoi_ && zoomed);
+        decoders_[slot].setNativePreviewTargetSize(unifiedGridMode_
+            ? unifiedGrid_->previewContentSize(slot, QSize(slotMedia_[slot].width, slotMedia_[slot].height))
+            : videoGrid_->previewContentSize(slot));
+        startDecoderForSlot(slot);
+    }
+    pendingScenePaths_.clear();
+    sceneFirstFrameWait_.start();
+    statusBar()->showMessage(tr("Scene %1: waiting for all first frames…").arg(pendingSceneName_));
+}
+
+void MainWindow::pollComparisonScene()
+{
+    bool allResolved = true;
+    QStringList failures;
+    const bool timeout = sceneFirstFrameWait_.hasExpired(30000);
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        if (!sceneFirstFrames_[slot] && decoderStarted_[slot]) {
+            DecodedFramePtr frame;
+            if (decoders_[slot].tryTakeNextFrame(frame)) {
+                const bool comparePreview = compareMode_ != static_cast<int>(CompareMode::Grid)
+                    && (slot == referenceSlot_ || slot == targetSlot_);
+                if (comparePreview && frame->softwarePreview.isNull() && !scenePreviewRetried_[slot]) {
+                    scenePreviewRetried_[slot] = true;
+                    decoders_[slot].seek(frame->timelinePtsUs);
+                } else {
+                    sceneFirstFrames_[slot] = frame;
+                }
+            }
+        }
+        if (sceneFirstFrames_[slot]) {
+            const bool comparePreview = compareMode_ != static_cast<int>(CompareMode::Grid)
+                && (slot == referenceSlot_ || slot == targetSlot_);
+            if (comparePreview && sceneFirstFrames_[slot]->softwarePreview.isNull()) {
+                failures << tr("%1: comparison preview unavailable").arg(QString(QChar(static_cast<ushort>('A' + slot))));
+            }
+            continue;
+        }
+        if (!decoderStarted_[slot] || (decoders_[slot].isTerminal() && !decoders_[slot].hasQueuedFrames()) || timeout) {
+            const QString detail = decoders_[slot].lastError();
+            failures << tr("%1: %2").arg(QString(QChar(static_cast<ushort>('A' + slot))),
+                detail.isEmpty() ? (timeout ? tr("first-frame timeout") : tr("no decoded frame")) : detail);
+        } else {
+            allResolved = false;
+        }
+    }
+    if (!allResolved) return;
+    // All resolved: publish the same scene in one UI tick. A failed tile stays
+    // empty rather than retaining any frame from the old scene.
+    for (int slot = 0; slot < activeSlotCount_; ++slot) {
+        currentFrames_[slot] = std::move(sceneFirstFrames_[slot]);
+        sourceStartPending_[slot] = false;
+        forceNextFrame_[slot] = false;
+        const auto& frame = currentFrames_[slot];
+        if (!frame) {
+            videoGrid_->setPlaybackStatus(slot, tr("Scene first frame unavailable"));
+            continue;
+        }
+        sourceStartPtsUs_[slot] = frame->timelinePtsUs;
+        if (qEnvironmentVariableIntValue("VCS_TRACE_HDR_DECISION") == 1) recordHdrDecision(slot, *frame);
+        if (unifiedGridMode_) updateUnifiedTile(slot, frame, false);
+        else videoGrid_->setFrame(slot, frame);
+    }
+    sceneFirstFramesPending_ = false;
+    updatePlaybackDuration();
+    updateABSwapState();
+    updateComparisonPreview();
+    if (unifiedGridMode_) unifiedGrid_->presentVideoFrames();
+    timeline_->setCurrentTime(0.0);
+    timeline_->setFrameNumber(slotFrameNumber(referenceSlot_));
+    timeline_->setTotalFrames(slotTotalFrames(referenceSlot_));
+    setSceneTransportEnabled(true);
+    mediaPanel_->setSceneSwitchBusy(false);
+    QString message;
+    if (!failures.isEmpty()) message = tr("Scene opened with unavailable frames/preview (paused): %1").arg(failures.join("; "));
+    if (!pendingSceneWarning_.isEmpty()) {
+        if (!message.isEmpty()) message += "\n";
+        message += pendingSceneWarning_;
+    }
+    mediaPanel_->sceneBrowser()->finishRequest(true, message);
+    if (failures.isEmpty() && sceneResumePlayback_) beginPlaybackWhenReady();
+    statusBar()->showMessage(message.isEmpty() ? tr("Scene %1 ready").arg(pendingSceneName_) : message, 5000);
+    pendingSceneName_.clear();
+    pendingSceneWarning_.clear();
+}
+
 void MainWindow::onMediaProbeFinished()
 {
     QStringList errors;
     const QVector<MediaProbeResult> results = probeWatcher_->result();
+    if (sceneProbePending_) {
+        sceneProbePending_ = false;
+        pendingProbeSlots_.clear();
+        commitComparisonScene(results);
+        return;
+    }
 
     for (int i = 0; i < results.size() && i < pendingProbeSlots_.size(); ++i) {
         const int slot = pendingProbeSlots_[i];
@@ -1165,6 +1410,8 @@ void MainWindow::onMediaProbeFinished()
 void MainWindow::setComparisonCount(int count)
 {
     count = qBound(1, count, MaxSources);
+    if (sceneSwitchBusy()) { mediaPanel_->setComparisonCount(activeSlotCount_); return; }
+    if (count != activeSlotCount_) mediaPanel_->sceneBrowser()->deactivate();
     if (count == activeSlotCount_) {
         mediaPanel_->setComparisonCount(count);
         videoGrid_->setActiveTileCount(count);
@@ -1232,6 +1479,10 @@ void MainWindow::setComparisonCount(int count)
 
 void MainWindow::loadFileIntoTile(int slotIndex, const QString& path)
 {
+    if (sceneSwitchBusy()) {
+        statusBar()->showMessage(tr("Finish the scene switch before replacing a single tile."), 3000);
+        return;
+    }
     if (slotIndex < 0 || slotIndex >= MaxSources || path.isEmpty()) {
         return;
     }
@@ -1253,6 +1504,7 @@ void MainWindow::loadFileIntoTile(int slotIndex, const QString& path)
         setComparisonCount(slotIndex + 1);
     }
 
+    mediaPanel_->sceneBrowser()->deactivate();
     pendingProbeSlots_ = QVector<int>{slotIndex};
     const QChar slotLabel = QChar(static_cast<ushort>('A' + slotIndex));
     statusBar()->showMessage(
@@ -1402,6 +1654,7 @@ void MainWindow::beginPlaybackWhenReady()
 
 void MainWindow::applyStartFrames(const QVector<qint64>& frameNumbers)
 {
+    if (sceneFirstFramesPending_) return;
     if (loadedSourceCount() == 0) return;
 
     masterClock_.pause();
@@ -1698,10 +1951,13 @@ void MainWindow::updateGridRenderer()
 {
     static const QByteArray override = qgetenv("VCS_UNIFIED_GRID");
     int demandingSources = 0;
+    // Four 4K30 sources can also starve an independent tile swap chain.
+    // Include 30000/1001 and small variations in measured average frame rate.
+    constexpr double minUnifiedFrameRate = 29.0;
     for (int slot = 0; slot < activeSlotCount_; ++slot) {
         const auto& media = slotMedia_[slot];
         if (slotLoaded_[slot] && media.width >= 3840 && media.height >= 2160
-            && media.frameRate >= 50.0) ++demandingSources;
+            && media.frameRate >= minUnifiedFrameRate) ++demandingSources;
     }
     quintptr monitor = 0;
     QString displayInfo;
@@ -1825,6 +2081,9 @@ void MainWindow::flushHdrDecisions()
 
 void MainWindow::updateTimeline()
 {
+    // The scene barrier stages one first frame per decoder. Normal playback
+    // cannot consume or present them until the entire new group is resolved.
+    if (sceneFirstFramesPending_) { pollComparisonScene(); return; }
     static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
     QElapsedTimer uiTick;
     if (trace || tracePlaybackStages()) uiTick.start();
@@ -2193,6 +2452,7 @@ double MainWindow::exportEndSeconds() const
 
 void MainWindow::chooseAndStartExport()
 {
+    if (sceneSwitchBusy()) return;
     if (exportRunning_) {
         return;
     }

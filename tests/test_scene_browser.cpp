@@ -1,0 +1,119 @@
+#include "ui/scene_browser.h"
+#include <QApplication>
+#include <QComboBox>
+#include <QDir>
+#include <QFile>
+#include <QListWidget>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTemporaryDir>
+#include <cstdlib>
+#include <iostream>
+
+namespace {
+void require(bool condition, const char* message)
+{
+    if (!condition) { std::cerr << "FAIL: " << message << '\n'; std::exit(1); }
+}
+void touch(const QString& path)
+{
+    QFile f(path); require(f.open(QIODevice::WriteOnly), "create fixture");
+}
+}
+
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    QTemporaryDir temp; require(temp.isValid(), "temporary directory");
+    vcs::SceneBrowser browser;
+    auto* mode = browser.findChild<QComboBox*>("sceneMode");
+    auto* scenes = browser.findChild<QListWidget*>("sceneList");
+    auto* files = browser.findChild<QListWidget*>("sceneFiles");
+    auto* stride = browser.findChild<QSpinBox*>("sceneStride");
+    auto* open = browser.findChild<QPushButton*>("openScene");
+    require(mode && scenes && files && stride && open, "sidebar controls found");
+    QStringList dirs;
+    for (int i = 0; i < 4; ++i) {
+        const auto dir = temp.filePath(QStringLiteral("model%1").arg(i));
+        require(QDir().mkpath(dir), "model directory");
+        dirs << dir;
+        touch(dir + "/scene1.mp4");
+        if (i != 2) touch(dir + "/scene2.mp4");
+        touch(dir + "/scene10.mov");
+        touch(dir + "/scene1.vcsproxy.mp4"); // excluded
+    }
+    QStringList opened;
+    int requests = 0;
+    QObject::connect(&browser, &vcs::SceneBrowser::sceneRequested, &browser,
+        [&](const QStringList& paths, const QString&) { opened = paths; ++requests; });
+    browser.addFolderPaths(dirs);
+    require(scenes->count() == 3 && !(scenes->item(1)->flags() & Qt::ItemIsEnabled), "incomplete group disabled");
+    open->click();
+    require(requests == 1 && opened.size() == 4 && opened[2].endsWith("model2/scene1.mp4"), "first 4-folder request");
+    browser.navigate(1); require(requests == 1, "busy navigation blocked");
+    browser.finishRequest(true); require(browser.active(), "scene active");
+    browser.navigate(1); require(requests == 2 && opened[0].endsWith("scene10.mov"), "skip incomplete group");
+    browser.finishRequest(false, "probe failed");
+    browser.navigate(1); require(requests == 3 && opened[0].endsWith("scene10.mov"), "failed probe keeps old index");
+    browser.finishRequest(true);
+    browser.navigate(-1); require(requests == 4 && opened[0].endsWith("scene1.mp4"), "back to original scene");
+    browser.finishRequest(true);
+    browser.deactivate(); browser.navigate(1); require(requests == 4 && !browser.active(), "manual frame mode");
+
+    mode->setCurrentIndex(1);
+    const auto single = temp.filePath("single"); require(QDir().mkpath(single), "single folder");
+    for (int scene = 1; scene <= 3; ++scene)
+        for (int model = 0; model < 5; ++model)
+            touch(single + QStringLiteral("/scene%1_model%2.mp4").arg(scene).arg(model));
+    browser.addFolderPaths({single});
+    require(files->count() == 15, "single folder scanned");
+    stride->setValue(5);
+    for (int row : {5, 7, 8, 9}) files->item(row)->setSelected(true);
+    // The named button is also accessible without relying on translated text.
+    auto* build = browser.findChild<QPushButton*>("buildSceneGroups");
+    require(build, "build group button"); build->click();
+    require(requests == 5 && opened.size() == 4 && opened[1].endsWith("scene2_model2.mp4"), "noncontiguous seed from scene 2");
+    browser.finishRequest(true);
+    browser.navigate(1); require(requests == 6 && opened[3].endsWith("scene3_model4.mp4"), "stride=5 next group");
+    browser.finishRequest(true);
+    browser.navigate(1); require(requests == 6, "no wrap beyond last scene");
+    browser.navigate(-1); require(requests == 7 && opened[0].endsWith("scene2_model0.mp4"), "stride=5 previous group");
+    browser.finishRequest(true);
+
+    const auto named = temp.filePath("named"); require(QDir().mkpath(named), "named folder");
+    for (const QString& scene : QStringList{"00", "01", "02"}) {
+        for (const QString& model : QStringList{"Luna", "Pocket3", "Pocket4", "Pocket4P"}) {
+            if (scene == "01" && model == "Pocket3") continue;
+            touch(named + QStringLiteral("/%1_%2_clip.mp4").arg(scene, model));
+        }
+    }
+    browser.addFolderPaths({named});
+    mode->setCurrentIndex(2);
+    require(files->count() == 11 && stride->isHidden(), "name mode keeps folder and hides stride");
+    for (int row : {0, 1, 2, 3}) files->item(row)->setSelected(true);
+    build->click();
+    require(requests == 8 && opened.size() == 4 && opened[1].endsWith("00_Pocket3_clip.mp4"), "open four models by filename");
+    browser.finishRequest(true);
+    require(scenes->count() == 3 && !(scenes->item(1)->flags() & Qt::ItemIsEnabled), "missing named model disables scene");
+    browser.navigate(1);
+    require(requests == 9 && opened[1].endsWith("02_Pocket3_clip.mp4") && opened[3].endsWith("02_Pocket4P_clip.mp4"),
+            "name navigation skips incomplete group and preserves slots");
+    browser.finishRequest(true);
+    const auto manifest = named + "/comparison.vcset.json";
+    require(browser.saveSetTo(manifest), "export explicit scene paths");
+    QFile saved(manifest);
+    require(saved.open(QIODevice::ReadOnly), "read saved manifest");
+    const auto json = saved.readAll();
+    saved.close();
+    require(json.contains("00_Pocket3_clip.mp4") && json.contains("02_Pocket3_clip.mp4")
+        && !json.contains(named.toUtf8()), "manifest lists all scenes using relative paths");
+    const auto relocated = temp.filePath("relocated");
+    require(QDir().rename(named, relocated), "move dataset including manifest");
+    touch(relocated + "/02_Pocket3_duplicate.mp4");
+    require(browser.loadSetFrom(relocated + "/comparison.vcset.json"), "open manifest after moving dataset");
+    require(requests == 10 && opened[1] == relocated + "/02_Pocket3_clip.mp4", "open exact saved path after relocation");
+    browser.finishRequest(true);
+    browser.navigate(-1);
+    require(requests == 11 && opened[1] == relocated + "/00_Pocket3_clip.mp4", "saved navigation survives relocation");
+    std::cout << "PASS: folder browser and navigation signals\n";
+}
