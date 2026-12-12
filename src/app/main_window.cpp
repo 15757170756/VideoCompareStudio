@@ -18,6 +18,7 @@ extern "C" {
 }
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDateTime>
@@ -45,6 +46,8 @@ extern "C" {
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyle>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
 #include <QTextStream>
 #include <QTimer>
 #include <QToolButton>
@@ -63,6 +66,23 @@ namespace vcs {
 namespace {
 
 constexpr int WindowedPlaybackMargin = 6;
+
+class InspectorRail final : public QToolButton {
+public:
+    explicit InspectorRail(QWidget* parent) : QToolButton(parent) {}
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QStylePainter painter(this);
+        painter.translate(0, height());
+        painter.rotate(-90);
+        QStyleOptionToolButton option;
+        initStyleOption(&option);
+        option.rect = QRect(0, 0, height(), width());
+        painter.drawComplexControl(QStyle::CC_ToolButton, option);
+    }
+};
 
 // Compact media clock for the small per-source caption under each slider.
 QString formatClock(double seconds)
@@ -164,6 +184,8 @@ MainWindow::~MainWindow()
     if (exportWatcher_ && exportWatcher_->isRunning()) {
         exportWatcher_->waitForFinished();
     }
+    if (probeWatcher_ && probeWatcher_->isRunning()) probeWatcher_->waitForFinished();
+    if (sceneStopWatcher_) sceneStopWatcher_->waitForFinished();
     for (auto& decoder : decoders_) {
         decoder.stop();
     }
@@ -196,7 +218,7 @@ void MainWindow::buildUi()
         return button;
     };
     mediaToggle_ = makeToggle("Media", true);
-    inspectorToggle_ = makeToggle("Inspector", true);
+    inspectorToggle_ = makeToggle("Inspector", inspectorEnabled_);
     timelineToggle_ = makeToggle("Timeline", true);
     fillToggle_ = new QToolButton(topBar_);
     fillToggle_->setText("Fill");
@@ -348,12 +370,31 @@ void MainWindow::buildUi()
         toggleSourcePlayback(fullscreenTransportSlot_);
     });
     fullscreenTransport_->hide();
+    fullscreenLinkViews_ = new QCheckBox(tr("Link zoom/pan"), playbackArea);
+    fullscreenLinkViews_->setAttribute(Qt::WA_NativeWindow);
+    fullscreenLinkViews_->setStyleSheet("QCheckBox { background: #202630; color: #d8dee5; padding: 6px 8px; }");
+    fullscreenLinkViews_->setToolTip(tr("Clear the checkbox to zoom or pan each video independently."));
+    fullscreenLinkViews_->setChecked(mediaPanel_->linkViews());
+    fullscreenLinkViews_->hide();
     fullscreenTransportTimer_ = new QTimer(this);
     fullscreenTransportTimer_->setInterval(30);
     connect(fullscreenTransportTimer_, &QTimer::timeout, this, [this] { updateFullscreenTransport(); });
     centerSplitter->addWidget(inspectorScroll);
+    inspectorRail_ = new QWidget(centerSplitter);
+    inspectorRail_->setFixedWidth(28);
+    auto* railLayout = new QVBoxLayout(inspectorRail_);
+    railLayout->setContentsMargins(0, 0, 0, 0);
+    auto* inspectorTab = new InspectorRail(inspectorRail_);
+    inspectorTab->setText(tr("INSPECTOR"));
+    inspectorTab->setAccessibleName(tr("Toggle Inspector sidebar"));
+    inspectorTab->setFixedSize(28, 96);
+    railLayout->addWidget(inspectorTab);
+    railLayout->addStretch();
+    centerSplitter->addWidget(inspectorRail_);
+    centerSplitter->setCollapsible(2, false);
+    connect(inspectorTab, &QToolButton::clicked, inspectorToggle_, &QToolButton::toggle);
     centerSplitter->setStretchFactor(0, 1);
-    centerSplitter->setSizes({1050, 340});
+    centerSplitter->setSizes({1050, 340, 28});
 
     mainSplitter->addWidget(mediaPanel_);
     mainSplitter->addWidget(centerSplitter);
@@ -436,6 +477,7 @@ void MainWindow::buildUi()
     root->addWidget(timeline_);
     playbackLayout->addWidget(sourceOffsetBar_);
     setCentralWidget(central);
+    updatePanelVisibility();
 
     // An explicit override can select either renderer before the first source.
     updateGridRenderer();
@@ -448,10 +490,16 @@ void MainWindow::buildUi()
             this, &MainWindow::setComparisonCount);
     connect(videoGrid_, &VideoGrid::fileDropped,
             this, &MainWindow::loadFileIntoTile);
-    connect(mediaPanel_, &MediaPanel::linkViewsToggled, this, [this](bool linked) {
+    const auto setLinkedViews = [this](bool linked) {
         videoGrid_->setLinkedViews(linked);
+        unifiedGrid_->setLinkedViews(linked);
+        mediaPanel_->setLinkViews(linked);
         inspector_->setLinkViews(linked);
-    });
+        const QSignalBlocker blocker(fullscreenLinkViews_);
+        fullscreenLinkViews_->setChecked(linked);
+    };
+    connect(mediaPanel_, &MediaPanel::linkViewsToggled, this, setLinkedViews);
+    connect(fullscreenLinkViews_, &QCheckBox::toggled, this, setLinkedViews);
 
     connect(timeline_, &TimelineWidget::playToggled, this, [this](bool playing) {
         if (playing) {
@@ -462,17 +510,23 @@ void MainWindow::buildUi()
     });
 
     connect(timeline_, &TimelineWidget::seekRequested, this, [this](double seconds) {
-        if (sceneFirstFramesPending_) return;
+        if (sceneSwitchBusy()) return;
         deferredGlobalStep_ = 0;
         stepAnchorPending_ = false;
+        const bool resume = masterClock_.isPlaying() || playWhenReady_;
+        masterClock_.pause();
         masterClock_.seek(seconds);
+        masterSeekPending_ = false;
         const qint64 masterPtsUs = static_cast<qint64>(seconds * 1000000.0);
         for (int i = 0; i < activeSlotCount_; ++i) {
             if (!slotLoaded_[i] || !decoderStarted_[i] || sourceLocal_[i]) continue;
+            decoders_[i].setPlaying(false);
             decoders_[i].seek(sourceStartPtsUs_[i] + masterPtsUs + sourceOffsetUs_[i]);
             forceNextFrame_[i] = true;
             sourceStartPending_[i] = false;
+            masterSeekPending_ = true;
         }
+        playWhenReady_ = resume;
         timeline_->setCurrentTime(masterClock_.currentTime());
     });
 
@@ -483,13 +537,7 @@ void MainWindow::buildUi()
             this, &MainWindow::applyStartFrames);
     connect(inspector_, &InspectorPanel::compareSettingsChanged,
             this, &MainWindow::onCompareSettingsChanged);
-    connect(inspector_, &InspectorPanel::linkViewsChanged, this, [this](bool linked) {
-        videoGrid_->setLinkedViews(linked);
-        if (unifiedGrid_) {
-            unifiedGrid_->setLinkedViews(linked);
-        }
-        mediaPanel_->setLinkViews(linked);
-    });
+    connect(inspector_, &InspectorPanel::linkViewsChanged, this, setLinkedViews);
     connect(inspector_, &InspectorPanel::resetViewsRequested,
             videoGrid_, &VideoGrid::resetAllViews);
     connect(inspector_, &InspectorPanel::fullResolutionRoiChanged, this, [this](bool enabled) {
@@ -533,7 +581,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
     if (fullscreenMode_ && event->type() == QEvent::MouseButtonPress
         && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
         const auto* widget = qobject_cast<QWidget*>(watched);
-        if (widget && isAncestorOf(widget) && widget != fullscreenTransport_
+        if (widget && isAncestorOf(widget) && widget != fullscreenTransport_ && widget != fullscreenLinkViews_
             && !fullscreenTransport_->isAncestorOf(widget)) {
             updateFullscreenTransport(true);
         }
@@ -627,6 +675,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         fullscreenTransportSlot_ = -1;
         fullscreenTransportReveal_.invalidate();
         if (fullscreenTransport_) fullscreenTransport_->hide();
+        if (fullscreenLinkViews_) fullscreenLinkViews_->hide();
     }
 
     return QMainWindow::eventFilter(watched, event);
@@ -762,6 +811,7 @@ void MainWindow::updatePanelVisibility()
     if (inspectorScroll_) {
         inspectorScroll_->setVisible(!fullscreenMode_ && inspectorEnabled_);
     }
+    if (inspectorRail_) inspectorRail_->setVisible(!fullscreenMode_);
     if (timeline_) {
         timeline_->setVisible(!fullscreenMode_ && timelineEnabled_);
     }
@@ -779,6 +829,7 @@ void MainWindow::toggleFullscreen()
     } else {
         fullscreenTransportTimer_->stop();
         fullscreenTransport_->hide();
+        fullscreenLinkViews_->hide();
         fullscreenTransportSlot_ = fullscreenStepSlot_ = -1;
         fullscreenTransportReveal_.invalidate();
         showNormal();
@@ -827,6 +878,17 @@ void MainWindow::updateFullscreenTransport(bool revealFromClick)
     if (!fullscreenMode_ || !isActiveWindow()) return;
     QWidget* grid = unifiedGridMode_ ? static_cast<QWidget*>(unifiedGrid_) : videoGrid_;
     const QPoint cursor = grid->mapFromGlobal(QCursor::pos());
+    const QSize linkSize = fullscreenLinkViews_->sizeHint();
+    const QRect corner(QPoint(0, 0), linkSize + QSize(24, 24));
+    if (corner.contains(cursor) && (fullscreenLinkViews_->isVisible() || !QApplication::mouseButtons())) {
+        fullscreenLinkViews_->setGeometry(QRect(grid->mapTo(fullscreenLinkViews_->parentWidget(), QPoint(8, 8)), linkSize));
+        if (!fullscreenLinkViews_->isVisible()) {
+            fullscreenLinkViews_->show();
+            fullscreenLinkViews_->raise();
+        }
+    } else if (!fullscreenLinkViews_->isDown()) {
+        fullscreenLinkViews_->hide();
+    }
     if (fullscreenTransport_->isVisible()
         && (fullscreenBack_->isDown() || fullscreenPlay_->isDown() || fullscreenNext_->isDown())) return;
 
@@ -999,7 +1061,7 @@ void MainWindow::togglePlayback()
     if (loadedSourceCount() == 0) {
         return;
     }
-    bool playing = masterClock_.isPlaying();
+    bool playing = masterClock_.isPlaying() || playWhenReady_;
     for (int i = 0; i < activeSlotCount_ && !playing; ++i) {
         if (sourceLocal_[i] && sourceClocks_[i].isPlaying()) playing = true;
     }
@@ -1152,11 +1214,10 @@ void MainWindow::openComparisonScene(const QStringList& paths, const QString& na
     statusBar()->showMessage(tr("Checking all files for scene %1…").arg(name));
     // The old scene remains intact while the worker probes every candidate.
     // A failed probe must never partially replace the current comparison.
-    probeWatcher_->setFuture(QtConcurrent::run([paths]() {
+    probeWatcher_->setFuture(QtConcurrent::run([this, paths]() {
         QVector<MediaProbeResult> results;
         results.reserve(paths.size());
-        MediaProbe probe;
-        for (const QString& path : paths) results.append(probe.probe(path));
+        for (const QString& path : paths) results.append(sceneMediaProbe_.probe(path));
         return results;
     }));
 }
@@ -1203,6 +1264,7 @@ void MainWindow::commitComparisonScene(const QVector<MediaProbeResult>& results)
     for (int slot = 0; slot < activeSlotCount_; ++slot)
         sceneResumePlayback_ |= sourceLocal_[slot] && sourceClocks_[slot].isPlaying();
     pausePlayback();
+    masterSeekPending_ = false;
     sceneFirstFramesPending_ = true;
     setSceneTransportEnabled(false);
     autoPlayRequested_ = false;
@@ -1213,12 +1275,12 @@ void MainWindow::commitComparisonScene(const QVector<MediaProbeResult>& results)
     unifiedGrid_->clearComparison();
     // Drop old surfaces before stopping decoders to avoid unnecessarily pinning
     // hardware frame pools. No old/new image can coexist in the comparison grid.
+    const auto oldDecoders = decoderStarted_;
     for (int slot = 0; slot < MaxSources; ++slot) {
         currentFrames_[slot].reset();
         sceneFirstFrames_[slot].reset();
         videoGrid_->setFrame(slot, {});
         unifiedGrid_->clearTile(slot);
-        if (decoderStarted_[slot]) decoders_[slot].stop();
         decoderStarted_[slot] = false;
         slotLoaded_[slot] = false;
         slotMedia_[slot] = {};
@@ -1233,6 +1295,28 @@ void MainWindow::commitComparisonScene(const QVector<MediaProbeResult>& results)
         roiRefreshPending_[slot] = false;
         scenePreviewRetried_[slot] = false;
     }
+    if (std::none_of(oldDecoders.begin(), oldDecoders.end(), [](bool started) { return started; })) {
+        startComparisonScene(results);
+        return;
+    }
+    sceneStopWatcher_ = new QFutureWatcher<void>(this);
+    connect(sceneStopWatcher_, &QFutureWatcher<void>::finished, this, [this, results] {
+        sceneStopWatcher_->deleteLater();
+        sceneStopWatcher_ = nullptr;
+        startComparisonScene(results);
+    });
+    sceneStopWatcher_->setFuture(QtConcurrent::run([this, oldDecoders] {
+        for (int slot = 0; slot < MaxSources; ++slot) {
+            if (oldDecoders[slot]) decoders_[slot].requestStop();
+        }
+        for (int slot = 0; slot < MaxSources; ++slot) {
+            if (oldDecoders[slot]) decoders_[slot].stop();
+        }
+    }));
+}
+
+void MainWindow::startComparisonScene(const QVector<MediaProbeResult>& results)
+{
     masterClock_.seek(0.0);
     deferredGlobalStep_ = 0;
     stepAnchorPending_ = false;
@@ -1632,6 +1716,7 @@ void MainWindow::updatePlaybackDuration()
 
 bool MainWindow::anyStartSeekPending() const
 {
+    if (masterSeekPending_) return true;
     for (int i = 0; i < activeSlotCount_; ++i) {
         if (slotLoaded_[i] && sourceStartPending_[i]) return true;
     }
@@ -1660,6 +1745,7 @@ void MainWindow::applyStartFrames(const QVector<qint64>& frameNumbers)
     masterClock_.pause();
     masterClock_.seek(0.0);
     playWhenReady_ = false;
+    masterSeekPending_ = false;
     stepAnchorPending_ = false;
     timeline_->setPlaying(false);
 
@@ -2083,7 +2169,10 @@ void MainWindow::updateTimeline()
 {
     // The scene barrier stages one first frame per decoder. Normal playback
     // cannot consume or present them until the entire new group is resolved.
-    if (sceneFirstFramesPending_) { pollComparisonScene(); return; }
+    if (sceneFirstFramesPending_) {
+        if (!sceneStopWatcher_) pollComparisonScene();
+        return;
+    }
     static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
     QElapsedTimer uiTick;
     if (trace || tracePlaybackStages()) uiTick.start();
@@ -2210,8 +2299,22 @@ void MainWindow::updateTimeline()
 
     static const bool traceHdr = qEnvironmentVariableIntValue("VCS_TRACE_HDR_DECISION") == 1;
 
+    // Keep the pre-seek grid visible until every linked decoder has a frame
+    // for this seek, or reaches the end of a shorter source.
+    if (masterSeekPending_) {
+        masterSeekPending_ = false;
+        for (int i = 0; i < activeSlotCount_; ++i) {
+            if (slotLoaded_[i] && decoderStarted_[i] && !sourceLocal_[i] && forceNextFrame_[i]
+                && !decoders_[i].hasQueuedFrames() && !decoders_[i].isTerminal()) {
+                masterSeekPending_ = true;
+                break;
+            }
+        }
+    }
+
     for (int i = 0; i < activeSlotCount_; ++i) {
         if (!slotLoaded_[i] || !decoderStarted_[i]) continue;
+        if (masterSeekPending_ && !sourceLocal_[i]) continue;
 
         if (sourceStartPending_[i] || forceNextFrame_[i]) {
             DecodedFramePtr frame;
@@ -2365,7 +2468,7 @@ void MainWindow::updateTimeline()
         beginPlaybackWhenReady();
     }
 
-    if (!masterClock_.isPlaying() && masterClock_.duration() > 0.0
+    if (!masterSeekPending_ && !masterClock_.isPlaying() && masterClock_.duration() > 0.0
         && masterClock_.currentTime() >= masterClock_.duration() - 0.001) {
         if (loopPlayback_ && loadedSourceCount() > 0) {
             restartPlaybackLoop();

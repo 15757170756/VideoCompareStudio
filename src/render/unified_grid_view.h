@@ -176,8 +176,8 @@ private:
     bool comparisonTextureHighDepth_ = false;
     qint64 comparisonReferenceUploadKey_ = 0;
     qint64 comparisonCandidateUploadKey_ = 0;
-    bool dragging_ = false;
-    QPoint lastDragPosition_;
+    int dragSlot_ = -1;
+    QPointF lastDragPosition_;
     QString status_;
 };
 

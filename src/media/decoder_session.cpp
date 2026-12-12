@@ -128,12 +128,17 @@ bool DecoderSession::start(
     return true;
 }
 
-void DecoderSession::stop()
+void DecoderSession::requestStop()
 {
     stopRequested_.store(true);
     playing_.store(false);
     commandCondition_.notify_all();
     frameCondition_.notify_all();
+}
+
+void DecoderSession::stop()
+{
+    requestStop();
     if (worker_.joinable()) {
         worker_.join();
     }
@@ -352,6 +357,14 @@ bool DecoderSession::openInput()
 {
     const QByteArray path = QFileInfo(decodePath_.isEmpty() ? metadata_.filePath : decodePath_)
         .absoluteFilePath().toUtf8();
+    formatContext_ = avformat_alloc_context();
+    if (!formatContext_) {
+        setStatus(QStringLiteral("Cannot allocate media input"));
+        return false;
+    }
+    formatContext_->interrupt_callback = {[](void* opaque) -> int {
+        return static_cast<DecoderSession*>(opaque)->stopRequested_.load();
+    }, this};
     int result = avformat_open_input(&formatContext_, path.constData(), nullptr, nullptr);
     if (result < 0) {
         setStatus(QStringLiteral("Cannot open media"), ffmpegErrorString(result));

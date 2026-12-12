@@ -7,6 +7,7 @@
 ## Four-source 4K30 scene playback
 
 - The SDR unified renderer now covers four or more UHD sources at 29 fps or higher. With the original camera clips in scenes 00 and 02, separate swap chains had reduced tile D to 3.71 and 2.34 presented frames/s. The new automatic path delivered 29.99 and 29.42 frames/s per tile in the same tests. Loading the comparison JSON and switching 00 → 02 → 00 during playback also kept the unified renderer active. Windows Release CTest passed 30/30.
+- Repeat scene navigation caches metadata and moves decoder teardown off the UI thread. Opening a different scene still waits for its four first frames. The main timeline holds the previous views until linked sources have resolved a seek, then resumes the master clock.
 
 ## JDD/SR scene navigation — 2026-12-12
 

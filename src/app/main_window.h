@@ -20,6 +20,7 @@
 #include <optional>
 
 class QTimer;
+class QCheckBox;
 class QScrollArea;
 class QToolButton;
 class QLabel;
@@ -89,6 +90,7 @@ private:
     void startDecoderForSlot(int slot);
     void openComparisonScene(const QStringList& paths, const QString& name);
     void commitComparisonScene(const QVector<MediaProbeResult>& results);
+    void startComparisonScene(const QVector<MediaProbeResult>& results);
     void pollComparisonScene();
     void setSceneTransportEnabled(bool enabled);
     bool sceneSwitchBusy() const { return sceneProbePending_ || sceneFirstFramesPending_; }
@@ -146,6 +148,7 @@ private:
     QWidget* topBar_ = nullptr;
     QToolButton* mediaToggle_ = nullptr;
     QToolButton* inspectorToggle_ = nullptr;
+    QWidget* inspectorRail_ = nullptr;
     QToolButton* timelineToggle_ = nullptr;
     QToolButton* fullscreenToggle_ = nullptr;
     QToolButton* fillToggle_ = nullptr;
@@ -164,6 +167,7 @@ private:
     QWidget* sourceOffsetBar_ = nullptr;
     QWidget* sourceTopBar_ = nullptr;
     QWidget* fullscreenTransport_ = nullptr;
+    QCheckBox* fullscreenLinkViews_ = nullptr;
     QTimer* fullscreenTransportTimer_ = nullptr;
     QToolButton* fullscreenBack_ = nullptr;
     QToolButton* fullscreenPlay_ = nullptr;
@@ -183,7 +187,7 @@ private:
     std::array<QWidget*, MaxSources> sourceOffsetCells_{};
     std::array<qint64, MaxSources> sourceOffsetUs_{};
     bool mediaPanelEnabled_ = true;
-    bool inspectorEnabled_ = true;
+    bool inspectorEnabled_ = false;
     bool timelineEnabled_ = true;
     bool fullscreenMode_ = false;
 
@@ -197,6 +201,7 @@ private:
     bool sceneProbePending_ = false;
     bool sceneFirstFramesPending_ = false;
     bool sceneResumePlayback_ = false;
+    bool masterSeekPending_ = false;
     QString pendingSceneName_;
     QString pendingSceneWarning_;
     QStringList pendingScenePaths_;
@@ -219,6 +224,8 @@ private:
     QElapsedTimer hdrTraceAge_;
     unsigned hdrTraceDropped_ = 0;
     QFutureWatcher<QVector<MediaProbeResult>>* probeWatcher_ = nullptr;
+    QFutureWatcher<void>* sceneStopWatcher_ = nullptr;
+    SceneMediaProbe sceneMediaProbe_;
     QFutureWatcher<VideoExportResult>* exportWatcher_ = nullptr;
     QToolButton* exportButton_ = nullptr;
     bool exportRunning_ = false;

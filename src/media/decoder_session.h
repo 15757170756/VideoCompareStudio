@@ -41,6 +41,7 @@ public:
     DecoderSession& operator=(const DecoderSession&) = delete;
 
     bool start(const MediaMetadata& metadata, D3D11Context* d3d11Context, int activeHighResolutionStreams = 1);
+    void requestStop();
     void stop();
     void setPlaying(bool playing);
     void seek(qint64 timelinePtsUs);

@@ -46,6 +46,26 @@ int pixelFormatBitDepth(const AVPixFmtDescriptor* descriptor)
 
 } // namespace
 
+MediaProbeResult SceneMediaProbe::probe(const QString& path)
+{
+    const QFileInfo file(path);
+    const QString key = file.absoluteFilePath();
+    const auto size = file.size();
+    const auto modified = file.lastModified();
+    const bool regularFile = file.isFile() && file.isReadable();
+    if (const auto* saved = cache_.object(key);
+        saved && regularFile && modified.isValid() && saved->size == size && saved->modified == modified) {
+        return saved->result;
+    }
+    cache_.remove(key);
+    auto result = MediaProbe{}.probe(path);
+    const QFileInfo after(path);
+    if (result.ok && regularFile && modified.isValid() && after.size() == size && after.lastModified() == modified) {
+        cache_.insert(key, new Entry{size, modified, result});
+    }
+    return result;
+}
+
 MediaProbeResult MediaProbe::probe(const QString& filePath) const
 {
     MediaProbeResult result;

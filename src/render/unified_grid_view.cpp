@@ -404,9 +404,10 @@ void UnifiedGridView::mousePressEvent(QMouseEvent* event)
         event->accept();
         return;
     }
-    if (event->button() == Qt::LeftButton) {
-        dragging_ = true;
-        lastDragPosition_ = event->position().toPoint();
+    if (event->button() == Qt::LeftButton && viewTransforms_[slot].scale > 1.0) {
+        dragSlot_ = slot;
+        lastDragPosition_ = event->position();
+        setCursor(Qt::ClosedHandCursor);
         event->accept();
         return;
     }
@@ -415,16 +416,17 @@ void UnifiedGridView::mousePressEvent(QMouseEvent* event)
 
 void UnifiedGridView::mouseMoveEvent(QMouseEvent* event)
 {
-    if (!dragging_) {
+    if (dragSlot_ < 0) {
         QWidget::mouseMoveEvent(event);
         return;
     }
-    const int slot = tileAt(event->position().toPoint());
-    if (slot >= 0 && viewTransforms_[slot].scale > 1.0) {
-        const QPoint delta = event->position().toPoint() - lastDragPosition_;
+    const int slot = dragSlot_;
+    const QRect cell = tileRect(slot);
+    if (!cell.isEmpty() && viewTransforms_[slot].scale > 1.0) {
+        const QPointF delta = event->position() - lastDragPosition_;
         ViewTransform& view = viewTransforms_[slot];
-        view.panX -= static_cast<double>(delta.x()) / qMax(1, width());
-        view.panY -= static_cast<double>(delta.y()) / qMax(1, height());
+        view.panX -= delta.x() / (cell.width() * view.scale);
+        view.panY -= delta.y() / (cell.height() * view.scale);
         clampPan(view);
         if (linkedViews_) {
             for (int i = 0; i < tileCount_; ++i) {
@@ -435,14 +437,15 @@ void UnifiedGridView::mouseMoveEvent(QMouseEvent* event)
         }
         update();
     }
-    lastDragPosition_ = event->position().toPoint();
+    lastDragPosition_ = event->position();
     event->accept();
 }
 
 void UnifiedGridView::mouseReleaseEvent(QMouseEvent* event)
 {
-    if (event->button() == Qt::LeftButton) {
-        dragging_ = false;
+    if (event->button() == Qt::LeftButton && dragSlot_ >= 0) {
+        dragSlot_ = -1;
+        unsetCursor();
         event->accept();
         return;
     }
