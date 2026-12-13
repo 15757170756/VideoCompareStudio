@@ -1207,6 +1207,7 @@ void MainWindow::openComparisonScene(const QStringList& paths, const QString& na
         return;
     }
     sceneProbePending_ = true;
+    sceneSwitchWait_.start();
     pendingSceneName_ = name;
     pendingSceneWarning_.clear();
     pendingScenePaths_ = paths;
@@ -1357,6 +1358,7 @@ void MainWindow::startComparisonScene(const QVector<MediaProbeResult>& results)
     }
     pendingScenePaths_.clear();
     sceneFirstFrameWait_.start();
+    sceneWarmupWait_.invalidate();
     statusBar()->showMessage(tr("Scene %1: waiting for all first frames…").arg(pendingSceneName_));
 }
 
@@ -1376,6 +1378,9 @@ void MainWindow::pollComparisonScene()
                     decoders_[slot].seek(frame->timelinePtsUs);
                 } else {
                     sceneFirstFrames_[slot] = frame;
+                    // Start filling each bounded queue as soon as its first
+                    // frame is staged. The master clock still waits for the group.
+                    if (sceneResumePlayback_) decoders_[slot].setPlaying(true);
                 }
             }
         }
@@ -1396,6 +1401,30 @@ void MainWindow::pollComparisonScene()
         }
     }
     if (!allResolved) return;
+    if (sceneResumePlayback_ && failures.isEmpty() && !timeout) {
+        constexpr std::size_t startupFrames = 2;
+        constexpr int maxWarmupMs = 200;
+        if (!sceneWarmupWait_.isValid()) sceneWarmupWait_.start();
+        if (!sceneWarmupWait_.hasExpired(maxWarmupMs)) {
+            for (int slot = 0; slot < activeSlotCount_; ++slot) {
+                if (!decoders_[slot].isTerminal() && decoders_[slot].queuedFrameCount() < startupFrames) return;
+            }
+        }
+    }
+    if (tracePlaybackStages()) {
+        QStringList depths;
+        for (int slot = 0; slot < activeSlotCount_; ++slot) {
+            depths << QString::number(decoders_[slot].queuedFrameCount());
+        }
+        qInfo("VCS_SCENE_READY %s total=%lld first_frames_and_buffer=%lld queued=%s",
+            qPrintable(pendingSceneName_), static_cast<long long>(sceneSwitchWait_.elapsed()),
+            static_cast<long long>(sceneFirstFrameWait_.elapsed()), qPrintable(depths.join(',')));
+    }
+    if (!failures.isEmpty()) {
+        for (int slot = 0; slot < activeSlotCount_; ++slot) {
+            decoders_[slot].setPlaying(false);
+        }
+    }
     // All resolved: publish the same scene in one UI tick. A failed tile stays
     // empty rather than retaining any frame from the old scene.
     for (int slot = 0; slot < activeSlotCount_; ++slot) {

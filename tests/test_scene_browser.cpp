@@ -4,9 +4,14 @@
 #include <QDir>
 #include <QFile>
 #include <QListWidget>
+#include <QLineEdit>
+#include <QCheckBox>
+#include <QKeyEvent>
+#include <QMenu>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <cstdlib>
 #include <iostream>
 
@@ -18,6 +23,21 @@ void require(bool condition, const char* message)
 void touch(const QString& path)
 {
     QFile f(path); require(f.open(QIODevice::WriteOnly), "create fixture");
+}
+
+void selectContextAction(QListWidget* list, int row, int actionIndex)
+{
+    list->scrollToItem(list->item(row));
+    const QPoint position = list->visualItemRect(list->item(row)).center();
+    require(list->itemAt(position) == list->item(row), "context menu item is visible");
+    QTimer::singleShot(0, list, [actionIndex] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        require(menu && menu->actions().size() > actionIndex, "context menu action available");
+        menu->setActiveAction(menu->actions().at(actionIndex));
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(menu, &enter);
+    });
+    QMetaObject::invokeMethod(list, "customContextMenuRequested", Q_ARG(QPoint, position));
 }
 }
 
@@ -31,7 +51,11 @@ int main(int argc, char** argv)
     auto* files = browser.findChild<QListWidget*>("sceneFiles");
     auto* stride = browser.findChild<QSpinBox*>("sceneStride");
     auto* open = browser.findChild<QPushButton*>("openScene");
-    require(mode && scenes && files && stride && open, "sidebar controls found");
+    auto* location = browser.findChild<QLineEdit*>("sceneLocation");
+    auto* locations = browser.findChild<QListWidget*>("sceneLocations");
+    auto* order = browser.findChild<QCheckBox*>("matchSceneOrder");
+    require(mode && scenes && files && stride && open && location && locations && order, "sidebar controls found");
+    mode->setCurrentIndex(0);
     QStringList dirs;
     for (int i = 0; i < 4; ++i) {
         const auto dir = temp.filePath(QStringLiteral("model%1").arg(i));
@@ -65,8 +89,9 @@ int main(int argc, char** argv)
     for (int scene = 1; scene <= 3; ++scene)
         for (int model = 0; model < 5; ++model)
             touch(single + QStringLiteral("/scene%1_model%2.mp4").arg(scene).arg(model));
-    browser.addFolderPaths({single});
-    require(files->count() == 15, "single folder scanned");
+    location->setText(QStringLiteral("\"%1\"").arg(single));
+    QMetaObject::invokeMethod(location, "returnPressed");
+    require(files->count() == 15 && locations->count() >= 1, "paste a quoted folder path");
     stride->setValue(5);
     for (int row : {5, 7, 8, 9}) files->item(row)->setSelected(true);
     // The named button is also accessible without relying on translated text.
@@ -110,10 +135,40 @@ int main(int argc, char** argv)
     const auto relocated = temp.filePath("relocated");
     require(QDir().rename(named, relocated), "move dataset including manifest");
     touch(relocated + "/02_Pocket3_duplicate.mp4");
-    require(browser.loadSetFrom(relocated + "/comparison.vcset.json"), "open manifest after moving dataset");
+    location->setText(relocated + "/comparison.vcset.json");
+    QMetaObject::invokeMethod(location, "returnPressed");
     require(requests == 10 && opened[1] == relocated + "/02_Pocket3_clip.mp4", "open exact saved path after relocation");
     browser.finishRequest(true);
     browser.navigate(-1);
     require(requests == 11 && opened[1] == relocated + "/00_Pocket3_clip.mp4", "saved navigation survives relocation");
+    browser.finishRequest(true);
+
+    mode->setCurrentIndex(1);
+    stride->setValue(0);
+    location->setText(single);
+    QMetaObject::invokeMethod(location, "returnPressed");
+    browser.resize(300, 960);
+    browser.show();
+    app.processEvents();
+    for (int row : {1, 5, 10}) files->item(row)->setSelected(true);
+    selectContextAction(files, 5, 1);
+    require(requests == 12 && opened.size() == 3 && opened[2].endsWith("scene3_model0.mp4"),
+            "open any three selected videos without configuring navigation");
+    browser.finishRequest(true);
+    require(!browser.active(), "ordinary frame keys when group size is off");
+
+    const auto another = temp.filePath("another");
+    require(QDir().mkpath(another), "second positional folder");
+    for (int scene = 1; scene <= 3; ++scene)
+        for (int model = 0; model < 5; ++model)
+            touch(another + QStringLiteral("/test%1_cam%2.mp4").arg(scene).arg(model));
+    selectContextAction(locations, 0, 1);
+    location->setText(another);
+    QMetaObject::invokeMethod(location, "returnPressed");
+    selectContextAction(locations, 0, 1);
+    order->setChecked(true);
+    open->click();
+    require(requests == 13 && opened[0].endsWith("scene1_model0.mp4") && opened[1].endsWith("test1_cam0.mp4"),
+            "compare same positions with different filenames");
     std::cout << "PASS: folder browser and navigation signals\n";
 }

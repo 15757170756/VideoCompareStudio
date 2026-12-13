@@ -2,15 +2,15 @@
 
 ## Use
 
-Left Media panel → Folders. Mode `Model folders`: add or drag four folders; order is A/B/C/D. Optionally include subdirectories. Select/double-click a matching scene; missing and duplicate relative stems are disabled. Folder matching is case-folded and ignores the extension only, so different model-specific filename suffixes are not stripped automatically. The scanner excludes `.vcsproxy.mp4`, ignores symlinks and recognizes common video suffixes. It does not open every video to probe the directory.
+In the left Media panel, open **Folders** and paste a path at the top. Enter opens a comparison JSON or browses a folder. Double-click a child directory to browse it. Right-click a directory, including the current folder, and choose **Add to comparison (CMP)** to register it in the next A/B/C/D slot. Double-click a complete scene to open it. Matching uses relative paths without extensions. When filenames differ, enable **Match by file order** for folders with equal numbers of clips in the same natural scene order.
 
 Mode `Single folder / by name`: add one folder and select the desired models from one numbered scene. For files like `00_Luna_clip.mp4` and `00_Pocket3_clip.MP4`, the prefix before the first underscore is the scene number and the next field is the model name. Click **Open selected models**. Scene navigation retains the selected models and skips scenes with missing or ambiguous matches.
 
-Mode `Single folder / fixed groups`: add one folder, set the total files per scene (for example, 5), select files from one naturally sorted group and click **Open selected models**. The same positions are used in every group. Groups start at the first sorted file and require consistent group size and model order.
+Mode **Single folder** lets you open any selection together with **Files per scene** off. To navigate repeating groups, set the total files per scene (for example, 5), select files from one naturally sorted group and choose **Open selected together** from the context menu or button. The same positions are used in every group. Groups start at the first sorted file and require consistent group size and model order.
 
 Left/Right switch scenes when scene navigation is active; Ctrl+Left/Right retains frame stepping. Existing transport buttons still step frames. Space plays/pauses; Shift A/B remains unchanged. Scene navigation ignores repeated keys while a switch is pending. Exit scene navigation retains the loaded videos and returns to ordinary arrow-key stepping. Individual file loads or a different source count deactivate scene navigation. Configuration changes invalidate the current catalog until another scene is opened.
 
-Right-click a video name to open that video. When several model files are selected, the menu also offers **Open selected models**. Right-click a complete scene to open it.
+Right-click a video name to open that video. When several files are selected, right-click one of them and choose **Open selected together**. Right-click a complete scene to open it.
 
 **Save set** proposes a `.vcset.json` in the first media folder. It records every scene's exact files in slot order and the scene that was open when saved. Paths within each media folder are relative to that folder. The folder path is relative to the JSON when the filesystem permits it. Keep the folder layout when sharing the manifest with the footage. **Load set** prompts for unavailable media folders and opens the saved scene when its files are available. Added files do not change saved scene membership. Older version 1 sets still use their original scan and grouping rules.
 

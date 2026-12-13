@@ -14,6 +14,7 @@ class QPushButton;
 class QLabel;
 class QCheckBox;
 class QJsonArray;
+class QLineEdit;
 
 namespace vcs {
 
@@ -41,6 +42,9 @@ protected:
 private:
     void modeChanged();
     void addFolder();
+    void openLocation();
+    void browseFolder(const QString& path);
+    void openFolderMenu(const QPoint& position);
     void removeFolder();
     void moveFolder(int delta);
     void refresh();
@@ -56,6 +60,11 @@ private:
     std::vector<SceneFile> scan(const QString& root) const;
 
     QComboBox* mode_ = nullptr;
+    QLineEdit* location_ = nullptr;
+    QListWidget* locations_ = nullptr;
+    QCheckBox* matchOrder_ = nullptr;
+    QLabel* foldersLabel_ = nullptr;
+    QString browsedFolder_;
     QListWidget* folders_ = nullptr;
     QListWidget* files_ = nullptr;
     QListWidget* scenes_ = nullptr;

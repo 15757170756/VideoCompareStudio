@@ -206,6 +206,8 @@ private:
     QString pendingSceneWarning_;
     QStringList pendingScenePaths_;
     QElapsedTimer sceneFirstFrameWait_;
+    QElapsedTimer sceneSwitchWait_;
+    QElapsedTimer sceneWarmupWait_;
     std::array<DecodedFramePtr, MaxSources> sceneFirstFrames_{};
     std::array<bool, MaxSources> scenePreviewRetried_{};
 

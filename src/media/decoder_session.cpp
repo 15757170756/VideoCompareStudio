@@ -312,8 +312,13 @@ bool DecoderSession::isTerminal() const
 
 bool DecoderSession::hasQueuedFrames() const
 {
+    return queuedFrameCount() != 0;
+}
+
+std::size_t DecoderSession::queuedFrameCount() const
+{
     std::lock_guard lock(frameMutex_);
-    return !frames_.empty();
+    return frames_.size();
 }
 
 DecodeMode DecoderSession::activeMode() const
@@ -1136,7 +1141,16 @@ DecoderSession::ReadResult DecoderSession::decodeNextFrame(DecodedFramePtr& fram
             return ReadResult::EndOfFile;
         }
 
+        QElapsedTimer packetRead;
+        if (tracePlaybackStages()) packetRead.start();
         const int readResult = av_read_frame(formatContext_, packet_);
+        if (packetRead.isValid()) {
+            const auto readUs = packetRead.nsecsElapsed() / 1000;
+            if (readUs >= 10000 && !stopRequested_.load()) {
+                qInfo("VCS_READ_STALL %lld %s", static_cast<long long>(readUs),
+                    qPrintable(metadata_.fileName));
+            }
+        }
         if (readResult == AVERROR_EOF) {
             demuxEof_ = true;
             continue;

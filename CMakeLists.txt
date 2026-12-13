@@ -134,7 +134,7 @@ target_compile_definitions(vcs_core PUBLIC
     WIN32_LEAN_AND_MEAN
 )
 
-qt_add_executable(VideoCompareStudio
+qt_add_executable(VideoCompareStudio WIN32
     MANUAL_FINALIZATION
     src/main.cpp
     src/app/main_window.cpp

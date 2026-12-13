@@ -75,6 +75,7 @@ public:
     bool isPlaying() const;
     bool isTerminal() const;
     bool hasQueuedFrames() const;
+    std::size_t queuedFrameCount() const;
     DecodeMode activeMode() const;
     bool proxyRecommended() const;
     QString statusMessage() const;
