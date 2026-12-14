@@ -18,6 +18,7 @@
 # Runtime / packaging
 /dist/
 /portable/
+/video_cmp_json/
 *.log
 
 # IDE

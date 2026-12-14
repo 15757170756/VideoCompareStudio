@@ -353,6 +353,11 @@ QSize VideoGrid::previewContentSize(int slotIndex) const
     return tiles_[slotIndex]->previewContentSize();
 }
 
+void VideoGrid::setTileDisplayName(int slotIndex, const QString& name)
+{
+    if (slotIndex >= 0 && slotIndex < tiles_.size()) tiles_[slotIndex]->setDisplayName(name);
+}
+
 QString VideoGrid::tileHudPrefix(int slotIndex) const
 {
     return slotIndex >= 0 && slotIndex < tiles_.size() ? tiles_[slotIndex]->hudPrefix() : QString();

@@ -7,6 +7,7 @@
 #include "sync/pts_mapper.h"
 
 #include <QString>
+#include <QFile>
 
 #include <atomic>
 #include <condition_variable>
@@ -23,6 +24,7 @@ extern "C" {
 
 struct AVCodecContext;
 struct AVFormatContext;
+struct AVIOContext;
 struct AVPacket;
 struct SwsContext;
 struct AVStream;
@@ -87,6 +89,8 @@ private:
 
     void workerMain();
     bool openInput();
+    bool configureBufferedInput(const QString& path);
+    void closeInput();
     bool openDecoder(bool hardware);
     void closeDecoder();
     bool seekTo(qint64 timelinePtsUs);
@@ -153,6 +157,8 @@ private:
     static constexpr std::size_t MaxQueuedFrames = 3;
 
     AVFormatContext* formatContext_ = nullptr;
+    AVIOContext* bufferedIo_ = nullptr;
+    QFile mediaFile_;
     AVCodecContext* codecContext_ = nullptr;
     AVPacket* packet_ = nullptr;
     AVStream* videoStream_ = nullptr;

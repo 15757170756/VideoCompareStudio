@@ -27,6 +27,9 @@ struct SceneCatalog {
 // Numeric runs are compared without integer conversion (arbitrarily long runs).
 bool naturalLess(const std::string& a, const std::string& b);
 SceneCatalog matchFolderScenes(const std::vector<std::vector<SceneFile>>& folders);
+// If exact names yield no complete scene, try the numeric prefix in
+// <scene>_<suffix> filenames. Preserve relative subfolder names in the key.
+SceneCatalog matchModelFolders(const std::vector<std::vector<SceneFile>>& folders);
 // Match <numeric scene>_<model>[_suffix] within a single folder.
 SceneCatalog matchNamedScenes(const std::vector<SceneFile>& files, std::vector<int> selected);
 // File list is already in visible natural order. Groups are anchored at index 0.

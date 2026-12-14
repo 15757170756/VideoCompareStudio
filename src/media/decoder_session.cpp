@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -22,6 +23,7 @@ extern "C" {
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/mathematics.h>
+#include <libavutil/mem.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
 #include <libswscale/swscale.h>
@@ -146,9 +148,7 @@ void DecoderSession::stop()
     if (packet_) {
         av_packet_free(&packet_);
     }
-    if (formatContext_) {
-        avformat_close_input(&formatContext_);
-    }
+    closeInput();
     if (swsContext_) {
         sws_freeContext(swsContext_);
         swsContext_ = nullptr;
@@ -358,27 +358,90 @@ void DecoderSession::setStatus(const QString& message, const QString& error)
     lastError_ = error;
 }
 
+bool DecoderSession::configureBufferedInput(const QString& path)
+{
+    constexpr int bufferSize = 1024 * 1024;
+    mediaFile_.setFileName(path);
+    if (!mediaFile_.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) return false;
+    auto* buffer = static_cast<unsigned char*>(av_malloc(bufferSize));
+    if (!buffer) {
+        mediaFile_.close();
+        return false;
+    }
+    bufferedIo_ = avio_alloc_context(buffer, bufferSize, 0, this,
+        [](void* opaque, uint8_t* destination, int size) -> int {
+            auto& session = *static_cast<DecoderSession*>(opaque);
+            if (session.stopRequested_.load()) return AVERROR_EXIT;
+            const qint64 count = session.mediaFile_.read(reinterpret_cast<char*>(destination), size);
+            if (count < 0) return AVERROR(EIO);
+            return count == 0 ? AVERROR_EOF : static_cast<int>(count);
+        }, nullptr,
+        [](void* opaque, int64_t offset, int whence) -> int64_t {
+            auto& file = static_cast<DecoderSession*>(opaque)->mediaFile_;
+            const int origin = whence & ~AVSEEK_FORCE;
+            if (origin == AVSEEK_SIZE) return file.size();
+            qint64 base = 0;
+            switch (origin) {
+            case SEEK_SET: break;
+            case SEEK_CUR: base = file.pos(); break;
+            case SEEK_END: base = file.size(); break;
+            default: return AVERROR(EINVAL);
+            }
+            if (base < 0 || offset < -base || offset > std::numeric_limits<qint64>::max() - base) {
+                return AVERROR(EINVAL);
+            }
+            const qint64 target = base + offset;
+            return file.seek(target) ? target : AVERROR(EIO);
+        });
+    if (!bufferedIo_) {
+        av_free(buffer);
+        mediaFile_.close();
+        return false;
+    }
+    formatContext_->pb = bufferedIo_;
+    formatContext_->flags |= AVFMT_FLAG_CUSTOM_IO;
+    return true;
+}
+
+void DecoderSession::closeInput()
+{
+    avformat_close_input(&formatContext_);
+    if (bufferedIo_) {
+        av_freep(&bufferedIo_->buffer);
+        avio_context_free(&bufferedIo_);
+    }
+    if (mediaFile_.isOpen()) mediaFile_.close();
+}
+
 bool DecoderSession::openInput()
 {
-    const QByteArray path = QFileInfo(decodePath_.isEmpty() ? metadata_.filePath : decodePath_)
-        .absoluteFilePath().toUtf8();
-    formatContext_ = avformat_alloc_context();
-    if (!formatContext_) {
-        setStatus(QStringLiteral("Cannot allocate media input"));
-        return false;
+    const QFileInfo input(decodePath_.isEmpty() ? metadata_.filePath : decodePath_);
+    const QString path = input.absoluteFilePath();
+    const QByteArray encodedPath = path.toUtf8();
+    const auto open = [&](bool buffered) {
+        formatContext_ = avformat_alloc_context();
+        if (!formatContext_) return AVERROR(ENOMEM);
+        formatContext_->interrupt_callback = {[](void* opaque) -> int {
+            return static_cast<DecoderSession*>(opaque)->stopRequested_.load();
+        }, this};
+        if (buffered) configureBufferedInput(path);
+        const int result = avformat_open_input(&formatContext_, encodedPath.constData(), nullptr, nullptr);
+        return result < 0 ? result : avformat_find_stream_info(formatContext_, nullptr);
+    };
+    const QString suffix = input.suffix().toLower();
+    // A larger compressed-input buffer reduces small interleaved reads when
+    // several UHD clips share a disk. The decoded-frame queue is unchanged.
+    const bool buffered = activeHighResolutionStreams_ >= 4
+        && metadata_.width >= 3840 && metadata_.height >= 2160
+        && (suffix == "mp4" || suffix == "mov" || suffix == "m4v")
+        && input.isFile() && !path.startsWith(QStringLiteral("//"));
+    int result = open(buffered);
+    if (result < 0 && bufferedIo_ && !stopRequested_.load()) {
+        closeInput();
+        result = open(false);
     }
-    formatContext_->interrupt_callback = {[](void* opaque) -> int {
-        return static_cast<DecoderSession*>(opaque)->stopRequested_.load();
-    }, this};
-    int result = avformat_open_input(&formatContext_, path.constData(), nullptr, nullptr);
     if (result < 0) {
         setStatus(QStringLiteral("Cannot open media"), ffmpegErrorString(result));
-        return false;
-    }
-
-    result = avformat_find_stream_info(formatContext_, nullptr);
-    if (result < 0) {
-        setStatus(QStringLiteral("Cannot read stream information"), ffmpegErrorString(result));
         return false;
     }
 
@@ -1342,9 +1405,7 @@ void DecoderSession::workerMain()
     bool inputOpened = openInput();
     if (!inputOpened && selectedProxy_) {
         const QString proxyError = lastError();
-        if (formatContext_) {
-            avformat_close_input(&formatContext_);
-        }
+        closeInput();
         if (packet_) {
             av_packet_free(&packet_);
         }
@@ -1358,9 +1419,7 @@ void DecoderSession::workerMain()
     }
 
     if (!inputOpened) {
-        if (formatContext_) {
-            avformat_close_input(&formatContext_);
-        }
+        closeInput();
         if (packet_) {
             av_packet_free(&packet_);
         }

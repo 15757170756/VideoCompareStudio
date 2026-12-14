@@ -6,10 +6,12 @@
 #include <QVector>
 #include <QPair>
 #include <QStringList>
+#include <array>
 
 class QComboBox;
 class QCheckBox;
 class QListWidget;
+class QListWidgetItem;
 class QPushButton;
 
 namespace vcs {
@@ -35,13 +37,20 @@ signals:
     void filesSelected(const QStringList& paths);
     void comparisonCountChanged(int count);
     void linkViewsToggled(bool linked);
+    void sourceDisplayNameChanged(int slot, const QString& name);
 
 private:
+    void editSourceName(int slot);
+    void updateSourceItem(QListWidgetItem* item);
+    QString sourceTitle(int slot) const;
+
     SceneBrowser* sceneBrowser_ = nullptr;
     QPushButton* addButton_ = nullptr;
+    QPushButton* renameButton_ = nullptr;
     QListWidget* listWidget_ = nullptr;
     QComboBox* countCombo_ = nullptr;
     QCheckBox* linkViewsCheck_ = nullptr;
+    std::array<QString, 8> sourceDisplayNames_;
 };
 
 } // namespace vcs

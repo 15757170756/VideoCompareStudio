@@ -4,11 +4,24 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Source display names
+
+- The Videos sidebar can set a display name for each source slot. Both grid renderers use the same HUD prefix, including the separator between the name and decoder status. Names follow their slots across scene switches in the current session.
+- Verified `luna ultra` and `pocket4p` in the unified grid in windowed and F11 fullscreen modes. The tile test covers the separator in both border modes and restoration of the default letter. Windows Release CTest passed 30/30.
+- Edit name is available from both Videos and Folders as soon as a source is loaded. The menu lists every loaded slot without requiring a row selection. The sidebar regression test changes slot D after a scene load and checks the name after switching scenes.
+
+## Automatic comparison manifests
+
+- Opening a folder comparison for the first time writes its complete catalog to `video_cmp_json` beside the executable. The catalog preserves missing slots and uses absolute media roots with relative paths inside each root.
+- The Windows app opened the original four-camera test set by scene number and advanced from 03 to 07 with the Right key, skipping two incomplete scenes. A separate four-camera, single-folder scan saved 20 scene entries, 14 of them complete. Loading the generated multi-folder manifest reopened all four sources at 00. Windows Release CTest passed 30/30.
+- The scene list now hides incomplete groups and numbers the visible scenes consecutively. The two existing manifests reopened with 4 and 14 visible scenes respectively. Manually verified that slot D kept its name through fullscreen playback, switching 03 → 07 → 03, and frame stepping. Windows Release CTest passed 30/30.
+
 ## Four-source 4K30 scene playback
 
 - The SDR unified renderer now covers four or more UHD sources at 29 fps or higher. With the original camera clips in scenes 00 and 02, separate swap chains had reduced tile D to 3.71 and 2.34 presented frames/s. The new automatic path delivered 29.99 and 29.42 frames/s per tile in the same tests. Loading the comparison JSON and switching 00 → 02 → 00 during playback also kept the unified renderer active. Windows Release CTest passed 30/30.
 - Repeat scene navigation caches metadata and moves decoder teardown off the UI thread. Opening a different scene still waits for its four first frames. The main timeline holds the previous views until linked sources have resolved a seek, then resumes the master clock.
 - Playback resumed by a scene switch fills the existing bounded decoder queues before restarting the master clock. In a fullscreen 14 → 15 → 16 → 15 → 14 → 15 run, four repeat switches presented 90 distinct frames per tile in the first three seconds. The first entry into scene 15 presented 76–78 frames per tile in that window. Individual demux reads from the original HDD took up to 130 ms during that entry. Direct playback of scene 15 from HDD and SSD reached about 29.97 fps per tile in separate runs.
+- Local MP4/MOV/M4V playback now uses a 1 MiB compressed-input buffer per UHD source when at least four UHD sources are active. In a fullscreen 02 → 03 → 02 → 03 run from the original HDD, each tile presented 89, 88 and 90 distinct frames respectively in the first three seconds after each switch. Longest subsequent gaps during the first 30 seconds were 75, 106 and 46 ms respectively. The older portable build also played scene 03 smoothly when opened directly, so that run does not establish a before-and-after gain during scene navigation. Windows Release CTest passed 30/30.
 
 ## JDD/SR scene navigation — 2026-12-12
 

@@ -51,7 +51,7 @@ public:
     ViewTransform viewTransform() const;
     qint64 frameCount() const { return frameCount_; }
     void setFillMode(bool fill);
-    void setLabelPrefix(const QString& prefix);
+    void setLabelPrefix(QChar slot, const QString& prefix);
     void setOverlayEnabled(bool enabled);
     void setPlaybackActive(bool active);
     // Used only to estimate a frame number after a plain time seek; exact
@@ -118,6 +118,7 @@ private:
     DecodedFramePtr currentFrame_;
     QString renderStatus_;
     QString labelPrefix_;
+    QChar labelSlot_;
 
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> renderTargetView_;

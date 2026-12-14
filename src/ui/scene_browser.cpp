@@ -3,6 +3,8 @@
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QDragEnterEvent>
@@ -38,9 +40,18 @@ QString pathKey(const QString& path) {
     const QString canonical = fi.canonicalFilePath();
     return QDir::cleanPath(canonical.isEmpty() ? fi.absoluteFilePath() : canonical).toCaseFolded();
 }
+bool writeSet(const QString& destination, const QJsonObject& document)
+{
+    QSaveFile file(destination);
+    const auto bytes = QJsonDocument(document).toJson();
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+}
 }
 
-SceneBrowser::SceneBrowser(QWidget* parent) : QWidget(parent)
+SceneBrowser::SceneBrowser(QWidget* parent, const QString& applicationDirectory)
+    : QWidget(parent)
+    , manifestDirectory_(QDir(applicationDirectory.isEmpty()
+          ? QCoreApplication::applicationDirPath() : applicationDirectory).filePath("video_cmp_json"))
 {
     setObjectName("sceneBrowser");
     setAcceptDrops(true);
@@ -139,22 +150,24 @@ SceneBrowser::SceneBrowser(QWidget* parent) : QWidget(parent)
     connect(build_, &QPushButton::clicked, this, &SceneBrowser::openSelectedModels);
     connect(stride_, &QSpinBox::valueChanged, this, [this](int) {
         if (mode_->currentIndex() == FixedGroupSize) {
-            catalog_ = {}; active_ = false; current_ = -1; showCatalog();
+            catalog_ = {}; active_ = false; current_ = -1; autoSaveNeeded_ = false; showCatalog();
         }
     });
-    connect(open_, &QPushButton::clicked, this, [this] { request(scenes_->currentRow()); });
+    connect(open_, &QPushButton::clicked, this, [this] { request(selectedScene()); });
     files_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(files_, &QListWidget::customContextMenuRequested, this, &SceneBrowser::openFileMenu);
     scenes_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(scenes_, &QListWidget::customContextMenuRequested, this, [this](const QPoint& position) {
         auto* item = scenes_->itemAt(position);
-        if (!item || busy_ || !(item->flags() & Qt::ItemIsEnabled)) return;
-        const int row = scenes_->row(item);
+        if (!item || busy_) return;
+        const int scene = visibleSceneIndices_[scenes_->row(item)];
         QMenu menu(this);
         auto* open = menu.addAction(tr("Open scene"));
-        if (menu.exec(scenes_->viewport()->mapToGlobal(position)) == open) request(row);
+        if (menu.exec(scenes_->viewport()->mapToGlobal(position)) == open) request(scene);
     });
-    connect(scenes_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) { request(scenes_->row(item)); });
+    connect(scenes_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        request(visibleSceneIndices_[scenes_->row(item)]);
+    });
     connect(scenes_, &QListWidget::currentRowChanged, this, [this] { updateControls(); });
     connect(folders_, &QListWidget::currentRowChanged, this, [this] { updateControls(); });
     connect(files_, &QListWidget::itemSelectionChanged, this, [this] { updateControls(); });
@@ -343,7 +356,9 @@ void SceneBrowser::refresh()
                     }
                 }
             }
-            if (catalog_.error.empty()) catalog_ = matchFolderScenes(folders);
+            if (catalog_.error.empty()) {
+                catalog_ = matchOrder_->isChecked() ? matchFolderScenes(folders) : matchModelFolders(folders);
+            }
         }
     } else if (!folders.empty()) {
         singleFiles_ = std::move(folders.front());
@@ -354,6 +369,7 @@ void SceneBrowser::refresh()
             item->setToolTip(path);
         }
     }
+    autoSaveNeeded_ = catalog_.initialIndex >= 0;
     showCatalog();
 }
 
@@ -384,6 +400,7 @@ void SceneBrowser::openSelectedModels()
     for (auto* item : files_->selectedItems()) selected.push_back(files_->row(item));
     catalog_ = selectedModelCatalog(std::move(selected));
     current_ = -1; active_ = false;
+    autoSaveNeeded_ = catalog_.initialIndex >= 0;
     showCatalog();
     // Building an explicit selection is also the requested open action.
     if (catalog_.initialIndex >= 0) request(catalog_.initialIndex);
@@ -391,23 +408,23 @@ void SceneBrowser::openSelectedModels()
 
 void SceneBrowser::showCatalog()
 {
+    const QSignalBlocker selectionBlocker(scenes_);
     scenes_->clear();
-    int complete = 0;
+    visibleSceneIndices_.clear();
     for (int i = 0; i < static_cast<int>(catalog_.scenes.size()); ++i) {
         const auto& scene = catalog_.scenes[i];
-        QString label = QStringLiteral("%1  %2").arg(i + 1).arg(fromUtf8(scene.name));
-        if (!scene.complete()) label += tr(" [incomplete]"); else ++complete;
+        if (!scene.complete()) continue;
+        visibleSceneIndices_.push_back(i);
+        const QString label = QStringLiteral("%1  %2").arg(visibleSceneIndices_.size()).arg(fromUtf8(scene.name));
         auto* item = new QListWidgetItem(label, scenes_);
         QStringList tooltip;
-        if (!scene.issue.empty()) tooltip << fromUtf8(scene.issue);
         for (std::size_t slot = 0; slot < scene.paths.size(); ++slot)
             tooltip << QStringLiteral("%1: %2").arg(QChar(static_cast<ushort>('A' + slot))).arg(fromUtf8(scene.paths[slot]));
         item->setToolTip(tooltip.join('\n'));
-        if (!scene.complete()) item->setFlags(item->flags() & ~Qt::ItemIsEnabled & ~Qt::ItemIsSelectable);
     }
-    if (catalog_.initialIndex >= 0) scenes_->setCurrentRow(catalog_.initialIndex);
+    scenes_->setCurrentRow(visibleRowForScene(catalog_.initialIndex));
     if (!catalog_.error.empty()) info_->setText(fromUtf8(catalog_.error));
-    else if (!catalog_.scenes.empty()) info_->setText(tr("%1/%2 complete scenes. Double-click to open.").arg(complete).arg(catalog_.scenes.size()));
+    else if (!visibleSceneIndices_.empty()) info_->setText(tr("%1 scenes. Double-click to open.").arg(visibleSceneIndices_.size()));
     else if (mode_->currentIndex() == ModelFolders)
         info_->setText(tr("Right-click two or more folders and add them to the comparison."));
     else if (mode_->currentIndex() == FixedGroupSize)
@@ -417,13 +434,27 @@ void SceneBrowser::showCatalog()
     updateControls();
 }
 
-void SceneBrowser::request(int row)
+int SceneBrowser::visibleRowForScene(int scene) const
 {
-    if (busy_ || row < 0 || row >= static_cast<int>(catalog_.scenes.size()) || !catalog_.scenes[row].complete()) return;
-    QStringList paths; for (const auto& path : catalog_.scenes[row].paths) paths << fromUtf8(path);
-    pending_ = row; setBusy(true);
-    info_->setText(tr("Loading scene %1/%2…").arg(row + 1).arg(catalog_.scenes.size()));
-    emit sceneRequested(paths, fromUtf8(catalog_.scenes[row].name));
+    const auto it = std::lower_bound(visibleSceneIndices_.begin(), visibleSceneIndices_.end(), scene);
+    return it != visibleSceneIndices_.end() && *it == scene
+        ? static_cast<int>(it - visibleSceneIndices_.begin()) : -1;
+}
+
+int SceneBrowser::selectedScene() const
+{
+    const int row = scenes_->currentRow();
+    return row >= 0 ? visibleSceneIndices_[row] : -1;
+}
+
+void SceneBrowser::request(int scene)
+{
+    const int row = visibleRowForScene(scene);
+    if (busy_ || row < 0) return;
+    QStringList paths; for (const auto& path : catalog_.scenes[scene].paths) paths << fromUtf8(path);
+    pending_ = scene; setBusy(true);
+    info_->setText(tr("Loading scene %1/%2…").arg(row + 1).arg(visibleSceneIndices_.size()));
+    emit sceneRequested(paths, fromUtf8(catalog_.scenes[scene].name));
 }
 
 void SceneBrowser::openFileMenu(const QPoint& position)
@@ -454,6 +485,8 @@ void SceneBrowser::navigate(int delta)
 
 void SceneBrowser::finishRequest(bool ok, const QString& message)
 {
+    QStringList details;
+    if (!message.isEmpty()) details << message;
     if (pending_ == -2) {
         pending_ = -1;
         if (ok) deactivate();
@@ -462,12 +495,24 @@ void SceneBrowser::finishRequest(bool ok, const QString& message)
         if (ok) {
             current_ = pending_;
             active_ = catalog_.nextComplete(current_, -1) >= 0 || catalog_.nextComplete(current_, 1) >= 0;
+            if (autoSaveNeeded_) {
+                const QString path = saveAutomaticSet();
+                autoSaveNeeded_ = path.isEmpty();
+                if (path.isEmpty()) {
+                    details << tr("Could not save a comparison JSON in %1.")
+                        .arg(QDir::toNativeSeparators(manifestDirectory_));
+                } else {
+                    info_->setToolTip(QDir::toNativeSeparators(path));
+                    details << tr("JSON saved in video_cmp_json: %1").arg(QFileInfo(path).fileName());
+                }
+            }
         }
         pending_ = -1;
     }
-    if (current_ >= 0) scenes_->setCurrentRow(current_);
-    const QString position = active_ ? tr("Scene %1/%2 · ←/→ scenes · Ctrl+←/→ frames").arg(current_ + 1).arg(catalog_.scenes.size()) : QString();
-    info_->setText(message.isEmpty() ? position : (position.isEmpty() ? message : position + "\n" + message));
+    if (current_ >= 0) scenes_->setCurrentRow(visibleRowForScene(current_));
+    if (active_) details.prepend(tr("Scene %1/%2 · ←/→ scenes · Ctrl+←/→ frames")
+        .arg(scenes_->currentRow() + 1).arg(visibleSceneIndices_.size()));
+    info_->setText(details.join(QLatin1Char('\n')));
     setBusy(false);
 }
 
@@ -483,7 +528,7 @@ void SceneBrowser::setBusy(bool busy) { busy_ = busy; updateControls(); }
 
 void SceneBrowser::updateControls()
 {
-    const int row = scenes_->currentRow(); const int folder = folders_->currentRow();
+    const int folder = folders_->currentRow();
     mode_->setEnabled(!busy_); folders_->setEnabled(!busy_); files_->setEnabled(!busy_);
     location_->setEnabled(!busy_); locations_->setEnabled(!busy_); matchOrder_->setEnabled(!busy_);
     scenes_->setEnabled(!busy_); recursive_->setEnabled(!busy_); stride_->setEnabled(!busy_);
@@ -492,7 +537,7 @@ void SceneBrowser::updateControls()
     down_->setEnabled(!busy_ && folder >= 0 && folder + 1 < folders_->count()); refresh_->setEnabled(!busy_);
     const auto selectedCount = files_->selectedItems().size();
     build_->setEnabled(!busy_ && selectedCount > 0 && selectedCount <= 8);
-    open_->setEnabled(!busy_ && row >= 0 && row < static_cast<int>(catalog_.scenes.size()) && catalog_.scenes[row].complete());
+    open_->setEnabled(!busy_ && selectedScene() >= 0);
     previous_->setEnabled(!busy_ && active_ && catalog_.nextComplete(current_, -1) >= 0);
     next_->setEnabled(!busy_ && active_ && catalog_.nextComplete(current_, 1) >= 0);
     save_->setEnabled(!busy_ && folders_->count() > 0 && catalog_.initialIndex >= 0);
@@ -502,8 +547,10 @@ void SceneBrowser::updateControls()
 
 void SceneBrowser::saveSet()
 {
-    const QDir root(folders_->item(0)->data(Qt::UserRole).toString());
-    const QString suggested = root.filePath(root.dirName() + ".vcset.json");
+    if (!QDir().mkpath(manifestDirectory_)) {
+        info_->setText(tr("Could not create %1.").arg(QDir::toNativeSeparators(manifestDirectory_)));
+    }
+    const QString suggested = automaticSetPath(setDocument());
     const QString path = QFileDialog::getSaveFileName(this, tr("Save comparison set"), suggested,
         tr("Comparison set (*.vcset.json)"));
     if (!path.isEmpty()) saveSetTo(path);
@@ -513,13 +560,20 @@ bool SceneBrowser::saveSetTo(const QString& path)
 {
     if (catalog_.initialIndex < 0 || folders_->count() == 0) return false;
     const QString destination = path.endsWith(".json", Qt::CaseInsensitive) ? path : path + ".vcset.json";
+    const bool saved = writeSet(destination, setDocument(destination));
+    info_->setText(saved ? tr("Comparison set saved with all scene paths.") : tr("Could not save comparison set."));
+    return saved;
+}
+
+QJsonObject SceneBrowser::setDocument(const QString& destination) const
+{
     const QDir manifestDir = QFileInfo(destination).absoluteDir();
     QStringList roots;
     QJsonArray dirs;
     for (int i = 0; i < folders_->count(); ++i) {
         const QString root = folders_->item(i)->data(Qt::UserRole).toString();
         roots.append(root);
-        dirs.append(manifestDir.relativeFilePath(root));
+        dirs.append(destination.isEmpty() ? root : manifestDir.relativeFilePath(root));
     }
     const int mode = mode_->currentIndex();
     QJsonArray scenes;
@@ -532,20 +586,45 @@ bool SceneBrowser::saveSetTo(const QString& path)
         }
         scenes.append(QJsonObject{{"name", fromUtf8(scene.name)}, {"files", files}, {"issue", fromUtf8(scene.issue)}});
     }
-    QJsonObject obj{{"version", 2}, {"mode", mode}, {"folders", dirs},
+    return QJsonObject{{"version", 2}, {"mode", mode}, {"folders", dirs},
         {"recursive", recursive_->isChecked()}, {"stride", stride_->value()}, {"scenes", scenes},
         {"matchByPosition", matchOrder_->isChecked()},
         {"startScene", current_ >= 0 ? current_ : catalog_.initialIndex}};
-    QSaveFile file(destination);
-    const auto bytes = QJsonDocument(obj).toJson();
-    const bool saved = file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
-    info_->setText(saved ? tr("Comparison set saved with all scene paths.") : tr("Could not save comparison set."));
-    return saved;
+}
+
+QString SceneBrowser::automaticSetPath(QJsonObject document) const
+{
+    const auto roots = document.value("folders").toArray();
+    const QString firstRoot = roots.at(0).toString();
+    QString name = QDir(firstRoot).dirName();
+    if (roots.size() > 1) {
+        const QDir parent = QFileInfo(firstRoot).absoluteDir();
+        const bool shareParent = std::all_of(roots.begin(), roots.end(), [&parent](const auto& root) {
+            return QFileInfo(root.toString()).absoluteDir() == parent;
+        });
+        name = shareParent ? parent.dirName() : QStringLiteral("Multi-folder");
+    }
+    if (name.isEmpty()) name = QStringLiteral("Comparison");
+
+    // One file per comparison configuration, regardless of the starting scene.
+    document.remove("startScene");
+    const auto hash = QCryptographicHash::hash(QJsonDocument(document).toJson(QJsonDocument::Compact),
+        QCryptographicHash::Sha256).toHex().left(12);
+    return QDir(manifestDirectory_).filePath(QStringLiteral("%1-%2.vcset.json").arg(name.left(48), QString::fromLatin1(hash)));
+}
+
+QString SceneBrowser::saveAutomaticSet() const
+{
+    if (!QDir().mkpath(manifestDirectory_)) return {};
+    const auto document = setDocument();
+    const QString path = automaticSetPath(document);
+    return writeSet(path, document) ? path : QString{};
 }
 
 void SceneBrowser::loadSet()
 {
-    const QString path = QFileDialog::getOpenFileName(this, tr("Load comparison set"), {}, tr("Comparison set (*.vcset.json *.json)"));
+    const QString path = QFileDialog::getOpenFileName(this, tr("Load comparison set"),
+        manifestDirectory_, tr("Comparison set (*.vcset.json *.json)"));
     if (!path.isEmpty()) loadSetFrom(path);
 }
 
@@ -624,6 +703,7 @@ bool SceneBrowser::loadSetFrom(const QString& path)
     modeChanged();
     for (const auto& root : roots) { auto* item = new QListWidgetItem(root, folders_); item->setData(Qt::UserRole, root); item->setToolTip(root); }
     refresh();
+    autoSaveNeeded_ = false;
     if (version == 2) {
         catalog_ = std::move(savedCatalog);
         showCatalog();
@@ -655,7 +735,7 @@ bool SceneBrowser::loadSetFrom(const QString& path)
         for (int j = 0; j < scenePaths.size(); ++j) {
             same &= pathKey(fromUtf8(scene.paths[j])) == legacyMediaKey(scenePaths[j].toString(), mode == ModelFolders ? j : 0);
         }
-        if (same) { scenes_->setCurrentRow(i); request(i); return true; }
+        if (same) { scenes_->setCurrentRow(visibleRowForScene(i)); request(i); return true; }
     }
     info_->setText(tr("Set loaded. Saved scene not available; choose a complete scene."));
     return true;

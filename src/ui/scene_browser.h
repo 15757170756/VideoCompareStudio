@@ -14,6 +14,7 @@ class QPushButton;
 class QLabel;
 class QCheckBox;
 class QJsonArray;
+class QJsonObject;
 class QLineEdit;
 
 namespace vcs {
@@ -21,7 +22,7 @@ namespace vcs {
 class SceneBrowser : public QWidget {
     Q_OBJECT
 public:
-    explicit SceneBrowser(QWidget* parent = nullptr);
+    explicit SceneBrowser(QWidget* parent = nullptr, const QString& applicationDirectory = {});
     bool active() const { return active_; }
     void navigate(int delta);
     void finishRequest(bool ok, const QString& message = {});
@@ -51,12 +52,17 @@ private:
     void openSelectedModels();
     SceneCatalog selectedModelCatalog(std::vector<int> selected) const;
     void showCatalog();
-    void request(int row);
+    int visibleRowForScene(int scene) const;
+    int selectedScene() const;
+    void request(int scene);
     void openFileMenu(const QPoint& position);
     QStringList setFolders(const QJsonArray& dirs, const QString& path);
     void updateControls();
     void saveSet();
     void loadSet();
+    QJsonObject setDocument(const QString& destination = {}) const;
+    QString automaticSetPath(QJsonObject document) const;
+    QString saveAutomaticSet() const;
     std::vector<SceneFile> scan(const QString& root) const;
 
     QComboBox* mode_ = nullptr;
@@ -65,6 +71,7 @@ private:
     QCheckBox* matchOrder_ = nullptr;
     QLabel* foldersLabel_ = nullptr;
     QString browsedFolder_;
+    QString manifestDirectory_;
     QListWidget* folders_ = nullptr;
     QListWidget* files_ = nullptr;
     QListWidget* scenes_ = nullptr;
@@ -86,11 +93,13 @@ private:
     QLabel* info_ = nullptr;
     QLabel* strideLabel_ = nullptr;
     SceneCatalog catalog_;
+    std::vector<int> visibleSceneIndices_;
     std::vector<SceneFile> singleFiles_;
     int current_ = -1;
     int pending_ = -1;
     bool active_ = false;
     bool busy_ = false;
+    bool autoSaveNeeded_ = false;
 };
 
 } // namespace vcs

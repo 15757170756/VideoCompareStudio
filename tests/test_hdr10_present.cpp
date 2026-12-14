@@ -119,7 +119,7 @@ int main(int argc, char** argv)
     vcs::D3D11VideoWidget widget(&context);
     widget.resize(320, 180);
     widget.show();
-    widget.setLabelPrefix(QStringLiteral("HDR test"));
+    widget.setLabelPrefix(QLatin1Char('A'), QStringLiteral("HDR test"));
 
     std::shared_ptr<AVFrame> raw(av_frame_alloc(), FrameDeleter{});
     if (!raw) return 1;

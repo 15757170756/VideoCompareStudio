@@ -488,6 +488,8 @@ void MainWindow::buildUi()
             this, &MainWindow::addMediaFiles);
     connect(mediaPanel_, &MediaPanel::comparisonCountChanged,
             this, &MainWindow::setComparisonCount);
+    connect(mediaPanel_, &MediaPanel::sourceDisplayNameChanged,
+            videoGrid_, &VideoGrid::setTileDisplayName);
     connect(videoGrid_, &VideoGrid::fileDropped,
             this, &MainWindow::loadFileIntoTile);
     const auto setLinkedViews = [this](bool linked) {

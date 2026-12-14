@@ -38,6 +38,18 @@ int main()
     require(matchFolderScenes({{}, {file("s", "x")}}).initialIndex == -1, "empty model folder");
     require(!matchFolderScenes({}).error.empty(), "no folders rejected");
 
+    auto numbered = matchModelFolders({
+        {file("day/00_luna", "luna/00.mp4"), file("day/02_luna", "luna/02.mp4"),
+         file("day/07_luna", "luna/07.mp4"), file("night/00_luna", "luna/night/00.mp4")},
+        {file("day/00_pocket", "pocket/00.mp4"), file("day/05_pocket", "pocket/05.mp4"),
+         file("day/07_pocket", "pocket/07.mp4")}});
+    require(numbered.scenes.size() == 5 && numbered.scenes[0].name == "day/00", "numbered fallback keeps subfolders");
+    require(numbered.nextComplete(0, 1) == 3 && numbered.scenes[3].paths[1] == "pocket/07.mp4",
+            "numbered fallback skips missing scenes rather than shifting slots");
+    const auto exact = matchModelFolders({{file("00_same", "a.mp4"), file("00_other", "x.mp4")},
+                                          {file("00_same", "b.mp4")}});
+    require(exact.scenes[exact.initialIndex].name == "00_same", "complete exact matches take precedence");
+
     // Five files per scene, four selected from the second group in noncontinuous order.
     std::vector<SceneFile> files;
     for (int scene = 0; scene < 4; ++scene) {

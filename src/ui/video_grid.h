@@ -27,6 +27,7 @@ public:
     QRect tileRect(int slot) const;
     int activeTileCount() const;
     void setTileMedia(int slotIndex, const MediaMetadata& metadata);
+    void setTileDisplayName(int slotIndex, const QString& name);
     void clearTile(int slotIndex);
     void setFrame(int slotIndex, const DecodedFramePtr& frame);
     void setPlaybackStatus(int slotIndex, const QString& status);

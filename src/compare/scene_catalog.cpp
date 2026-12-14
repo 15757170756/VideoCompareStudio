@@ -11,13 +11,20 @@ struct NaturalOrder {
     bool operator()(const std::string& a, const std::string& b) const { return naturalLess(a, b); }
 };
 
-std::pair<std::string, std::string> namedSceneKey(const std::string& key)
+std::size_t scenePrefixEnd(const std::string& key)
 {
     const auto base = key.find_last_of('/');
     const auto start = base == std::string::npos ? 0 : base + 1;
     const auto separator = key.find('_', start);
     if (separator == std::string::npos || separator == start
-        || !std::all_of(key.begin() + start, key.begin() + separator, digit)) return {};
+        || !std::all_of(key.begin() + start, key.begin() + separator, digit)) return std::string::npos;
+    return separator;
+}
+
+std::pair<std::string, std::string> namedSceneKey(const std::string& key)
+{
+    const auto separator = scenePrefixEnd(key);
+    if (separator == std::string::npos) return {};
     const auto end = key.find('_', separator + 1);
     return {key.substr(0, separator), key.substr(separator + 1, end - separator - 1)};
 }
@@ -94,6 +101,23 @@ SceneCatalog matchFolderScenes(const std::vector<std::vector<SceneFile>>& folder
     result.initialIndex = result.nextComplete(-1, 1);
     if (result.initialIndex < 0) result.error = "No complete matching scene. Check filenames and folders.";
     return result;
+}
+
+SceneCatalog matchModelFolders(const std::vector<std::vector<SceneFile>>& folders)
+{
+    auto exact = matchFolderScenes(folders);
+    if (exact.initialIndex >= 0) return exact;
+
+    auto numbered = folders;
+    for (auto& folder : numbered) {
+        std::erase_if(folder, [](const auto& file) {
+            return scenePrefixEnd(file.key) == std::string::npos;
+        });
+        for (auto& file : folder) file.key.resize(scenePrefixEnd(file.key));
+    }
+    auto matchingNumbers = matchFolderScenes(numbered);
+    if (matchingNumbers.initialIndex >= 0) return matchingNumbers;
+    return exact;
 }
 
 SceneCatalog makeStrideScenes(const std::vector<SceneFile>& files,

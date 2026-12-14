@@ -41,6 +41,18 @@ int main(int argc, char* argv[])
     tile.setBorderless(false);
     assert(tile.contentsRect() == windowedContents);
 
+    tile.setPlaybackStatus(QStringLiteral("D3D11VA decode active"));
+    assert(tile.hudPrefix() == QStringLiteral("C · GPU decode · D3D11VA"));
+    tile.setDisplayName(QStringLiteral("luna ultra"));
+    assert(tile.hudPrefix() == QStringLiteral("luna ultra · GPU decode · D3D11VA"));
+    tile.setBorderless(true);
+    assert(tile.hudPrefix() == QStringLiteral("luna ultra · GPU decode · D3D11VA"));
+    tile.clear();
+    assert(tile.hudPrefix() == QStringLiteral("luna ultra"));
+    tile.setDisplayName({});
+    assert(tile.hudPrefix() == QStringLiteral("C"));
+    tile.setBorderless(false);
+
     int reportedSlot = -1;
     QString reportedPath;
     tile.setFileDropCallback([&](int slotIndex, const QString& path) {

@@ -1,8 +1,13 @@
+#include "ui/media_panel.h"
 #include "ui/scene_browser.h"
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QInputDialog>
 #include <QListWidget>
 #include <QLineEdit>
 #include <QCheckBox>
@@ -10,6 +15,7 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cstdlib>
@@ -39,13 +45,66 @@ void selectContextAction(QListWidget* list, int row, int actionIndex)
     });
     QMetaObject::invokeMethod(list, "customContextMenuRequested", Q_ARG(QPoint, position));
 }
+
+void testSourceNames()
+{
+    vcs::MediaPanel panel;
+    auto* edit = panel.findChild<QPushButton*>("editSourceName");
+    auto* sources = panel.findChild<QListWidget*>("loadedSources");
+    auto* tabs = panel.findChild<QTabWidget*>();
+    require(edit && sources && tabs && !edit->isEnabled(), "no sources to rename");
+    tabs->setCurrentIndex(1);
+    panel.show();
+    const auto sceneSources = [](int scene) {
+        QVector<QPair<int, vcs::MediaMetadata>> result;
+        for (int slot = 0; slot < 4; ++slot) {
+            vcs::MediaMetadata metadata;
+            metadata.fileName = QStringLiteral("scene%1-camera%2.mp4").arg(scene).arg(slot);
+            result.append(qMakePair(slot, metadata));
+        }
+        return result;
+    };
+    panel.setSceneSwitchBusy(true);
+    panel.setSources(sceneSources(1));
+    require(!edit->isEnabled(), "rename disabled only during scene loading");
+    panel.setSceneSwitchBusy(false);
+    require(edit->isVisible() && edit->isEnabled() && !sources->currentItem(),
+            "rename enabled from Folders without selecting a video");
+
+    int slot = -1;
+    QString name;
+    QObject::connect(&panel, &vcs::MediaPanel::sourceDisplayNameChanged, &panel,
+        [&](int index, const QString& text) { slot = index; name = text; });
+    auto* menu = edit->menu();
+    menu->popup(edit->mapToGlobal(edit->rect().bottomLeft()));
+    require(menu->actions().size() == 4, "all four sources in rename menu");
+    auto* fourth = menu->actions().at(3);
+    menu->close();
+    QTimer::singleShot(0, &panel, [&] {
+        auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        require(dialog, "source name input opened");
+        dialog->setTextValue(QStringLiteral("Pocket4P"));
+        dialog->accept();
+    });
+    fourth->trigger();
+    require(slot == 3 && name == "Pocket4P", "rename targets source D");
+    panel.setSceneSwitchBusy(true);
+    panel.setSources(sceneSources(2));
+    panel.setSceneSwitchBusy(false);
+    require(edit->isEnabled() && sources->item(3)->text().contains("Pocket4P")
+            && sources->item(3)->text().contains("scene2-camera3.mp4"),
+            "renaming remains available and aliases follow slots after scene refresh");
+}
 }
 
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
     QTemporaryDir temp; require(temp.isValid(), "temporary directory");
-    vcs::SceneBrowser browser;
+    const auto program = temp.filePath("program");
+    vcs::SceneBrowser browser(nullptr, program);
+    const QDir autoSets(program + "/video_cmp_json");
+    const auto generatedFiles = [&] { return autoSets.entryList({"*.vcset.json"}, QDir::Files); };
     auto* mode = browser.findChild<QComboBox*>("sceneMode");
     auto* scenes = browser.findChild<QListWidget*>("sceneList");
     auto* files = browser.findChild<QListWidget*>("sceneFiles");
@@ -71,15 +130,27 @@ int main(int argc, char** argv)
     QObject::connect(&browser, &vcs::SceneBrowser::sceneRequested, &browser,
         [&](const QStringList& paths, const QString&) { opened = paths; ++requests; });
     browser.addFolderPaths(dirs);
-    require(scenes->count() == 3 && !(scenes->item(1)->flags() & Qt::ItemIsEnabled), "incomplete group disabled");
+    require(scenes->count() == 2 && scenes->item(1)->text() == "2  scene10", "incomplete group hidden");
     open->click();
     require(requests == 1 && opened.size() == 4 && opened[2].endsWith("model2/scene1.mp4"), "first 4-folder request");
+    require(generatedFiles().isEmpty(), "comparison JSON waits for successful open");
     browser.navigate(1); require(requests == 1, "busy navigation blocked");
     browser.finishRequest(true); require(browser.active(), "scene active");
+    const auto firstSet = generatedFiles();
+    require(firstSet.size() == 1, "4-folder comparison automatically saved beside program");
+    QFile firstManifest(autoSets.filePath(firstSet.constFirst()));
+    require(firstManifest.open(QIODevice::ReadOnly), "open generated manifest");
+    const auto obj = QJsonDocument::fromJson(firstManifest.readAll()).object();
+    firstManifest.close();
+    require(obj.value("folders").toArray().at(2).toString() == dirs[2], "absolute external folder paths");
+    require(obj.value("scenes").toArray().size() == 3
+        && obj.value("scenes").toArray().at(1).toObject().value("files").toArray().at(2).toString().isEmpty(),
+        "all groups and missing slots recorded");
     browser.navigate(1); require(requests == 2 && opened[0].endsWith("scene10.mov"), "skip incomplete group");
     browser.finishRequest(false, "probe failed");
     browser.navigate(1); require(requests == 3 && opened[0].endsWith("scene10.mov"), "failed probe keeps old index");
     browser.finishRequest(true);
+    require(generatedFiles() == firstSet, "scene navigation does not create a new manifest");
     browser.navigate(-1); require(requests == 4 && opened[0].endsWith("scene1.mp4"), "back to original scene");
     browser.finishRequest(true);
     browser.deactivate(); browser.navigate(1); require(requests == 4 && !browser.active(), "manual frame mode");
@@ -99,6 +170,7 @@ int main(int argc, char** argv)
     require(build, "build group button"); build->click();
     require(requests == 5 && opened.size() == 4 && opened[1].endsWith("scene2_model2.mp4"), "noncontiguous seed from scene 2");
     browser.finishRequest(true);
+    require(generatedFiles().size() == 2, "stride comparison automatically saved");
     browser.navigate(1); require(requests == 6 && opened[3].endsWith("scene3_model4.mp4"), "stride=5 next group");
     browser.finishRequest(true);
     browser.navigate(1); require(requests == 6, "no wrap beyond last scene");
@@ -119,7 +191,7 @@ int main(int argc, char** argv)
     build->click();
     require(requests == 8 && opened.size() == 4 && opened[1].endsWith("00_Pocket3_clip.mp4"), "open four models by filename");
     browser.finishRequest(true);
-    require(scenes->count() == 3 && !(scenes->item(1)->flags() & Qt::ItemIsEnabled), "missing named model disables scene");
+    require(scenes->count() == 2 && scenes->item(1)->text() == "2  02", "missing named model hides scene");
     browser.navigate(1);
     require(requests == 9 && opened[1].endsWith("02_Pocket3_clip.mp4") && opened[3].endsWith("02_Pocket4P_clip.mp4"),
             "name navigation skips incomplete group and preserves slots");
@@ -156,6 +228,7 @@ int main(int argc, char** argv)
             "open any three selected videos without configuring navigation");
     browser.finishRequest(true);
     require(!browser.active(), "ordinary frame keys when group size is off");
+    require(generatedFiles().size() == 4, "named and ungrouped selections each yield one manifest");
 
     const auto another = temp.filePath("another");
     require(QDir().mkpath(another), "second positional folder");
@@ -170,5 +243,14 @@ int main(int argc, char** argv)
     open->click();
     require(requests == 13 && opened[0].endsWith("scene1_model0.mp4") && opened[1].endsWith("test1_cam0.mp4"),
             "compare same positions with different filenames");
+    browser.finishRequest(true);
+    require(browser.loadSetFrom(autoSets.filePath(firstSet.constFirst())), "reload generated exact-name set");
+    browser.finishRequest(true);
+    require(scenes->count() == 2, "reloaded manifest hides incomplete scenes as well");
+    scenes->setCurrentRow(1);
+    open->click();
+    require(requests == 15 && opened[0].endsWith("scene10.mov"), "direct open resolves visible row after hidden scene");
+    browser.finishRequest(true);
+    testSourceNames();
     std::cout << "PASS: folder browser and navigation signals\n";
 }

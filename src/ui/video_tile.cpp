@@ -112,7 +112,15 @@ void VideoTile::dropEvent(QDropEvent* event)
 
 void VideoTile::updateHudPrefix()
 {
-    if (previewWidget_) previewWidget_->setLabelPrefix(hudPrefix());
+    const QChar slot(static_cast<ushort>('A' + slotIndex_));
+    previewWidget_->setLabelPrefix(slot, hudPrefix());
+}
+
+void VideoTile::setDisplayName(const QString& name)
+{
+    if (displayName_ == name) return;
+    displayName_ = name;
+    updateHudPrefix();
 }
 
 void VideoTile::releasePresentation()
@@ -130,12 +138,8 @@ void VideoTile::setBorderless(bool borderless)
 
 QString VideoTile::hudPrefix() const
 {
-    // Keep the in-picture HUD short: slot letter + decode state. The full file
-    // name and details stay in the Media panel/tooltips.
-    QString title = titleLabel_ ? titleLabel_->text().trimmed() : QString();
-    if (!title.isEmpty()) {
-        title = title.left(1);
-    }
+    const QChar slot(static_cast<ushort>('A' + slotIndex_));
+    QString prefix = displayName_.isEmpty() ? QString(slot) : displayName_;
     QString status = decoderStatusLabel_ ? decoderStatusLabel_->text().trimmed() : QString();
     if (status == QStringLiteral("Decoder: idle") || status == QStringLiteral("Decoder: waiting")) {
         status.clear();
@@ -143,7 +147,6 @@ QString VideoTile::hudPrefix() const
     if (status.size() > 34) {
         status = status.left(31) + QChar(0x2026);
     }
-    QString prefix = title;
     if (!status.isEmpty()) {
         prefix += QStringLiteral(" · ") + status;
     }

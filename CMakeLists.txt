@@ -354,6 +354,7 @@ if(BUILD_TESTING)
     add_test(NAME scene_catalog COMMAND test_scene_catalog)
 
     add_executable(test_scene_browser tests/test_scene_browser.cpp
+        src/ui/media_panel.cpp src/ui/media_panel.h
         src/ui/scene_browser.cpp src/ui/scene_browser.h src/compare/scene_catalog.cpp)
     target_include_directories(test_scene_browser PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_scene_browser PRIVATE Qt6::Widgets)

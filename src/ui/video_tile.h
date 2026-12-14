@@ -22,6 +22,7 @@ public:
     explicit VideoTile(int slotIndex, D3D11Context* context, QWidget* parent = nullptr);
     void clear();
     void setMedia(const MediaMetadata& metadata);
+    void setDisplayName(const QString& name);
     void setFrame(const DecodedFramePtr& frame);
     void releasePresentation();
     void setPlaybackStatus(const QString& status);
@@ -70,6 +71,7 @@ private:
     int hdrPreference_ = 0; // 0=SDR, 2=scRGB, 3=HDR10
     int sourceWidth_ = 0;
     int sourceHeight_ = 0;
+    QString displayName_;
     QString lastPlaybackStatus_;
     std::function<void(int, const ViewTransform&)> viewTransformCallback_;
     std::function<void(int, const QString&)> fileDropCallback_;

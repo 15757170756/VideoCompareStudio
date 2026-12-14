@@ -235,8 +235,9 @@ ViewTransform D3D11VideoWidget::viewTransform() const
     return viewTransform_;
 }
 
-void D3D11VideoWidget::setLabelPrefix(const QString& prefix)
+void D3D11VideoWidget::setLabelPrefix(QChar slot, const QString& prefix)
 {
+    labelSlot_ = slot;
     if (labelPrefix_ == prefix) {
         return;
     }
@@ -981,7 +982,7 @@ void D3D11VideoWidget::drawOverlay()
     HGDIOBJ oldFont = SelectObject(memory, font);
     RECT firstRect{padding, 0, stripWidth - padding, lineHeight};
     DrawTextW(memory, wideFirst.c_str(), -1, &firstRect,
-               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     if (stripHeight > lineHeight + 2) {
         SetTextColor(memory, RGB(176, 188, 204));
         HFONT detailFont = CreateFontW(-qMax(1, qRound(12 * dpr)), 0, 0, 0, FW_NORMAL, FALSE, FALSE,
@@ -1336,7 +1337,7 @@ HRESULT D3D11VideoWidget::present(UINT interval)
     if (traceMode != 0 && result == S_OK && currentFrame_ && !labelPrefix_.isEmpty()) {
         const char* route = currentFrame_->nativeSdrPreview ? "native"
             : currentFrame_->toneMapped ? "fallback" : "other";
-        qInfo("VCS_GRID_TILE %c %s %lld", labelPrefix_.front().toLatin1(), route,
+        qInfo("VCS_GRID_TILE %c %s %lld", labelSlot_.toLatin1(), route,
               static_cast<long long>(currentFrame_->timelinePtsUs));
     }
     if (trace) {
