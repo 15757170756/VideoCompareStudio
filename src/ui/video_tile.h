@@ -3,6 +3,7 @@
 #include "media/decoded_frame.h"
 #include "media/media_types.h"
 #include "render/view_transform.h"
+#include "render/video_hud.h"
 #include <functional>
 
 #include <QFrame>
@@ -44,12 +45,14 @@ public:
     bool hdrOutputRejected() const;
     qint64 frameCount() const;
     QSize previewContentSize() const;
-    QString hudPrefix() const;
+    VideoHudText hudText() const;
     QString scaleReadout() const;
     void setViewTransformCallback(std::function<void(int, const ViewTransform&)> callback);
     // Called with the slot index and a local file path when a video is dropped
     // onto this tile. Empty tiles show a drop hint and accept drag & drop.
     void setFileDropCallback(std::function<void(int, const QString&)> callback);
+    void setClickCallback(std::function<void()> callback);
+    void setCompareSelected(bool selected);
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -72,6 +75,7 @@ private:
     int sourceWidth_ = 0;
     int sourceHeight_ = 0;
     QString displayName_;
+    QString hudFileName_;
     QString lastPlaybackStatus_;
     std::function<void(int, const ViewTransform&)> viewTransformCallback_;
     std::function<void(int, const QString&)> fileDropCallback_;

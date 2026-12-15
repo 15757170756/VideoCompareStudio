@@ -120,7 +120,8 @@ int main(int argc, char** argv)
         grid.setTileImage(i, image);
     }
     grid.setLinkedViews(false);
-    grid.setTileHud(0, QStringLiteral("A · GPU decode · D3D11VA"), QSize(1280, 720), false, 0);
+    grid.setTileHud(0, {QStringLiteral("original.mp4"), QStringLiteral("Luna Ultra"),
+                       QStringLiteral("GPU decode · D3D11VA")}, QSize(1280, 720), false, 0);
     grid.show();
 
     QElapsedTimer timer;
@@ -148,18 +149,12 @@ int main(int argc, char** argv)
         && captured.size() == QSize(client.right - client.left, client.bottom - client.top),
         "captured size matches the physical client rect");
     const auto pixel = [&](int x, int y) { return captured.pixelColor(x * captured.width() / 320, y * captured.height() / 180); };
-    const QColor tl = pixel(80, 45);
-    const QColor tr = pixel(240, 45);
-    const QColor bl = pixel(80, 135);
-    const QColor br = pixel(240, 135);
-    check(tl.red() > 180 && tl.green() < 80, "top-left tile is red");
-    check(tr.green() > 180 && tr.red() < 80, "top-right tile is green");
-    check(bl.blue() > 180 && bl.red() < 80, "bottom-left tile is blue");
-    check(br.red() > 180 && br.green() > 180 && br.blue() < 80, "bottom-right tile is yellow");
 
     // Input: wheel zooms the tile under the cursor, drag pans it, right-click resets.
     const QPoint topLeft(80, 45);
     const QPoint bottomRight(240, 135);
+    QVector<int> clickedSlots;
+    grid.setClickHandler([&](int slot) { clickedSlots.append(slot); });
     QWheelEvent wheel(topLeft, grid.mapToGlobal(topLeft), QPoint(), QPoint(0, 120),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     QApplication::sendEvent(&grid, &wheel);
@@ -181,6 +176,7 @@ int main(int argc, char** argv)
     check(std::abs(grid.viewTransform(0).panX) > 0.0
               && grid.viewTransform(0).scale == scaleBefore,
           "drag pans without changing zoom");
+    check(clickedSlots.isEmpty(), "drag does not select a comparison tile");
 
     QMouseEvent rightClick(QEvent::MouseButtonPress, topLeft, grid.mapToGlobal(topLeft),
                            Qt::RightButton, Qt::RightButton, Qt::NoModifier);
@@ -198,9 +194,39 @@ int main(int argc, char** argv)
     QImage withoutHud;
     check(grid.readBackBuffer(withoutHud) && withoutHud != captured,
           "unified Info toggle hides the playback HUD");
-    grid.setOverlayEnabled(true);
+    if (!withoutHud.isNull()) {
+        const auto basePixel = [&](int x, int y) {
+            return withoutHud.pixelColor(x * withoutHud.width() / 320, y * withoutHud.height() / 180);
+        };
+        const QColor tl = basePixel(80, 45), tr = basePixel(240, 45);
+        const QColor bl = basePixel(80, 135), br = basePixel(240, 135);
+        check(tl.red() > 180 && tl.green() < 80, "top-left tile is red");
+        check(tr.green() > 180 && tr.red() < 80, "top-right tile is green");
+        check(bl.blue() > 180 && bl.red() < 80, "bottom-left tile is blue");
+        check(br.red() > 180 && br.green() > 180 && br.blue() < 80, "bottom-right tile is yellow");
+    }
     check(grid.viewTransform(0).scale == 1.0 && grid.viewTransform(0).panX == 0.0,
           "right-click resets the tile view");
+    QMouseEvent selectPress(QEvent::MouseButtonPress, bottomRight, grid.mapToGlobal(bottomRight),
+                            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent selectRelease(QEvent::MouseButtonRelease, bottomRight, grid.mapToGlobal(bottomRight),
+                              Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&grid, &selectPress);
+    QApplication::sendEvent(&grid, &selectRelease);
+    check(clickedSlots == QVector<int>{3}, "left click selects the tile under the pointer");
+
+    grid.setCompareSelection(1, 2);
+    for (int i = 0; i < 3; ++i) { grid.repaint(); QApplication::processEvents(); }
+    QImage selected;
+    const auto hasBorder = [](const QColor& color) {
+        return color.red() > 175 && color.red() < 210 && color.green() > 65 && color.green() < 100;
+    };
+    check(grid.readBackBuffer(selected)
+        && hasBorder(selected.pixelColor(3 * selected.width() / 4, 0))
+        && hasBorder(selected.pixelColor(selected.width() / 4, selected.height() / 2))
+        && !hasBorder(selected.pixelColor(selected.width() / 4, 0)),
+        "comparison borders mark only the selected tiles with the HUD hidden");
+    grid.setCompareSelection(-1, -1);
 
     grid.setLinkedViews(true);
     grid.resetView(0);

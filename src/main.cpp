@@ -9,6 +9,7 @@
 #include <QPair>
 #include <QStringList>
 #include <QTextStream>
+#include <QTranslator>
 #include <QVector>
 
 #include <cmath>
@@ -37,11 +38,18 @@ int main(int argc, char* argv[])
         if (std::strcmp(argv[i], "--export-out") == 0) { headless = true; break; }
     }
     std::unique_ptr<QCoreApplication> app;
+    std::unique_ptr<QTranslator> translator;
     if (headless) {
         app = std::make_unique<QCoreApplication>(argc, argv);
     } else {
         auto gui = std::make_unique<QApplication>(argc, argv);
         gui->setWindowIcon(QIcon(QStringLiteral(":/resources/app_icon.png")));
+        if (qgetenv("VCS_UI_LANGUAGE") != "en") {
+            translator = std::make_unique<QTranslator>(gui.get());
+            if (translator->load(QStringLiteral(":/i18n/vcs_zh_CN.qm"))) {
+                gui->installTranslator(translator.get());
+            }
+        }
         app = std::move(gui);
     }
     QCoreApplication::setApplicationName("VideoCompare Studio");

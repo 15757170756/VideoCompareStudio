@@ -1,4 +1,6 @@
+#include "ui/ui_text.h"
 #include "app/main_window.h"
+#include "ui/workspace_style.h"
 
 #include "render/d3d11_context.h"
 #include "render/playback_trace.h"
@@ -71,16 +73,59 @@ class InspectorRail final : public QToolButton {
 public:
     explicit InspectorRail(QWidget* parent) : QToolButton(parent) {}
 
+    QSize sizeHint() const override
+    {
+        const QFontMetrics metrics(font());
+        const QString label = text();
+        if (hasUprightLabel(label)) {
+            int glyphWidth = 0;
+            for (const auto character : label) {
+                glyphWidth = qMax(glyphWidth, metrics.horizontalAdvance(character));
+            }
+            return {qMax(28, glyphWidth + 12), lineHeight(metrics) * static_cast<int>(label.size()) + 12};
+        }
+        return {qMax(28, metrics.height() + 12), qMax(96, metrics.horizontalAdvance(label) + 16)};
+    }
+
 protected:
     void paintEvent(QPaintEvent*) override
     {
+        QStyleOptionToolButton option;
+        initStyleOption(&option);
+        const QString label = text();
+        if (hasUprightLabel(label)) {
+            QPainter painter(this);
+            painter.setFont(font());
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setBrush(underMouse() ? QColor(64, 68, 79) : QColor(52, 54, 62));
+            painter.setPen(QColor(67, 70, 80));
+            painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 9, 9);
+            const int line = lineHeight(painter.fontMetrics());
+            int y = (height() - line * static_cast<int>(label.size())) / 2;
+            painter.setPen(palette().buttonText().color());
+            for (const auto character : label) {
+                painter.drawText(QRect(0, y, width(), line), Qt::AlignCenter | Qt::TextSingleLine,
+                                 QString(character));
+                y += line;
+            }
+            return;
+        }
         QStylePainter painter(this);
         painter.translate(0, height());
         painter.rotate(-90);
-        QStyleOptionToolButton option;
-        initStyleOption(&option);
         option.rect = QRect(0, 0, height(), width());
         painter.drawComplexControl(QStyle::CC_ToolButton, option);
+    }
+
+private:
+    static bool hasUprightLabel(const QString& label)
+    {
+        return !label.isEmpty() && label.front().script() == QChar::Script_Han;
+    }
+
+    static int lineHeight(const QFontMetrics& metrics)
+    {
+        return metrics.height() + 4;
     }
 };
 
@@ -124,28 +169,7 @@ MainWindow::MainWindow(
     const int initialHeight = qBound(480, available.height() - 60, 960);
     resize(initialWidth, initialHeight);
     setMinimumSize(qMin(1000, initialWidth), qMin(640, initialHeight));
-    setStyleSheet(
-        "QMainWindow, QWidget { background: #202630; color: #d8dee9; }"
-        "QPushButton { background: #303a48; border: 1px solid #465264; "
-        "border-radius: 4px; padding: 6px 10px; }"
-        "QPushButton:hover { background: #3a4656; }"
-        "QComboBox, QSpinBox { background: #171b22; border: 1px solid #465264; padding: 4px; }"
-        "QTabWidget::pane { border: 1px solid #343b46; }"
-        "QTabBar::tab { background: #252d38; padding: 6px 10px; }"
-        "QTabBar::tab:selected { background: #39475a; }"
-        "QToolButton { background: #303a48; border: 1px solid #465264; border-radius: 4px; padding: 2px; }"
-        "QToolButton:hover { background: #3a4656; }"
-        "QToolButton:checked { background: #3f5a7a; border-color: #6f9fd0; }"
-        "QSlider::groove:horizontal { height: 4px; background: #303a48; border-radius: 2px; }"
-        "QSlider::sub-page:horizontal { background: #4f7fbf; border-radius: 2px; }"
-        "QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: #a8c8f0; }"
-        "QScrollBar:vertical { background: #171b22; width: 9px; margin: 0; }"
-        "QScrollBar::handle:vertical { background: #465264; min-height: 18px; border-radius: 4px; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
-        "QScrollBar:horizontal { background: #171b22; height: 9px; margin: 0; }"
-        "QScrollBar::handle:horizontal { background: #465264; min-width: 18px; border-radius: 4px; }"
-        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
-        "QSplitter::handle { background: #2a323e; }");
+    setStyleSheet(QString::fromUtf8(workspaceStyle));
 
     buildUi();
     // Capture Shift press/release regardless of which child widget has focus.
@@ -205,6 +229,7 @@ void MainWindow::buildUi()
     // Compact view toolbar: collapse side panels, shrink the bottom bar or go
     // fullscreen without touching the compare state.
     topBar_ = new QWidget(central);
+    topBar_->setObjectName(QStringLiteral("topBar"));
     auto* topLayout = new QHBoxLayout(topBar_);
     topLayout->setContentsMargins(0, 0, 0, 0);
     topLayout->setSpacing(4);
@@ -217,13 +242,13 @@ void MainWindow::buildUi()
         topLayout->addWidget(button);
         return button;
     };
-    mediaToggle_ = makeToggle("Media", true);
-    inspectorToggle_ = makeToggle("Inspector", inspectorEnabled_);
-    timelineToggle_ = makeToggle("Timeline", true);
+    mediaToggle_ = makeToggle(uiText("Media"), true);
+    inspectorToggle_ = makeToggle(uiText("Inspector"), inspectorEnabled_);
+    timelineToggle_ = makeToggle(uiText("Timeline"), true);
     fillToggle_ = new QToolButton(topBar_);
-    fillToggle_->setText("Fill");
+    fillToggle_->setText(uiText("Fill"));
     fillToggle_->setCheckable(true);
-    fillToggle_->setToolTip("Fill each tile by cropping instead of letterboxing");
+    fillToggle_->setToolTip(uiText("Fill each tile by cropping instead of letterboxing"));
     topLayout->addWidget(fillToggle_);
     connect(fillToggle_, &QToolButton::clicked, this, [this] { fillChosen_ = true; });
     connect(fillToggle_, &QToolButton::toggled, this, [this](bool on) {
@@ -233,10 +258,10 @@ void MainWindow::buildUi()
         if (unifiedGrid_) unifiedGrid_->setFillMode(on);
     });
     infoToggle_ = new QToolButton(topBar_);
-    infoToggle_->setText(QStringLiteral("Info"));
+    infoToggle_->setText(uiText("Info"));
     infoToggle_->setCheckable(true);
     infoToggle_->setChecked(true);
-    infoToggle_->setToolTip(QStringLiteral("Show or hide the in-picture status text"));
+    infoToggle_->setToolTip(uiText("Show or hide the in-picture status text"));
     topLayout->addWidget(infoToggle_);
     connect(infoToggle_, &QToolButton::toggled, this, [this](bool on) {
         if (videoGrid_) {
@@ -245,15 +270,14 @@ void MainWindow::buildUi()
         if (unifiedGrid_) unifiedGrid_->setOverlayEnabled(on);
     });
     exportButton_ = new QToolButton(topBar_);
-    exportButton_->setText(QStringLiteral("Export…"));
-    exportButton_->setToolTip(QStringLiteral(
-        "Export the selected reference/candidate pair as an MP4 video"));
+    exportButton_->setText(uiText("Export…"));
+    exportButton_->setToolTip(uiText("Export the selected reference/candidate pair as an MP4 video"));
     topLayout->addWidget(exportButton_);
     connect(exportButton_, &QToolButton::clicked, this, &MainWindow::chooseAndStartExport);
     topLayout->addStretch(1);
     fullscreenToggle_ = new QToolButton(topBar_);
-    fullscreenToggle_->setText("Fullscreen (F11)");
-    fullscreenToggle_->setToolTip("Toggle fullscreen playback (Esc to exit)");
+    fullscreenToggle_->setText(uiText("Fullscreen (F11)"));
+    fullscreenToggle_->setToolTip(uiText("Toggle fullscreen playback (Esc to exit)"));
     topLayout->addWidget(fullscreenToggle_);
 
     connect(mediaToggle_, &QToolButton::toggled, this, [this](bool on) {
@@ -280,7 +304,7 @@ void MainWindow::buildUi()
     videoGrid_ = new VideoGrid(d3d11Context_, centerSplitter);
     readoutLabel_ = new QLabel(this);
     readoutLabel_->setStyleSheet("color: #9aa5b5; padding-right: 8px;");
-    readoutLabel_->setText(QStringLiteral("Zoom a tile to see source → box % · zoom"));
+    readoutLabel_->setText(uiText("Zoom a tile to see source → box % · zoom"));
     readoutLabel_->setToolTip(QStringLiteral(
         "Live readout of the tile being zoomed/panned: source resolution, displayed "
         "video area, area width as % of source width, and active zoom."));
@@ -341,7 +365,7 @@ void MainWindow::buildUi()
     fullscreenTransport_->setAttribute(Qt::WA_StyledBackground);
     fullscreenTransport_->setObjectName(QStringLiteral("fullscreenTransport"));
     fullscreenTransport_->setStyleSheet(
-        "#fullscreenTransport { background: #202630; border-radius: 5px; }");
+        "#fullscreenTransport { background: #292d36; border-radius: 10px; }");
     auto* fullscreenControls = new QHBoxLayout(fullscreenTransport_);
     fullscreenControls->setContentsMargins(6, 5, 6, 5);
     fullscreenControls->setSpacing(4);
@@ -358,7 +382,7 @@ void MainWindow::buildUi()
     fullscreenFrameNumber_ = new QLabel(QStringLiteral("—"), fullscreenTransport_);
     fullscreenFrameNumber_->setAlignment(Qt::AlignCenter);
     fullscreenFrameNumber_->setMinimumWidth(60);
-    fullscreenFrameNumber_->setAccessibleName(QStringLiteral("Current source frame"));
+    fullscreenFrameNumber_->setAccessibleName(uiText("Current source frame"));
     fullscreenControls->addWidget(fullscreenFrameNumber_);
     connectStepButton(fullscreenBack_, [this](bool repeat) {
         stepSourceFrame(fullscreenTransportSlot_, -1, repeat);
@@ -370,10 +394,10 @@ void MainWindow::buildUi()
         toggleSourcePlayback(fullscreenTransportSlot_);
     });
     fullscreenTransport_->hide();
-    fullscreenLinkViews_ = new QCheckBox(tr("Link zoom/pan"), playbackArea);
+    fullscreenLinkViews_ = new QCheckBox(uiText("Link zoom/pan"), playbackArea);
     fullscreenLinkViews_->setAttribute(Qt::WA_NativeWindow);
     fullscreenLinkViews_->setStyleSheet("QCheckBox { background: #202630; color: #d8dee5; padding: 6px 8px; }");
-    fullscreenLinkViews_->setToolTip(tr("Clear the checkbox to zoom or pan each video independently."));
+    fullscreenLinkViews_->setToolTip(uiText("Clear the checkbox to zoom or pan each video independently."));
     fullscreenLinkViews_->setChecked(mediaPanel_->linkViews());
     fullscreenLinkViews_->hide();
     fullscreenTransportTimer_ = new QTimer(this);
@@ -381,13 +405,13 @@ void MainWindow::buildUi()
     connect(fullscreenTransportTimer_, &QTimer::timeout, this, [this] { updateFullscreenTransport(); });
     centerSplitter->addWidget(inspectorScroll);
     inspectorRail_ = new QWidget(centerSplitter);
-    inspectorRail_->setFixedWidth(28);
+    inspectorRail_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
     auto* railLayout = new QVBoxLayout(inspectorRail_);
     railLayout->setContentsMargins(0, 0, 0, 0);
     auto* inspectorTab = new InspectorRail(inspectorRail_);
-    inspectorTab->setText(tr("INSPECTOR"));
-    inspectorTab->setAccessibleName(tr("Toggle Inspector sidebar"));
-    inspectorTab->setFixedSize(28, 96);
+    inspectorTab->setText(uiText("INSPECTOR"));
+    inspectorTab->setAccessibleName(uiText("Toggle Inspector sidebar"));
+    inspectorTab->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     railLayout->addWidget(inspectorTab);
     railLayout->addStretch();
     centerSplitter->addWidget(inspectorRail_);
@@ -426,12 +450,12 @@ void MainWindow::buildUi()
             transport->addWidget(control);
             return control;
         };
-        auto* back = button(QStringLiteral("◀|"), QStringLiteral("Previous frame"));
+        auto* back = button(QStringLiteral("◀|"), uiText("Previous frame"));
         auto* play = button(QStringLiteral("▶"), QStringLiteral("Independent playback"));
-        auto* next = button(QStringLiteral("|▶"), QStringLiteral("Next frame"));
-        auto* sync = button(QStringLiteral("Sync"), QStringLiteral("Rejoin master"));
+        auto* next = button(QStringLiteral("|▶"), uiText("Next frame"));
+        auto* sync = button(uiText("Sync"), uiText("Rejoin master"));
         auto* position = new QSlider(Qt::Horizontal, cell);
-        position->setAccessibleName(QStringLiteral("Source %1 position").arg(QChar('A' + slot)));
+        position->setAccessibleName(uiText("Source %1 position").arg(QChar('A' + slot)));
         position->setRange(0, 100000);
         position->setTracking(false);
         transport->addWidget(position, 1);
@@ -492,6 +516,8 @@ void MainWindow::buildUi()
             videoGrid_, &VideoGrid::setTileDisplayName);
     connect(videoGrid_, &VideoGrid::fileDropped,
             this, &MainWindow::loadFileIntoTile);
+    connect(videoGrid_, &VideoGrid::tileClicked, this, &MainWindow::selectCompareTile);
+    unifiedGrid_->setClickHandler([this](int slot) { selectCompareTile(slot); });
     const auto setLinkedViews = [this](bool linked) {
         videoGrid_->setLinkedViews(linked);
         unifiedGrid_->setLinkedViews(linked);
@@ -537,8 +563,14 @@ void MainWindow::buildUi()
 
     connect(inspector_, &InspectorPanel::startFramesApplyRequested,
             this, &MainWindow::applyStartFrames);
-    connect(inspector_, &InspectorPanel::compareSettingsChanged,
-            this, &MainWindow::onCompareSettingsChanged);
+    connect(inspector_, &InspectorPanel::compareSettingsChanged, this,
+            [this](int mode, int reference, int target, double wipe, double opacity) {
+        if (reference != referenceSlot_ || target != targetSlot_) {
+            clickedCompareSlots_ = {-1, -1};
+            updateCompareSelection();
+        }
+        onCompareSettingsChanged(mode, reference, target, wipe, opacity);
+    });
     connect(inspector_, &InspectorPanel::linkViewsChanged, this, setLinkedViews);
     connect(inspector_, &InspectorPanel::resetViewsRequested,
             videoGrid_, &VideoGrid::resetAllViews);
@@ -841,7 +873,7 @@ void MainWindow::toggleFullscreen()
     statusBar()->setVisible(!fullscreenMode_);
     updateGridLayout();
     statusBar()->showMessage(
-        fullscreenMode_ ? "Fullscreen playback · F12 screenshot · F11 or Esc to exit" : "Windowed mode",
+        fullscreenMode_ ? uiText("Fullscreen playback · F12 screenshot · F11 or Esc to exit") : uiText("Windowed mode"),
         2000);
 }
 
@@ -850,7 +882,7 @@ void MainWindow::captureFullscreen()
     auto* display = screen();
     const QImage image = display ? display->grabWindow(0).toImage() : QImage();
     if (image.isNull()) {
-        QToolTip::showText(mapToGlobal(QPoint(16, 16)), tr("Screen capture failed."), this);
+        QToolTip::showText(mapToGlobal(QPoint(16, 16)), uiText("Screen capture failed."), this);
         return;
     }
 
@@ -863,8 +895,8 @@ void MainWindow::captureFullscreen()
     auto* result = new QFutureWatcher<bool>(this);
     connect(result, &QFutureWatcher<bool>::finished, this, [this, result, path] {
         const QString message = result->result()
-            ? tr("Screenshot saved to %1").arg(QDir::toNativeSeparators(path))
-            : tr("Could not save screenshot to %1").arg(QDir::toNativeSeparators(path));
+            ? uiText("Screenshot saved to %1").arg(QDir::toNativeSeparators(path))
+            : uiText("Could not save screenshot to %1").arg(QDir::toNativeSeparators(path));
         result->deleteLater();
         QToolTip::showText(mapToGlobal(QPoint(16, 16)), message, this);
     });
@@ -911,14 +943,14 @@ void MainWindow::updateFullscreenTransport(bool revealFromClick)
         const auto frame = slotFrameNumber(slot);
         fullscreenFrameNumber_->setText(frame > 0 ? QString::number(frame) : QStringLiteral("—"));
         const auto playName = QStringLiteral("%1 source %2").arg(
-            playing ? QStringLiteral("Pause") : QStringLiteral("Play"), QString(QChar('A' + slot)));
+            playing ? uiText("Pause") : uiText("Play"), QString(QChar('A' + slot)));
         if (fullscreenPlay_->accessibleName() != playName) {
             fullscreenPlay_->setAccessibleName(playName);
             fullscreenPlay_->setIcon(style()->standardIcon(playing ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
         }
         if (fullscreenTransportSlot_ != slot) {
-            fullscreenBack_->setAccessibleName(QStringLiteral("Previous frame %1").arg(QChar('A' + slot)));
-            fullscreenNext_->setAccessibleName(QStringLiteral("Next frame %1").arg(QChar('A' + slot)));
+            fullscreenBack_->setAccessibleName(uiText("Previous frame %1").arg(QChar('A' + slot)));
+            fullscreenNext_->setAccessibleName(uiText("Next frame %1").arg(QChar('A' + slot)));
         }
         fullscreenTransportSlot_ = fullscreenStepSlot_ = slot;
         const int y = bottomRow ? cell.bottom() - size.height() - 8 : cell.top() + 9;
@@ -992,14 +1024,48 @@ void MainWindow::applyHdrOutputMode()
     }
 }
 
+void MainWindow::selectCompareTile(int slot)
+{
+    if (slot >= activeSlotCount_ || !slotHasMedia(slot)) return;
+    auto& [first, second] = clickedCompareSlots_;
+    if (slot == second || (slot == first && second < 0)) return;
+    if (first < 0) {
+        first = slot;
+        updateCompareSelection();
+        updateABSwapState();
+        return;
+    }
+    if (second >= 0) first = second;
+    second = slot;
+    updateCompareSelection();
+    inspector_->setCompareSlots(first, second);
+    onCompareSettingsChanged(compareMode_, first, second, wipePosition_, overlayOpacity_);
+}
+
+void MainWindow::updateCompareSelection()
+{
+    auto& [first, second] = clickedCompareSlots_;
+    if (second >= activeSlotCount_ || !slotHasMedia(second)) second = -1;
+    if (first >= activeSlotCount_ || !slotHasMedia(first)) {
+        first = second;
+        second = -1;
+    }
+    videoGrid_->setCompareSelection(first, second);
+    unifiedGrid_->setCompareSelection(first, second);
+}
+
 void MainWindow::updateABSwapState()
 {
-    const bool active = !sceneFirstFramesPending_ && abFlickerEnabled_ && (shiftHeld_ || abPreviewPersistent_)
+    const bool waitingForSecond = clickedCompareSlots_[0] >= 0 && clickedCompareSlots_[1] < 0;
+    const bool active = !sceneFirstFramesPending_ && abFlickerEnabled_
+        && ((shiftHeld_ && !waitingForSecond) || abPreviewPersistent_)
         && slotHasMedia(referenceSlot_) && slotHasMedia(targetSlot_)
         && referenceSlot_ != targetSlot_;
     const bool wasActive = unifiedGridMode_ ? abSwapUnified_ : videoGrid_->abSwapActive();
     videoGrid_->setABSwapActive(active);
     const bool isActive = active;
+    unifiedGrid_->setABPreview(unifiedGridMode_ && active ? referenceSlot_ : -1,
+                               unifiedGridMode_ && active ? targetSlot_ : -1);
     if (unifiedGridMode_) {
         abSwapUnified_ = active;
         if (currentFrames_[referenceSlot_]) {
@@ -1008,8 +1074,8 @@ void MainWindow::updateABSwapState()
         if (wasActive != isActive) {
             statusBar()->showMessage(
                 isActive
-                    ? QStringLiteral("A/B Flicker: showing Candidate in Reference tile · release Shift to restore")
-                    : QStringLiteral("A/B Flicker: Reference restored"),
+                    ? uiText("A/B Flicker: showing Candidate in Reference tile · release Shift to restore")
+                    : uiText("A/B Flicker: Reference restored"),
                 1200);
         }
         return;
@@ -1017,8 +1083,8 @@ void MainWindow::updateABSwapState()
     if (wasActive != isActive) {
         statusBar()->showMessage(
             isActive
-                ? QStringLiteral("A/B Flicker: showing Candidate in Reference tile · release Shift to restore")
-                : QStringLiteral("A/B Flicker: Reference restored"),
+                ? uiText("A/B Flicker: showing Candidate in Reference tile · release Shift to restore")
+                : uiText("A/B Flicker: Reference restored"),
             1200);
     }
 }
@@ -1072,11 +1138,11 @@ void MainWindow::togglePlayback()
     }
     if (playing) {
         pausePlayback();
-        statusBar()->showMessage(QStringLiteral("Paused · Space to play"), 1500);
+        statusBar()->showMessage(uiText("Paused · Space to play"), 1500);
         return;
     }
     resumePlayback();
-    statusBar()->showMessage(QStringLiteral("Playing · Space to pause"), 1500);
+    statusBar()->showMessage(uiText("Playing · Space to pause"), 1500);
 }
 
 void MainWindow::pausePlayback()
@@ -1100,7 +1166,7 @@ void MainWindow::resumePlayback()
     if (anyStartSeekPending()) {
         playWhenReady_ = true;
         timeline_->setPlaying(false);
-        statusBar()->showMessage(QStringLiteral("Waiting for all source start frames to be ready…"), 3000);
+        statusBar()->showMessage(uiText("Waiting for all source start frames to be ready…"), 3000);
         return;
     }
     beginPlaybackWhenReady();
@@ -1127,7 +1193,7 @@ void MainWindow::addMediaFiles(const QStringList& paths)
         return;
     }
     if (!pendingProbeSlots_.isEmpty()) {
-        statusBar()->showMessage("A media-probe task is already running. Wait for it to finish.", 3500);
+        statusBar()->showMessage(uiText("A media-probe task is already running. Wait for it to finish."), 3500);
         return;
     }
 
@@ -1188,7 +1254,7 @@ void MainWindow::addMediaFiles(const QStringList& paths)
 
     mediaPanel_->sceneBrowser()->deactivate();
     pendingProbeSlots_ = targetSlots;
-    statusBar()->showMessage(QStringLiteral("Reading metadata for %1 file(s) in background…").arg(accepted.size()));
+    statusBar()->showMessage(uiText("Reading metadata for %1 file(s) in background…").arg(accepted.size()));
     probeWatcher_->setFuture(QtConcurrent::run([accepted]() {
         QVector<MediaProbeResult> results;
         results.reserve(accepted.size());
@@ -1205,7 +1271,7 @@ void MainWindow::openComparisonScene(const QStringList& paths, const QString& na
     auto* browser = mediaPanel_->sceneBrowser();
     if (paths.isEmpty() || paths.size() > MaxSources || sceneSwitchBusy()
         || !pendingProbeSlots_.isEmpty() || !queuedSlotLoads_.isEmpty() || exportRunning_) {
-        browser->finishRequest(false, tr("Cannot switch scenes while another load/export is in progress."));
+        browser->finishRequest(false, uiText("Cannot switch scenes while another load/export is in progress."));
         return;
     }
     sceneProbePending_ = true;
@@ -1214,7 +1280,7 @@ void MainWindow::openComparisonScene(const QStringList& paths, const QString& na
     pendingSceneWarning_.clear();
     pendingScenePaths_ = paths;
     mediaPanel_->setSceneSwitchBusy(true);
-    statusBar()->showMessage(tr("Checking all files for scene %1…").arg(name));
+    statusBar()->showMessage(uiText("Checking all files for scene %1…").arg(name));
     // The old scene remains intact while the worker probes every candidate.
     // A failed probe must never partially replace the current comparison.
     probeWatcher_->setFuture(QtConcurrent::run([this, paths]() {
@@ -1237,12 +1303,12 @@ void MainWindow::setSceneTransportEnabled(bool enabled)
 void MainWindow::commitComparisonScene(const QVector<MediaProbeResult>& results)
 {
     QStringList errors;
-    if (results.size() != pendingScenePaths_.size()) errors << tr("Incomplete probe results.");
+    if (results.size() != pendingScenePaths_.size()) errors << uiText("Incomplete probe results.");
     for (int i = 0; i < results.size(); ++i) {
         if (!results[i].ok) errors << tr("%1: %2").arg(pendingScenePaths_.value(i), results[i].error);
     }
     if (!errors.isEmpty()) {
-        const QString message = tr("Scene not switched: %1").arg(errors.join("; "));
+        const QString message = uiText("Scene not switched: %1").arg(errors.join("; "));
         mediaPanel_->sceneBrowser()->finishRequest(false, message);
         mediaPanel_->setSceneSwitchBusy(false);
         pendingScenePaths_.clear();
@@ -1262,7 +1328,7 @@ void MainWindow::commitComparisonScene(const QVector<MediaProbeResult>& results)
             mismatches << QString(QChar(static_cast<ushort>('A' + i)));
         }
     }
-    if (!mismatches.isEmpty()) pendingSceneWarning_ = tr("Resolution/FPS differs from slot A: %1. Verify alignment.").arg(mismatches.join(", "));
+    if (!mismatches.isEmpty()) pendingSceneWarning_ = uiText("Resolution/FPS differs from slot A: %1. Verify alignment.").arg(mismatches.join(", "));
     sceneResumePlayback_ = masterClock_.isPlaying() || playWhenReady_;
     for (int slot = 0; slot < activeSlotCount_; ++slot)
         sceneResumePlayback_ |= sourceLocal_[slot] && sourceClocks_[slot].isPlaying();
@@ -1274,6 +1340,7 @@ void MainWindow::commitComparisonScene(const QVector<MediaProbeResult>& results)
     // Restore the true ROI before dropping the transient Shift A/B view.
     videoGrid_->setABSwapActive(false);
     abSwapUnified_ = false;
+    unifiedGrid_->setABPreview(-1, -1);
     videoGrid_->clearComparisonImages();
     unifiedGrid_->clearComparison();
     // Drop old surfaces before stopping decoders to avoid unnecessarily pinning
@@ -1361,7 +1428,7 @@ void MainWindow::startComparisonScene(const QVector<MediaProbeResult>& results)
     pendingScenePaths_.clear();
     sceneFirstFrameWait_.start();
     sceneWarmupWait_.invalidate();
-    statusBar()->showMessage(tr("Scene %1: waiting for all first frames…").arg(pendingSceneName_));
+    statusBar()->showMessage(uiText("Scene %1: waiting for all first frames…").arg(pendingSceneName_));
 }
 
 void MainWindow::pollComparisonScene()
@@ -1390,14 +1457,14 @@ void MainWindow::pollComparisonScene()
             const bool comparePreview = compareMode_ != static_cast<int>(CompareMode::Grid)
                 && (slot == referenceSlot_ || slot == targetSlot_);
             if (comparePreview && sceneFirstFrames_[slot]->softwarePreview.isNull()) {
-                failures << tr("%1: comparison preview unavailable").arg(QString(QChar(static_cast<ushort>('A' + slot))));
+                failures << uiText("%1: comparison preview unavailable").arg(QString(QChar(static_cast<ushort>('A' + slot))));
             }
             continue;
         }
         if (!decoderStarted_[slot] || (decoders_[slot].isTerminal() && !decoders_[slot].hasQueuedFrames()) || timeout) {
             const QString detail = decoders_[slot].lastError();
             failures << tr("%1: %2").arg(QString(QChar(static_cast<ushort>('A' + slot))),
-                detail.isEmpty() ? (timeout ? tr("first-frame timeout") : tr("no decoded frame")) : detail);
+                detail.isEmpty() ? (timeout ? uiText("first-frame timeout") : uiText("no decoded frame")) : detail);
         } else {
             allResolved = false;
         }
@@ -1435,7 +1502,7 @@ void MainWindow::pollComparisonScene()
         forceNextFrame_[slot] = false;
         const auto& frame = currentFrames_[slot];
         if (!frame) {
-            videoGrid_->setPlaybackStatus(slot, tr("Scene first frame unavailable"));
+            videoGrid_->setPlaybackStatus(slot, uiText("Scene first frame unavailable"));
             continue;
         }
         sourceStartPtsUs_[slot] = frame->timelinePtsUs;
@@ -1454,14 +1521,14 @@ void MainWindow::pollComparisonScene()
     setSceneTransportEnabled(true);
     mediaPanel_->setSceneSwitchBusy(false);
     QString message;
-    if (!failures.isEmpty()) message = tr("Scene opened with unavailable frames/preview (paused): %1").arg(failures.join("; "));
+    if (!failures.isEmpty()) message = uiText("Scene opened with unavailable frames/preview (paused): %1").arg(failures.join("; "));
     if (!pendingSceneWarning_.isEmpty()) {
         if (!message.isEmpty()) message += "\n";
         message += pendingSceneWarning_;
     }
     mediaPanel_->sceneBrowser()->finishRequest(true, message);
     if (failures.isEmpty() && sceneResumePlayback_) beginPlaybackWhenReady();
-    statusBar()->showMessage(message.isEmpty() ? tr("Scene %1 ready").arg(pendingSceneName_) : message, 5000);
+    statusBar()->showMessage(message.isEmpty() ? uiText("Scene %1 ready").arg(pendingSceneName_) : message, 5000);
     pendingSceneName_.clear();
     pendingSceneWarning_.clear();
 }
@@ -1513,7 +1580,7 @@ void MainWindow::onMediaProbeFinished()
         beginPlaybackWhenReady();
     }
     if (!errors.isEmpty()) {
-        QMessageBox::warning(this, "Some files could not be added", errors.join('\n'));
+        QMessageBox::warning(this, uiText("Some files could not be added"), errors.join('\n'));
     }
     pendingProbeSlots_.clear();
     if (!queuedSlotLoads_.isEmpty()) {
@@ -1595,7 +1662,7 @@ void MainWindow::setComparisonCount(int count)
 void MainWindow::loadFileIntoTile(int slotIndex, const QString& path)
 {
     if (sceneSwitchBusy()) {
-        statusBar()->showMessage(tr("Finish the scene switch before replacing a single tile."), 3000);
+        statusBar()->showMessage(uiText("Finish the scene switch before replacing a single tile."), 3000);
         return;
     }
     if (slotIndex < 0 || slotIndex >= MaxSources || path.isEmpty()) {
@@ -1605,7 +1672,7 @@ void MainWindow::loadFileIntoTile(int slotIndex, const QString& path)
         // Queue the request instead of dropping it: drops can arrive while a
         // previous probe is still running.
         queuedSlotLoads_.append(qMakePair(slotIndex, path));
-        statusBar()->showMessage("Queued the dropped file until the current probe finishes.", 3000);
+        statusBar()->showMessage(uiText("Queued the dropped file until the current probe finishes."), 3000);
         return;
     }
     if (masterClock_.isPlaying()) {
@@ -1675,6 +1742,7 @@ void MainWindow::startDecoderForSlot(int slot)
 
 void MainWindow::refreshMediaViews()
 {
+    updateCompareSelection();
     videoGrid_->setActiveTileCount(activeSlotCount_);
     updateDefaultFill();
 
@@ -1796,7 +1864,7 @@ void MainWindow::applyStartFrames(const QVector<qint64>& frameNumbers)
         decoders_[i].seekToFrameIndex(requested);
     }
     updatePlaybackDuration();
-    statusBar()->showMessage("Applying exact display-order start frames to all loaded sources…", 5000);
+    statusBar()->showMessage(uiText("Applying exact display-order start frames to all loaded sources…"), 5000);
 }
 
 void MainWindow::onCompareSettingsChanged(
@@ -1812,6 +1880,10 @@ void MainWindow::onCompareSettingsChanged(
     const bool enteringCompare = compareMode_ == static_cast<int>(CompareMode::Grid)
         && mode != static_cast<int>(CompareMode::Grid);
 
+    if (pairChanged && abSwapUnified_) {
+        abSwapUnified_ = false;
+        updateUnifiedTile(referenceSlot_, currentFrames_[referenceSlot_]);
+    }
     compareMode_ = mode;
     if (modeChanged) updateDefaultFill();
     referenceSlot_ = newReference;
@@ -1946,7 +2018,7 @@ void MainWindow::onHdrSettingsChanged(int outputMode, int targetPeakNits, int to
     if (!toneMapChanged) return;
     statusBar()->showMessage(
         hdrToneMapMode_ == 5
-            ? tr("DJI reference uses BT.2446 A on the P8.4 HLG base layer for native SDR preview.")
+            ? uiText("DJI reference uses BT.2446 A on the P8.4 HLG base layer for native SDR preview.")
             :
         QStringLiteral("Tone map set to %1 · SDR BT.709 preview updates now; "
                        "output mode and target peak remain preferences.")
@@ -2424,7 +2496,7 @@ void MainWindow::updateTimeline()
         if (unifiedGridMode_ && currentFrames_[i]) {
             const auto& frame = currentFrames_[i];
             const bool playing = sourceLocal_[i] ? sourceClocks_[i].isPlaying() : masterClock_.isPlaying();
-            unifiedGrid_->setTileHud(i, videoGrid_->tileHudPrefix(i),
+            unifiedGrid_->setTileHud(i, videoGrid_->tileHudText(i),
                                     QSize(frame->width, frame->height), playing, frame->timelinePtsUs);
         }
     }
@@ -2477,7 +2549,7 @@ void MainWindow::updateTimeline()
             QString text = QStringLiteral("%1 / %2")
                 .arg(formatClock(current), formatClock(duration));
             if (frameNumber > 0 && totalFrames > 0) {
-                text += QStringLiteral(" · frame %1 / %2").arg(frameNumber).arg(totalFrames);
+                text += uiText(" · frame %1 / %2").arg(frameNumber).arg(totalFrames);
             } else if (slotMedia_[i].variableFrameRate) {
                 text += QStringLiteral(" · VFR");
             }
@@ -2593,21 +2665,21 @@ void MainWindow::chooseAndStartExport()
     if (!slotHasMedia(referenceSlot_) || !slotHasMedia(targetSlot_)
         || referenceSlot_ == targetSlot_) {
         QMessageBox::warning(
-            this, "Export comparison",
-            "Load a reference and a candidate source before exporting.");
+            this, uiText("Export comparison"),
+            uiText("Load a reference and a candidate source before exporting."));
         return;
     }
     if (compareMode_ == static_cast<int>(CompareMode::Grid)) {
         QMessageBox::information(
-            this, "Export comparison",
-            "Grid mode has no single comparison image. Select Split, Wipe, "
-            "Overlay, Blink or Difference in the Compare tab, then export.");
+            this, uiText("Export comparison"),
+            uiText("Grid mode has no single comparison image. Select Split, Wipe, "
+            "Overlay, Blink or Difference in the Compare tab, then export."));
         return;
     }
     if (!(exportEndSeconds() > 0.0)) {
         QMessageBox::warning(
-            this, "Export comparison",
-            "The selected sources have no known overlapping range at their current alignment.");
+            this, uiText("Export comparison"),
+            uiText("The selected sources have no known overlapping range at their current alignment."));
         return;
     }
 
@@ -2617,9 +2689,9 @@ void MainWindow::chooseAndStartExport()
         .arg(referenceInfo.completeBaseName(), candidateInfo.completeBaseName());
     QString outputPath = QFileDialog::getSaveFileName(
         this,
-        "Export comparison as MP4",
+        uiText("Export comparison as MP4"),
         QDir(referenceInfo.absolutePath()).filePath(suggestedName),
-        "MP4 video (*.mp4)");
+        uiText("MP4 video (*.mp4)"));
     if (outputPath.isEmpty()) {
         return;
     }
@@ -2651,7 +2723,7 @@ void MainWindow::startExport(const VideoExportRequest& request)
     if (exportButton_) {
         exportButton_->setEnabled(false);
     }
-    statusBar()->showMessage(QStringLiteral("Exporting comparison video… 0%"));
+    statusBar()->showMessage(uiText("Exporting comparison video… 0%"));
 
     if (!exportWatcher_) {
         exportWatcher_ = new QFutureWatcher<VideoExportResult>(this);
@@ -2665,7 +2737,7 @@ void MainWindow::startExport(const VideoExportRequest& request)
             0, static_cast<int>(std::lround(fraction * 100.0)), 100);
         QMetaObject::invokeMethod(this, [this, percent]() {
             statusBar()->showMessage(
-                QStringLiteral("Exporting comparison video… %1%").arg(percent));
+                uiText("Exporting comparison video… %1%").arg(percent));
         }, Qt::QueuedConnection);
     };
     exportWatcher_->setFuture(QtConcurrent::run([requestCopy, reportProgress]() {
@@ -2688,7 +2760,7 @@ void MainWindow::onExportFinished()
         statusBar()->showMessage(
             QStringLiteral("Export complete: %1").arg(result.outputPath), 12000);
         QMessageBox::information(
-            this, "Export complete",
+            this, uiText("Export complete"),
             QStringLiteral("%1\n%2 × %3 · %4 fps · %5 frames · %6 s")
                 .arg(result.outputPath)
                 .arg(result.width)
@@ -2701,7 +2773,7 @@ void MainWindow::onExportFinished()
 
     statusBar()->showMessage(
         QStringLiteral("Export failed: %1").arg(result.error), 12000);
-    QMessageBox::critical(this, "Export failed", result.error);
+    QMessageBox::critical(this, uiText("Export failed"), result.error);
 }
 
 void MainWindow::updateDecoderStatus()

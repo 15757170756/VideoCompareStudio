@@ -41,16 +41,32 @@ int main(int argc, char* argv[])
     tile.setBorderless(false);
     assert(tile.contentsRect() == windowedContents);
 
+    vcs::MediaMetadata media;
+    media.fileName = QString(50, QLatin1Char('x')) + QStringLiteral("long.mp4");
+    tile.setMedia(media);
     tile.setPlaybackStatus(QStringLiteral("D3D11VA decode active"));
-    assert(tile.hudPrefix() == QStringLiteral("C · GPU decode · D3D11VA"));
+    const auto file = media.fileName;
+    assert(tile.hudText().fileName == file && tile.hudText().details == QStringLiteral("GPU decode · D3D11VA"));
     tile.setDisplayName(QStringLiteral("luna ultra"));
-    assert(tile.hudPrefix() == QStringLiteral("luna ultra · GPU decode · D3D11VA"));
+    assert(tile.hudText().fileName == file && tile.hudText().note == QStringLiteral("luna ultra"));
     tile.setBorderless(true);
-    assert(tile.hudPrefix() == QStringLiteral("luna ultra · GPU decode · D3D11VA"));
+    assert(tile.hudText().fileName == file && tile.hudText().note == QStringLiteral("luna ultra"));
+    const auto hud = vcs::rasterizeVideoHud(tile.hudText(), QSize(250, 150), 1);
+    assert(hud.height() > 48);
+    int redPixels = 0;
+    for (int y = 0; y < hud.height(); ++y) {
+        for (int x = 0; x < hud.width(); ++x) {
+            const auto pixel = hud.pixelColor(x, y);
+            if (pixel.alpha() > 240 && pixel.red() > 225 && pixel.green() < 145) ++redPixels;
+        }
+    }
+    assert(redPixels > 10);
     tile.clear();
-    assert(tile.hudPrefix() == QStringLiteral("luna ultra"));
+    assert(tile.hudText().note.isEmpty());
+    tile.setMedia(media);
+    assert(tile.hudText().note == QStringLiteral("luna ultra"));
     tile.setDisplayName({});
-    assert(tile.hudPrefix() == QStringLiteral("C"));
+    assert(tile.hudText().fileName == file && tile.hudText().note.isEmpty());
     tile.setBorderless(false);
 
     int reportedSlot = -1;

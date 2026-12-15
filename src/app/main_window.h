@@ -84,6 +84,8 @@ protected:
 private:
     void buildUi();
     void updateABSwapState();
+    void selectCompareTile(int slot);
+    void updateCompareSelection();
     void refreshMediaViews();
     void updateDefaultFill();
     int gridCadenceAnchor() const;
@@ -240,6 +242,7 @@ private:
     bool shiftHeld_ = false;
     int compareMode_ = static_cast<int>(CompareMode::Grid);
     int referenceSlot_ = 0;
+    std::array<int, 2> clickedCompareSlots_{-1, -1};
     int targetSlot_ = 1;
     double wipePosition_ = 0.5;
     double overlayOpacity_ = 0.5;

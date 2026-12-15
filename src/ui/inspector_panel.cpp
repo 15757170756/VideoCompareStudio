@@ -1,3 +1,4 @@
+#include "ui/ui_text.h"
 #include "ui/inspector_panel.h"
 
 #include <QCheckBox>
@@ -35,11 +36,11 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     root->setContentsMargins(8, 8, 8, 8);
     root->setSpacing(6);
 
-    auto* heading = new QLabel("INSPECTOR", this);
+    auto* heading = new QLabel(uiText("INSPECTOR"), this);
     heading->setStyleSheet("font-weight: 700; color: #d8dee9; letter-spacing: 1px;");
     root->addWidget(heading);
 
-    sourceCountLabel_ = new QLabel("0 / 8 sources loaded", this);
+    sourceCountLabel_ = new QLabel(uiText("0 / 8 sources loaded"), this);
     sourceCountLabel_->setStyleSheet("color: #9aa5b5;");
     root->addWidget(sourceCountLabel_);
 
@@ -52,7 +53,7 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     auto* compareForm = new QFormLayout();
     compareMode_ = new QComboBox(compareTab);
     compareMode_->addItems({
-        "Grid", "Split", "Wipe", "Overlay", "Blink", "Difference (preview)"
+        uiText("Grid"), uiText("Split"), uiText("Wipe"), uiText("Overlay"), uiText("Blink"), uiText("Difference (preview)")
     });
     referenceSource_ = new QComboBox(compareTab);
     targetSource_ = new QComboBox(compareTab);
@@ -62,36 +63,36 @@ InspectorPanel::InspectorPanel(QWidget* parent)
         targetSource_->addItem(label, i);
     }
     targetSource_->setCurrentIndex(1);
-    compareForm->addRow("Display mode", compareMode_);
-    compareForm->addRow("Reference", referenceSource_);
-    compareForm->addRow("Candidate", targetSource_);
+    compareForm->addRow(uiText("Display mode"), compareMode_);
+    compareForm->addRow(uiText("Reference"), referenceSource_);
+    compareForm->addRow(uiText("Candidate"), targetSource_);
     compareLayout->addLayout(compareForm);
 
     abFlickerCheck_ = new QCheckBox(
-        "A/B Flicker (hold Shift)", compareTab);
+        uiText("A/B Flicker (hold Shift)"), compareTab);
     abFlickerCheck_->setChecked(true);
     abFlickerCheck_->setToolTip(
-        "While Shift is held, the Reference tile temporarily displays the Candidate "
-        "source at the same master-clock time. Releasing Shift restores the Reference.");
+        uiText("While Shift is held, the Reference tile temporarily displays the Candidate "
+        "source at the same master-clock time. Releasing Shift restores the Reference."));
     compareLayout->addWidget(abFlickerCheck_);
 
     abPreviewCheck_ = new QCheckBox(
-        "Show Candidate in Reference (persistent)", compareTab);
+        uiText("Show Candidate in Reference (persistent)"), compareTab);
     abPreviewCheck_->setToolTip(
-        "Keyboard-free alternative to holding Shift: while checked, the Reference tile "
-        "shows the Candidate frame. Used for accessibility and automated verification.");
+        uiText("Keyboard-free alternative to holding Shift: while checked, the Reference tile "
+        "shows the Candidate frame. Used for accessibility and automated verification."));
     connect(abPreviewCheck_, &QCheckBox::toggled,
             this, &InspectorPanel::abPreviewChanged);
     compareLayout->addWidget(abPreviewCheck_);
 
-    auto* wipeLabel = new QLabel("Wipe position · 50%", compareTab);
+    auto* wipeLabel = new QLabel(uiText("Wipe position · 50%"), compareTab);
     wipeSlider_ = new QSlider(Qt::Horizontal, compareTab);
     wipeSlider_->setRange(0, 100);
     wipeSlider_->setValue(50);
     compareLayout->addWidget(wipeLabel);
     compareLayout->addWidget(wipeSlider_);
 
-    auto* opacityLabel = new QLabel("Overlay opacity · 50%", compareTab);
+    auto* opacityLabel = new QLabel(uiText("Overlay opacity · 50%"), compareTab);
     opacitySlider_ = new QSlider(Qt::Horizontal, compareTab);
     opacitySlider_->setRange(0, 100);
     opacitySlider_->setValue(50);
@@ -99,30 +100,30 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     compareLayout->addWidget(opacitySlider_);
 
     auto* compareNote = new QLabel(
-        "Wipe / Overlay / Blink / Difference compare the selected candidate against "
+        uiText("Wipe / Overlay / Blink / Difference compare the selected candidate against "
         "the reference. Difference subtracts in linear light and reports MAE/PSNR, "
         "but it is computed from the 8-bit SDR preview, not a bit-depth-accurate "
-        "HDR measurement. HDR input is tone-mapped to SDR BT.709 for this preview.",
+        "HDR measurement. HDR input is tone-mapped to SDR BT.709 for this preview."),
         compareTab);
     compareNote->setWordWrap(true);
     compareNote->setStyleSheet("color: #8491a3; font-size: 10px;");
     compareLayout->addWidget(compareNote);
     compareLayout->addStretch(1);
-    tabs->addTab(compareTab, "Compare");
+    tabs->addTab(compareTab, uiText("Compare"));
 
     // Per-source start frame controls
     auto* syncTab = new QWidget(tabs);
     auto* syncLayout = new QVBoxLayout(syncTab);
     auto* syncHelp = new QLabel(
-        "Set the display-order frame at which each source should begin. "
-        "The application scans decoded frames, so this also works for VFR sources.",
+        uiText("Set the display-order frame at which each source should begin. "
+        "The application scans decoded frames, so this also works for VFR sources."),
         syncTab);
     syncHelp->setWordWrap(true);
     syncHelp->setStyleSheet("color: #9aa5b5; font-size: 10px;");
     syncLayout->addWidget(syncHelp);
 
     auto* frameTable = new QTableWidget(8, 2, syncTab);
-    frameTable->setHorizontalHeaderLabels({"Source", "Start frame"});
+    frameTable->setHorizontalHeaderLabels({uiText("Source"), uiText("Start frame")});
     frameTable->verticalHeader()->setVisible(false);
     frameTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     frameTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -136,39 +137,39 @@ InspectorPanel::InspectorPanel(QWidget* parent)
         auto* spin = new QSpinBox(frameTable);
         spin->setRange(0, 100000000);
         spin->setValue(0);
-        spin->setSuffix(" fr");
+        spin->setSuffix(uiText(" fr"));
         spin->setKeyboardTracking(false);
         frameTable->setCellWidget(i, 1, spin);
         startFrameSpins_.append(spin);
     }
     syncLayout->addWidget(frameTable, 1);
-    auto* applyFrames = new QPushButton("Apply start frames", syncTab);
+    auto* applyFrames = new QPushButton(uiText("Apply start frames"), syncTab);
     syncLayout->addWidget(applyFrames);
-    tabs->addTab(syncTab, "Sync");
+    tabs->addTab(syncTab, uiText("Sync"));
 
     // View transform controls
     auto* viewTab = new QWidget(tabs);
     auto* viewLayout = new QVBoxLayout(viewTab);
-    linkViewsCheck_ = new QCheckBox("Link zoom and pan across all sources", viewTab);
+    linkViewsCheck_ = new QCheckBox(uiText("Link zoom and pan across all sources"), viewTab);
     linkViewsCheck_->setChecked(true);
     viewLayout->addWidget(linkViewsCheck_);
     auto* viewHelp = new QLabel(
-        "Mouse wheel: zoom the source under the pointer. Drag while zoomed: pan. "
+        uiText("Mouse wheel: zoom the source under the pointer. Drag while zoomed: pan. "
         "When Link is enabled, the same normalized view is applied to all eight "
         "sources. Turn it off to independently align each source (for example, "
-        "move every crop to the same face). Right-click a video to reset that view.",
+        "move every crop to the same face). Right-click a video to reset that view."),
         viewTab);
     viewHelp->setWordWrap(true);
     viewHelp->setStyleSheet("color: #9aa5b5; font-size: 10px;");
     viewLayout->addWidget(viewHelp);
-    auto* nativeRoi = new QCheckBox("Full-resolution ROI preview", viewTab);
-    nativeRoi->setToolTip("Keep source pixels when zooming software previews and the selected comparison pair. Costs more memory and conversion time.");
+    auto* nativeRoi = new QCheckBox(uiText("Full-resolution ROI preview"), viewTab);
+    nativeRoi->setToolTip(uiText("Keep source pixels when zooming software previews and the selected comparison pair. Costs more memory and conversion time."));
     viewLayout->addWidget(nativeRoi);
     connect(nativeRoi, &QCheckBox::toggled, this, &InspectorPanel::fullResolutionRoiChanged);
-    auto* resetViews = new QPushButton("Reset all views", viewTab);
+    auto* resetViews = new QPushButton(uiText("Reset all views"), viewTab);
     viewLayout->addWidget(resetViews);
     viewLayout->addStretch(1);
-    tabs->addTab(viewTab, "View");
+    tabs->addTab(viewTab, uiText("View"));
 
     // HDR / color control panel. HDR PQ/HLG preview is tone-mapped to SDR BT.709
     // by the media layer (FFmpeg libplacebo). The controls below are preferences
@@ -176,31 +177,31 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     // implemented yet.
     auto* colorTab = new QWidget(tabs);
     auto* colorLayout = new QVBoxLayout(colorTab);
-    displayHdrLabel_ = new QLabel("Display: probing…", colorTab);
+    displayHdrLabel_ = new QLabel(uiText("Display: probing…"), colorTab);
     displayHdrLabel_->setWordWrap(true);
     displayHdrLabel_->setStyleSheet("color: #9aa5b5; font-size: 10px;");
     colorLayout->addWidget(displayHdrLabel_);
     auto* colorForm = new QFormLayout();
     hdrOutput_ = new QComboBox(colorTab);
-    hdrOutput_->addItems({"Auto (monitor)", "SDR BT.709", "HDR scRGB FP16", "HDR10 PQ"});
+    hdrOutput_->addItems({uiText("Auto (monitor)"), "SDR BT.709", "HDR scRGB FP16", "HDR10 PQ"});
     toneMap_ = new QComboBox(colorTab);
-    toneMap_->addItems({"Auto / metadata-aware", "BT.2390", "BT.2446 Method A", "Hable", "Mobius",
-                       "DJI Dolby Vision · PotPlayer SDR reference"});
-    toneMap_->setItemData(5, tr("BT.2446 Method A and mpv-equivalent gamma and saturation on the native D3D11 P8.4 HLG base layer."),
+    toneMap_->addItems({uiText("Auto / metadata-aware"), "BT.2390", uiText("BT.2446 Method A"), "Hable", "Mobius",
+                       uiText("DJI Dolby Vision · PotPlayer SDR reference")});
+    toneMap_->setItemData(5, uiText("BT.2446 Method A and mpv-equivalent gamma and saturation on the native D3D11 P8.4 HLG base layer."),
                           Qt::ToolTipRole);
     targetPeak_ = new QSpinBox(colorTab);
     targetPeak_->setRange(80, 10000);
     targetPeak_->setValue(600);
-    targetPeak_->setSuffix(" nits");
-    colorForm->addRow("Output mode", hdrOutput_);
-    colorForm->addRow("Tone mapping", toneMap_);
-    colorForm->addRow("Target peak", targetPeak_);
+    targetPeak_->setSuffix(uiText(" nits"));
+    colorForm->addRow(uiText("Output mode"), hdrOutput_);
+    colorForm->addRow(uiText("Tone mapping"), toneMap_);
+    colorForm->addRow(uiText("Target peak"), targetPeak_);
     colorLayout->addLayout(colorForm);
-    auto* inputHeading = new QLabel("INPUT SIGNALS", colorTab);
+    auto* inputHeading = new QLabel(uiText("INPUT SIGNALS"), colorTab);
     inputHeading->setStyleSheet("font-weight: 700; color: #cbd5e1; margin-top: 8px;");
     colorLayout->addWidget(inputHeading);
     colorSourceTable_ = new QTableWidget(8, 5, colorTab);
-    colorSourceTable_->setHorizontalHeaderLabels({"Src", "Signal", "Transfer", "Primaries", "Format"});
+    colorSourceTable_->setHorizontalHeaderLabels({uiText("Src"), uiText("Signal"), uiText("Transfer"), uiText("Primaries"), uiText("Format")});
     colorSourceTable_->verticalHeader()->setVisible(false);
     colorSourceTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     colorSourceTable_->horizontalHeader()->setStretchLastSection(true);
@@ -214,14 +215,14 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     colorSourceTable_->setMaximumHeight(230);
     colorLayout->addWidget(colorSourceTable_);
     hdrStatusLabel_ = new QLabel(
-        "SDR preview maps HDR (PQ/HLG) to BT.709. The DJI reference preset uses the "
-        "P8.4 HLG base layer without Dolby Vision RPU on native D3D11 SDR preview.",
+        uiText("SDR preview maps HDR (PQ/HLG) to BT.709. The DJI reference preset uses the "
+        "P8.4 HLG base layer without Dolby Vision RPU on native D3D11 SDR preview."),
         colorTab);
     hdrStatusLabel_->setWordWrap(true);
     hdrStatusLabel_->setStyleSheet("color: #e0b66b; font-size: 10px;");
     colorLayout->addWidget(hdrStatusLabel_);
     colorLayout->addStretch(1);
-    tabs->addTab(colorTab, "Color");
+    tabs->addTab(colorTab, uiText("Color"));
 
     connect(compareMode_, &QComboBox::currentIndexChanged, this, [this] { emitCompareSettings(); });
     connect(referenceSource_, &QComboBox::currentIndexChanged, this, [this] { emitCompareSettings(); });
@@ -229,11 +230,11 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     connect(abFlickerCheck_, &QCheckBox::toggled,
             this, &InspectorPanel::abFlickerEnabledChanged);
     connect(wipeSlider_, &QSlider::valueChanged, this, [this, wipeLabel](int value) {
-        wipeLabel->setText(QStringLiteral("Wipe position · %1%").arg(value));
+        wipeLabel->setText(uiText("Wipe position · %1%").arg(value));
         emitCompareSettings();
     });
     connect(opacitySlider_, &QSlider::valueChanged, this, [this, opacityLabel](int value) {
-        opacityLabel->setText(QStringLiteral("Overlay opacity · %1%").arg(value));
+        opacityLabel->setText(uiText("Overlay opacity · %1%").arg(value));
         emitCompareSettings();
     });
     connect(applyFrames, &QPushButton::clicked, this, [this] {
@@ -251,7 +252,7 @@ InspectorPanel::InspectorPanel(QWidget* parent)
 
 void InspectorPanel::setSourceCount(int count)
 {
-    sourceCountLabel_->setText(QStringLiteral("%1 / 8 sources loaded").arg(count));
+    sourceCountLabel_->setText(uiText("%1 / 8 sources loaded").arg(count));
     if (abFlickerCheck_) {
         abFlickerCheck_->setEnabled(count >= 2);
     }

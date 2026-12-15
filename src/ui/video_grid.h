@@ -3,6 +3,7 @@
 #include "media/decoded_frame.h"
 #include "media/media_types.h"
 #include "render/view_transform.h"
+#include "render/video_hud.h"
 
 #include <QWidget>
 #include <QVector>
@@ -38,6 +39,7 @@ public:
                            ViewTransform referenceView = {}, ViewTransform candidateView = {});
     void clearComparisonImages();
     void setABComparePair(int referenceSlot, int candidateSlot);
+    void setCompareSelection(int first, int second);
     void setABSwapActive(bool active);
     bool abSwapActive() const;
     void setLinkedViews(bool linked);
@@ -52,7 +54,7 @@ public:
     bool anyHdrOutputRejected() const;
     qint64 frameCount() const;
     QSize previewContentSize(int slotIndex) const;
-    QString tileHudPrefix(int slotIndex) const;
+    VideoHudText tileHudText(int slotIndex) const;
     ViewTransform viewTransform(int slotIndex) const;
     void clear();
 
@@ -60,6 +62,7 @@ signals:
     // Emitted when a local video file is dropped onto a tile.
     void fileDropped(int slotIndex, const QString& path);
     void viewTransformReadout(const QString& text);
+    void tileClicked(int slot);
 
 private:
     int soloTile_ = -1;

@@ -8,6 +8,8 @@
 
 #include <QString>
 #include <QFile>
+#include <d3d11.h>
+#include <wrl/client.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -122,6 +124,7 @@ private:
     bool selectedProxy_ = false;
     D3D11Context* d3d11Context_ = nullptr;
     VcsPlaceboInput* nativeHdrInput_ = nullptr;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> nativeHdrSampleableCopy_;
     std::thread worker_;
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> ready_{false};

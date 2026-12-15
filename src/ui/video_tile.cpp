@@ -1,3 +1,4 @@
+#include "ui/ui_text.h"
 #include "ui/video_tile.h"
 
 #include "render/d3d11_context.h"
@@ -49,7 +50,7 @@ VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
     previewWidget_->setToolTip(QString());
     layout->addWidget(previewWidget_, 1);
 
-    infoLabel_ = new QLabel("Drop a video file here", this);
+    infoLabel_ = new QLabel(uiText("Drop a video file here"), this);
     infoLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
     infoLabel_->setParent(this);
     infoLabel_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -70,6 +71,16 @@ VideoTile::VideoTile(int slotIndex, D3D11Context* context, QWidget* parent)
 void VideoTile::setFileDropCallback(std::function<void(int, const QString&)> callback)
 {
     fileDropCallback_ = std::move(callback);
+}
+
+void VideoTile::setClickCallback(std::function<void()> callback)
+{
+    previewWidget_->setClickCallback(std::move(callback));
+}
+
+void VideoTile::setCompareSelected(bool selected)
+{
+    previewWidget_->setCompareSelected(selected);
 }
 
 void VideoTile::dragEnterEvent(QDragEnterEvent* event)
@@ -113,7 +124,7 @@ void VideoTile::dropEvent(QDropEvent* event)
 void VideoTile::updateHudPrefix()
 {
     const QChar slot(static_cast<ushort>('A' + slotIndex_));
-    previewWidget_->setLabelPrefix(slot, hudPrefix());
+    previewWidget_->setHudText(slot, hudText());
 }
 
 void VideoTile::setDisplayName(const QString& name)
@@ -136,10 +147,9 @@ void VideoTile::setBorderless(bool borderless)
     setStyleSheet(frame + QStringLiteral("QLabel { color: #d8dee9; border: none; }"));
 }
 
-QString VideoTile::hudPrefix() const
+VideoHudText VideoTile::hudText() const
 {
     const QChar slot(static_cast<ushort>('A' + slotIndex_));
-    QString prefix = displayName_.isEmpty() ? QString(slot) : displayName_;
     QString status = decoderStatusLabel_ ? decoderStatusLabel_->text().trimmed() : QString();
     if (status == QStringLiteral("Decoder: idle") || status == QStringLiteral("Decoder: waiting")) {
         status.clear();
@@ -147,20 +157,19 @@ QString VideoTile::hudPrefix() const
     if (status.size() > 34) {
         status = status.left(31) + QChar(0x2026);
     }
-    if (!status.isEmpty()) {
-        prefix += QStringLiteral(" · ") + status;
-    }
-    return prefix;
+    return {hudFileName_.isEmpty() ? QString(slot) : hudFileName_,
+        hudFileName_.isEmpty() ? QString() : displayName_, status};
 }
 
 void VideoTile::clear()
 {
+    hudFileName_.clear();
     const QChar slot = QChar(static_cast<ushort>('A' + slotIndex_));
     titleLabel_->setText(QStringLiteral("%1  Empty slot").arg(slot));
     sourceWidth_ = 0;
     sourceHeight_ = 0;
     previewWidget_->setFrame({});
-    infoLabel_->setText("Drop a video file here");
+    infoLabel_->setText(uiText("Drop a video file here"));
     infoLabel_->setToolTip(QString());
     decoderStatusLabel_->setText("Decoder: idle");
     decoderStatusLabel_->setStyleSheet("color: #929cac; font-size: 10px;");
@@ -173,6 +182,7 @@ void VideoTile::clear()
 
 void VideoTile::setMedia(const MediaMetadata& metadata)
 {
+    hudFileName_ = metadata.fileName;
     const QChar slot = QChar(static_cast<ushort>('A' + slotIndex_));
     sourceWidth_ = metadata.width;
     sourceHeight_ = metadata.height;
@@ -269,13 +279,13 @@ void VideoTile::setPlaybackStatus(const QString& status)
     };
 
     if (has("D3D11VA decode active")) {
-        decoderStatusLabel_->setText(QStringLiteral("GPU decode · D3D11VA"));
+        decoderStatusLabel_->setText(uiText("GPU decode · D3D11VA"));
     } else if (has("Software decode active")) {
-        decoderStatusLabel_->setText(QStringLiteral("CPU decode · software"));
+        decoderStatusLabel_->setText(uiText("CPU decode · software"));
     } else if (has("Proxy decode active")) {
-        decoderStatusLabel_->setText(QStringLiteral("Proxy preview"));
+        decoderStatusLabel_->setText(uiText("Proxy preview"));
     } else if (has("failed") || has("error")) {
-        decoderStatusLabel_->setText(QStringLiteral("Decoder error · see details"));
+        decoderStatusLabel_->setText(uiText("Decoder error · see details"));
     } else if (has("End of file") || has("Decoder stopped")) {
         // Keep the last known decode path visible.
     } else {

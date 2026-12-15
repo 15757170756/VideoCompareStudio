@@ -1,4 +1,7 @@
+#include "ui/ui_text.h"
 #include "render/d3d11_video_widget.h"
+#include "render/comparison_border.h"
+#include <QApplication>
 
 #include <QElapsedTimer>
 
@@ -235,13 +238,13 @@ ViewTransform D3D11VideoWidget::viewTransform() const
     return viewTransform_;
 }
 
-void D3D11VideoWidget::setLabelPrefix(QChar slot, const QString& prefix)
+void D3D11VideoWidget::setHudText(QChar slot, const VideoHudText& text)
 {
     labelSlot_ = slot;
-    if (labelPrefix_ == prefix) {
+    if (hudText_ == text) {
         return;
     }
-    labelPrefix_ = prefix;
+    hudText_ = text;
     update();
 }
 
@@ -483,10 +486,14 @@ void D3D11VideoWidget::wheelEvent(QWheelEvent* event)
 
 void D3D11VideoWidget::mousePressEvent(QMouseEvent* event)
 {
-    if (event->button() == Qt::LeftButton && viewTransform_.scale > 1.000001) {
-        dragging_ = true;
-        lastMousePosition_ = event->position();
-        setCursor(Qt::ClosedHandCursor);
+    if (event->button() == Qt::LeftButton) {
+        clickPosition_ = event->position();
+        clickPending_ = true;
+        dragging_ = viewTransform_.scale > 1.000001;
+        if (dragging_) {
+            lastMousePosition_ = event->position();
+            setCursor(Qt::ClosedHandCursor);
+        }
         event->accept();
         return;
     }
@@ -500,6 +507,9 @@ void D3D11VideoWidget::mousePressEvent(QMouseEvent* event)
 
 void D3D11VideoWidget::mouseMoveEvent(QMouseEvent* event)
 {
+    if ((event->position() - clickPosition_).manhattanLength() >= QApplication::startDragDistance()) {
+        clickPending_ = false;
+    }
     if (dragging_) {
         // Qt mouse positions and widget dimensions are both logical pixels;
         // their ratio is normalized for the physical-pixel render viewport.
@@ -519,13 +529,23 @@ void D3D11VideoWidget::mouseMoveEvent(QMouseEvent* event)
 
 void D3D11VideoWidget::mouseReleaseEvent(QMouseEvent* event)
 {
-    if (event->button() == Qt::LeftButton && dragging_) {
+    if (event->button() == Qt::LeftButton) {
+        const bool clicked = clickPending_ && rect().contains(event->position().toPoint());
+        clickPending_ = false;
         dragging_ = false;
         unsetCursor();
         event->accept();
+        if (clicked && clickCallback_) clickCallback_();
         return;
     }
     QWidget::mouseReleaseEvent(event);
+}
+
+void D3D11VideoWidget::setCompareSelected(bool selected)
+{
+    if (compareSelected_ == selected) return;
+    compareSelected_ = selected;
+    update();
 }
 
 void D3D11VideoWidget::resizeEvent(QResizeEvent* event)
@@ -845,7 +865,7 @@ void D3D11VideoWidget::setPlaybackActive(bool active)
 {
     if (playbackActive_ == active) return;
     playbackActive_ = active;
-    // The rate is meaningless while paused; repaint the strip with "paused".
+    // The rate is meaningless while paused; repaint the strip with paused status.
     overlaySnapshotPending_ = true;
     update();
 }
@@ -905,16 +925,15 @@ void D3D11VideoWidget::drawOverlay()
         overlaySnapshotPending_ = false;
     }
     // Two short lines read better than one truncated line in a 4-up grid.
-    QString firstLine;
-    if (!labelPrefix_.isEmpty()) firstLine += labelPrefix_;
+    auto text = hudText_;
     if (playbackActive_) {
         if (overlayFps_ > 0.0) {
-            firstLine += (firstLine.isEmpty() ? QString() : QStringLiteral(" · "))
+            text.details += (text.details.isEmpty() ? QString() : QStringLiteral(" · "))
                 + QStringLiteral("%1 fps").arg(overlayFps_, 0, 'f', 1);
         }
     } else {
-        firstLine += (firstLine.isEmpty() ? QString() : QStringLiteral(" · "))
-            + QStringLiteral("paused");
+        text.details += (text.details.isEmpty() ? QString() : QStringLiteral(" · "))
+            + uiText("paused");
     }
     // Exact display-order number when the decoder has one; a plain time seek
     // still yields the exact frame for constant-frame-rate sources.
@@ -927,16 +946,15 @@ void D3D11VideoWidget::drawOverlay()
         .arg(percent, 0, 'f', 0)
         .arg(zoom, 0, 'f', 2);
     if (zoom > 1.0001) {
-        secondLine += QStringLiteral(" · visible %1×%2")
+        secondLine += uiText(" · visible %1×%2")
             .arg(qMax(1, qRound(sourceWidth / zoom)))
             .arg(qMax(1, qRound(sourceHeight / zoom)));
     }
-    const QString text = firstLine + QLatin1Char('\n') + secondLine;
+    if (!text.details.isEmpty()) text.details += QStringLiteral(" · ");
+    text.details += secondLine;
     const int stripWidth = boxWidth;
-    const int lineHeight = qMax(1, qRound(24 * dpr));
-    const int stripHeight = qMin(boxHeight, qMin(qMax(1, qRound(50 * dpr)), lineHeight * 2));
-    const QSize stripSize(stripWidth, stripHeight);
-    // Static text and geometry make the GDI strip reusable across frames.
+    const QSize stripSize(stripWidth, boxHeight);
+    // Static text and geometry make the strip reusable across frames.
     if (overlayTextureView_ && text == overlayStripText_ && stripSize == overlayStripSize_
         && surfaceMode_ == overlayStripMode_ && qFuzzyCompare(dpr, overlayStripDpr_)) {
         auto* immediate = context_->immediateContext();
@@ -944,77 +962,13 @@ void D3D11VideoWidget::drawOverlay()
             immediate->OMSetBlendState(overlayBlend_.Get(), nullptr, 0xffffffffu);
         }
         drawTextureRegion(overlayTextureView_.Get(), QRectF(0, 0, 1, 1),
-                          QRectF(0, 0, stripWidth, stripHeight), TextureEncoding::SdrHud);
+                          QRectF(0, 0, overlayTextureWidth_, overlayTextureHeight_), TextureEncoding::SdrHud);
         immediate->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
         return;
     }
-    const std::wstring wideFirst = firstLine.toStdWString();
-    const std::wstring wideSecond = secondLine.toStdWString();
-
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = stripWidth;
-    info.bmiHeader.biHeight = -stripHeight;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    HDC screen = GetDC(nullptr);
-    HDC memory = CreateCompatibleDC(screen);
-    void* bits = nullptr;
-    HBITMAP bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!memory || !bitmap || !bits) {
-        if (bitmap) DeleteObject(bitmap);
-        if (memory) DeleteDC(memory);
-        if (screen) ReleaseDC(nullptr, screen);
-        return;
-    }
-    HGDIOBJ oldBitmap = SelectObject(memory, bitmap);
-    std::memset(bits, 0, static_cast<size_t>(stripWidth) * stripHeight * 4);
-    SetBkMode(memory, TRANSPARENT);
-    const int padding = qRound(8 * dpr);
-    // Line 1: identity, frame rate and frame number. Line 2: geometry, smaller
-    // and dimmer so the numbers dominate.
-    SetTextColor(memory, RGB(240, 245, 252));
-    HFONT font = CreateFontW(-qMax(1, qRound(15 * dpr)), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                             ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(memory, font);
-    RECT firstRect{padding, 0, stripWidth - padding, lineHeight};
-    DrawTextW(memory, wideFirst.c_str(), -1, &firstRect,
-               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    if (stripHeight > lineHeight + 2) {
-        SetTextColor(memory, RGB(176, 188, 204));
-        HFONT detailFont = CreateFontW(-qMax(1, qRound(12 * dpr)), 0, 0, 0, FW_NORMAL, FALSE, FALSE,
-                                       FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH,
-                                       L"Segoe UI");
-        HGDIOBJ previous = SelectObject(memory, detailFont);
-        RECT secondRect{padding, lineHeight, stripWidth - padding, stripHeight};
-        DrawTextW(memory, wideSecond.c_str(), -1, &secondRect,
-                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        SelectObject(memory, previous);
-        DeleteObject(detailFont);
-    }
-    SelectObject(memory, oldFont);
-    DeleteObject(font);
-
-    auto* pixels = reinterpret_cast<unsigned int*>(bits);
-    const int pixelCount = stripWidth * stripHeight;
-    for (int i = 0; i < pixelCount; ++i) {
-        const unsigned int value = pixels[i];
-        if ((value & 0x00ffffffu) != 0) {
-            pixels[i] = (value & 0x00ffffffu) | 0xff000000u;
-        }
-    }
-
-    const bool uploaded = ensureOverlayResources(static_cast<const unsigned char*>(bits),
-                                                 stripWidth, stripHeight);
-
-    SelectObject(memory, oldBitmap);
-    DeleteObject(bitmap);
-    DeleteDC(memory);
-    ReleaseDC(nullptr, screen);
+    const auto strip = rasterizeVideoHud(text, stripSize, dpr);
+    const bool uploaded = !strip.isNull()
+        && ensureOverlayResources(strip.constBits(), strip.width(), strip.height());
 
     if (!uploaded || !overlayTextureView_ || !overlayBlend_) return;
     overlayStripText_ = text;
@@ -1029,7 +983,7 @@ void D3D11VideoWidget::drawOverlay()
         immediate->OMSetBlendState(overlayBlend_.Get(), nullptr, 0xffffffffu);
     }
     drawTextureRegion(overlayTextureView_.Get(), QRectF(0, 0, 1, 1),
-        QRectF(0, 0, stripWidth, stripHeight), TextureEncoding::SdrHud);
+        QRectF(0, 0, strip.width(), strip.height()), TextureEncoding::SdrHud);
     immediate->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
 }
 bool D3D11VideoWidget::renderPqFrame(const AVFrame* frame)
@@ -1314,6 +1268,15 @@ bool D3D11VideoWidget::readBackBuffer(QImage& image)
 
 HRESULT D3D11VideoWidget::present(UINT interval)
 {
+    if (compareSelected_ && renderTargetView_) {
+        const float pqBorder[] = {0.46f, 0.34f, 0.35f, 1.f};
+        const float scRgbBorder[] = {0.54f, 0.08f, 0.095f, 1.f};
+        const auto& color = surfaceMode_ == DisplayOutput::Hdr10 ? pqBorder
+            : surfaceMode_ == DisplayOutput::ScRgb ? scRgbBorder : SdrComparisonBorder;
+        drawComparisonBorder(context_->immediateContext(), renderTargetView_.Get(),
+                             QRect(QPoint(), physicalClientSize()),
+                             qMax(1, qRound(2 * devicePixelRatioF())), color);
+    }
     if (captureImage_) captureBackBuffer(*captureImage_);
     static const int traceMode = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT");
     const bool trace = traceMode == 1;
@@ -1334,14 +1297,14 @@ HRESULT D3D11VideoWidget::present(UINT interval)
         }
         result = S_FALSE;
     }
-    if (traceMode != 0 && result == S_OK && currentFrame_ && !labelPrefix_.isEmpty()) {
+    if (traceMode != 0 && result == S_OK && currentFrame_ && !labelSlot_.isNull()) {
         const char* route = currentFrame_->nativeSdrPreview ? "native"
             : currentFrame_->toneMapped ? "fallback" : "other";
         qInfo("VCS_GRID_TILE %c %s %lld", labelSlot_.toLatin1(), route,
               static_cast<long long>(currentFrame_->timelinePtsUs));
     }
     if (trace) {
-        qInfo("VCS_TILE_PRESENT %s %lld", qPrintable(labelPrefix_),
+        qInfo("VCS_TILE_PRESENT %c %lld", labelSlot_.toLatin1(),
               static_cast<long long>(timer.nsecsElapsed() / 1000));
     }
     return result;

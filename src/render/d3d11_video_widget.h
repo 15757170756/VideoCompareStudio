@@ -2,6 +2,7 @@
 
 #include "media/decoded_frame.h"
 #include "render/view_transform.h"
+#include "render/video_hud.h"
 
 #include <QWidget>
 #include <QElapsedTimer>
@@ -51,8 +52,10 @@ public:
     ViewTransform viewTransform() const;
     qint64 frameCount() const { return frameCount_; }
     void setFillMode(bool fill);
-    void setLabelPrefix(QChar slot, const QString& prefix);
+    void setHudText(QChar slot, const VideoHudText& text);
     void setOverlayEnabled(bool enabled);
+    void setCompareSelected(bool selected);
+    void setClickCallback(std::function<void()> callback) { clickCallback_ = std::move(callback); }
     void setPlaybackActive(bool active);
     // Used only to estimate a frame number after a plain time seek; exact
     // display-order numbers always win when the decoder knows them.
@@ -117,7 +120,7 @@ private:
     D3D11Context* context_ = nullptr;
     DecodedFramePtr currentFrame_;
     QString renderStatus_;
-    QString labelPrefix_;
+    VideoHudText hudText_;
     QChar labelSlot_;
 
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
@@ -143,9 +146,9 @@ private:
     QImage* captureImage_ = nullptr; // non-owning, only during synchronous repaint()
     int overlayTextureWidth_ = 0;
     int overlayTextureHeight_ = 0;
-    // Rebuilding the GDI text strip per frame dominated CPU time on several
+    // Rebuilding the text strip per frame dominated CPU time on several
     // tiles. Cache it until the text, size or output encoding changes.
-    QString overlayStripText_;
+    VideoHudText overlayStripText_;
     QSize overlayStripSize_;
     DisplayOutput overlayStripMode_ = DisplayOutput::Sdr;
     double overlayStripDpr_ = 0.0;
@@ -203,6 +206,10 @@ private:
     std::function<void(const ViewTransform&)> viewTransformCallback_;
     bool dragging_ = false;
     QPointF lastMousePosition_;
+    QPointF clickPosition_;
+    std::function<void()> clickCallback_;
+    bool compareSelected_ = false;
+    bool clickPending_ = false;
 };
 
 } // namespace vcs

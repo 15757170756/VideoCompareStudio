@@ -40,13 +40,13 @@ signals:
     void sourceDisplayNameChanged(int slot, const QString& name);
 
 private:
-    void editSourceName(int slot);
+    void editSourceNames(int focusSlot = -1);
     void updateSourceItem(QListWidgetItem* item);
     QString sourceTitle(int slot) const;
 
     SceneBrowser* sceneBrowser_ = nullptr;
     QPushButton* addButton_ = nullptr;
-    QPushButton* renameButton_ = nullptr;
+    QPushButton* windowAssistant_ = nullptr;
     QListWidget* listWidget_ = nullptr;
     QComboBox* countCombo_ = nullptr;
     QCheckBox* linkViewsCheck_ = nullptr;

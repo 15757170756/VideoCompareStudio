@@ -102,7 +102,7 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
     struct VcsPlaceboPlanes *planes = &temporary;
     if (cache) {
         if (*cache && (*cache)->texture != texture) vcs_placebo_d3d11_release_input(bridge, cache);
-        if (!*cache && desc.ArraySize > 1) {
+        if (!*cache) {
             *cache = calloc(1, sizeof(**cache) + desc.ArraySize * sizeof(*planes));
             if (*cache) {
                 (*cache)->texture = texture;

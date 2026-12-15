@@ -41,7 +41,8 @@ public:
     // The returned view leases its target until the last consumer releases it.
     std::shared_ptr<ID3D11ShaderResourceView> renderNativeHdrPreview(
         const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed,
-        VcsPlaceboInput*& input, int toneMapMode, bool referenceSdr, VcsHdrDecision& decision);
+        VcsPlaceboInput*& input, Microsoft::WRL::ComPtr<ID3D11Texture2D>& sampleableCopy,
+        int toneMapMode, bool referenceSdr, VcsHdrDecision& decision);
     void releaseNativeHdrInput(VcsPlaceboInput*& input);
 
 private:

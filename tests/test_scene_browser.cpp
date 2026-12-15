@@ -7,7 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QInputDialog>
+#include <QDialog>
 #include <QListWidget>
 #include <QLineEdit>
 #include <QCheckBox>
@@ -49,7 +49,7 @@ void selectContextAction(QListWidget* list, int row, int actionIndex)
 void testSourceNames()
 {
     vcs::MediaPanel panel;
-    auto* edit = panel.findChild<QPushButton*>("editSourceName");
+    auto* edit = panel.findChild<QPushButton*>("windowAssistant");
     auto* sources = panel.findChild<QListWidget*>("loadedSources");
     auto* tabs = panel.findChild<QTabWidget*>();
     require(edit && sources && tabs && !edit->isEnabled(), "no sources to rename");
@@ -71,23 +71,19 @@ void testSourceNames()
     require(edit->isVisible() && edit->isEnabled() && !sources->currentItem(),
             "rename enabled from Folders without selecting a video");
 
-    int slot = -1;
-    QString name;
+    QMap<int, QString> notes;
     QObject::connect(&panel, &vcs::MediaPanel::sourceDisplayNameChanged, &panel,
-        [&](int index, const QString& text) { slot = index; name = text; });
-    auto* menu = edit->menu();
-    menu->popup(edit->mapToGlobal(edit->rect().bottomLeft()));
-    require(menu->actions().size() == 4, "all four sources in rename menu");
-    auto* fourth = menu->actions().at(3);
-    menu->close();
+        [&](int index, const QString& text) { notes.insert(index, text); });
     QTimer::singleShot(0, &panel, [&] {
-        auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
-        require(dialog, "source name input opened");
-        dialog->setTextValue(QStringLiteral("Pocket4P"));
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        require(dialog && dialog->findChildren<QLineEdit*>().size() == 4, "one editor per loaded source");
+        dialog->findChild<QLineEdit*>("windowNote0")->setText(QStringLiteral("Luna Ultra"));
+        dialog->findChild<QLineEdit*>("windowNote3")->setText(QStringLiteral("Pocket4P"));
         dialog->accept();
     });
-    fourth->trigger();
-    require(slot == 3 && name == "Pocket4P", "rename targets source D");
+    edit->click();
+    require(notes.size() == 2 && notes.value(0) == "Luna Ultra" && notes.value(3) == "Pocket4P",
+            "both notes applied from one dialog");
     panel.setSceneSwitchBusy(true);
     panel.setSources(sceneSources(2));
     panel.setSceneSwitchBusy(false);

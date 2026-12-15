@@ -553,6 +553,7 @@ bool DecoderSession::openDecoder(bool hardware)
 void DecoderSession::closeDecoder()
 {
     if (nativeHdrInput_) d3d11Context_->releaseNativeHdrInput(nativeHdrInput_);
+    nativeHdrSampleableCopy_.Reset();
     if (codecContext_) {
         avcodec_free_context(&codecContext_);
     }
@@ -1014,7 +1015,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         bool vividStatisticsUsed = false;
         auto view = d3d11Context_->renderNativeHdrPreview(
             rawFrame, static_cast<unsigned>(targetWidth), static_cast<unsigned>(targetHeight),
-            vividStatisticsUsed, nativeHdrInput_, nativeToneMap, referenceSdr, decision);
+            vividStatisticsUsed, nativeHdrInput_, nativeHdrSampleableCopy_, nativeToneMap, referenceSdr, decision);
         if (view) {
             auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
             if (!decoded) return false;

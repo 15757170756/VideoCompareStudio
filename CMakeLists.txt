@@ -22,7 +22,7 @@ set(CMAKE_AUTORCC OFF)
 
 set(FFMPEG_ROOT "" CACHE PATH "FFmpeg development package root (contains include/, lib/, bin/)")
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent LinguistTools)
 
 set(_ffmpeg_hints)
 if(FFMPEG_ROOT)
@@ -154,6 +154,7 @@ qt_add_resources(VideoCompareStudio "app_icon_resource"
     PREFIX "/"
     FILES resources/app_icon.png
 )
+qt_add_translations(VideoCompareStudio TS_FILES translations/vcs_zh_CN.ts RESOURCE_PREFIX "/i18n")
 
 target_include_directories(VideoCompareStudio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(VideoCompareStudio PRIVATE vcs_core Qt6::Widgets Qt6::Concurrent)
@@ -261,16 +262,20 @@ if(BUILD_TESTING)
     add_executable(test_native_roi tests/test_native_roi.cpp)
     target_link_libraries(test_native_roi PRIVATE vcs_core)
     if(TARGET probe_placebo_d3d11 AND VCS_PLACEBO_DOVI_CLIP)
-        add_test(NAME native_dovi_roi_seek COMMAND test_native_roi
-            --native-hdr-roi "${VCS_PLACEBO_DOVI_CLIP}")
-        set_tests_properties(native_dovi_roi_seek PROPERTIES
-            ENVIRONMENT "VCS_NATIVE_PLACEBO_D3D11=1"
-            TIMEOUT 60 LABELS "d3d11;interop")
-        set_property(TEST native_dovi_roi_seek PROPERTY ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
-            "PATH=path_list_prepend:${VCS_PLACEBO_BUILD_DIR}/src"
-            "PATH=path_list_prepend:${VCS_PLACEBO_RUNTIME_DIR}"
-            "PATH=path_list_prepend:${FFMPEG_ROOT}/bin")
+        foreach(_case IN ITEMS native_dovi_roi_seek native_dovi_roi_decoder_surface_copy)
+            add_test(NAME "${_case}" COMMAND test_native_roi
+                --native-hdr-roi "${VCS_PLACEBO_DOVI_CLIP}")
+            set_tests_properties("${_case}" PROPERTIES
+                ENVIRONMENT "VCS_NATIVE_PLACEBO_D3D11=1"
+                TIMEOUT 60 LABELS "d3d11;interop")
+            set_property(TEST "${_case}" PROPERTY ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+                "PATH=path_list_prepend:${VCS_PLACEBO_BUILD_DIR}/src"
+                "PATH=path_list_prepend:${VCS_PLACEBO_RUNTIME_DIR}"
+                "PATH=path_list_prepend:${FFMPEG_ROOT}/bin")
+        endforeach()
+        set_property(TEST native_dovi_roi_decoder_surface_copy APPEND PROPERTY
+            ENVIRONMENT "VCS_D3D11_SHADER_SURFACES=0")
     endif()
 
     add_executable(test_hdr10_present

@@ -16,6 +16,7 @@ VideoGrid::VideoGrid(D3D11Context* context, QWidget* parent)
 
     for (int index = 0; index < 8; ++index) {
         auto* tile = new VideoTile(index, context, this);
+        tile->setClickCallback([this, index] { emit tileClicked(index); });
         tile->setViewTransformCallback([this](int slotIndex, const ViewTransform& transform) {
             onTileViewTransformChanged(slotIndex, transform);
         });
@@ -25,6 +26,13 @@ VideoGrid::VideoGrid(D3D11Context* context, QWidget* parent)
         tiles_.append(tile);
     }
     setActiveTileCount(2);
+}
+
+void VideoGrid::setCompareSelection(int first, int second)
+{
+    for (int slot = 0; slot < tiles_.size(); ++slot) {
+        tiles_[slot]->setCompareSelected(slot == first || slot == second);
+    }
 }
 
 void VideoGrid::setSoloTile(int slot)
@@ -358,9 +366,9 @@ void VideoGrid::setTileDisplayName(int slotIndex, const QString& name)
     if (slotIndex >= 0 && slotIndex < tiles_.size()) tiles_[slotIndex]->setDisplayName(name);
 }
 
-QString VideoGrid::tileHudPrefix(int slotIndex) const
+VideoHudText VideoGrid::tileHudText(int slotIndex) const
 {
-    return slotIndex >= 0 && slotIndex < tiles_.size() ? tiles_[slotIndex]->hudPrefix() : QString();
+    return slotIndex >= 0 && slotIndex < tiles_.size() ? tiles_[slotIndex]->hudText() : VideoHudText{};
 }
 
 int VideoGrid::hdrActiveCount() const

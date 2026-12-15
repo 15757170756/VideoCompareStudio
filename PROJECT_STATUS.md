@@ -4,11 +4,18 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
-## Source display names
+## Window assistant and Chinese interface
 
-- The Videos sidebar can set a display name for each source slot. Both grid renderers use the same HUD prefix, including the separator between the name and decoder status. Names follow their slots across scene switches in the current session.
-- Verified `luna ultra` and `pocket4p` in the unified grid in windowed and F11 fullscreen modes. The tile test covers the separator in both border modes and restoration of the default letter. Windows Release CTest passed 30/30.
-- Edit name is available from both Videos and Folders as soon as a source is loaded. The menu lists every loaded slot without requiring a row selection. The sidebar regression test changes slot D after a scene load and checks the name after switching scenes.
+- Simplified Chinese is the default interface language. The workspace uses rounded controls and a shared folder icon.
+- The Window Assistant edits all loaded slots in one dialog. The original filename wraps to fit the tile, followed by the optional larger red note. Notes follow their slots across scene switches in the current session.
+- Two left-clicked video tiles form a rolling A/B pair, marked by red borders. Holding Shift uses the existing synchronized frame references. Dragging to pan leaves the pair unchanged.
+- The Windows GUI was checked with four sources, saving notes for A and D together and checking the labels in windowed and F11 fullscreen modes. Windows Release CTest passed 31/31.
+
+## Cross-vendor GPU playback
+
+- Device selection follows the Windows DXGI high-performance adapter preference. SDR continues to use D3D11VA where the adapter supports the source codec and profile.
+- The native libplacebo HDR-to-SDR path now accepts standard D3D11VA NV12/P010 decoder surfaces. When a surface is not directly shader-readable, it is copied GPU-to-GPU into a reusable texture. The Dolby Vision seek and ROI tests passed for both surface paths on an RTX 4060 Ti. Intel and AMD hardware throughput remains unverified.
+- In a four-stream 4K60 SDR comparison on this machine, both the previous portable build and the new build dropped frames. The stage trace put the 95th percentile of logged FFmpeg shared-context waits around 60 ms while DXGI Present calls took about 0.1 ms. The same pattern appeared on both drives.
 
 ## Automatic comparison manifests
 

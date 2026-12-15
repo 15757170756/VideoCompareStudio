@@ -2,6 +2,7 @@
 
 #include "media/decoded_frame.h"
 #include "render/d3d11_compositor.h"
+#include "render/video_hud.h"
 #include "render/hardware_frame_converter.h"
 #include "render/view_transform.h"
 
@@ -42,9 +43,11 @@ public:
     void presentVideoFrames();
     QSize previewContentSize(int slot, const QSize& sourceSize) const;
     void clearTile(int slot);
-    void setTileLabel(int slot, const QString& text);
-    void setTileHud(int slot, QString prefix, QSize source, bool playing, qint64 pts);
+    void setTileHud(int slot, VideoHudText text, QSize source, bool playing, qint64 pts);
     void setOverlayEnabled(bool enabled);
+    void setCompareSelection(int first, int second);
+    void setABPreview(int reference, int candidate);
+    void setClickHandler(std::function<void(int)> handler) { clickHandler_ = std::move(handler); }
     void setFillMode(bool fill);
     void setFullResolutionRoi(bool enabled);
     void setLinkedViews(bool linked);
@@ -90,7 +93,7 @@ private:
     void schedulePresentRetry();
     void presentGrid();
     void prepareHudLabels(const QSize& physical, int columns, int rows);
-    void requestHudImage(int slot, QSize size, qreal dpr, bool detailed);
+    void requestHudImage(int slot, QSize size, qreal dpr);
     void drawHudLabels(int columns, int rows);
     bool setP010Planes(int slot, const AVFrame& frame, D3D11Compositor::TileInput& tile);
 
@@ -127,21 +130,22 @@ private:
     std::array<int, 8> textureWidths_{};
     std::array<int, 8> textureHeights_{};
     std::array<QImage, 8> labelImages_;
+    std::array<QSize, 8> rasterizedLabelSizes_;
     struct HudImage {
-        QString text;
+        VideoHudText text;
         QImage image;
         QSize size;
     };
     std::array<QFutureWatcher<HudImage>*, 8> hudJobs_{};
-    std::array<QString, 8> rasterizedLabels_;
+    std::array<VideoHudText, 8> rasterizedLabels_;
     std::array<QSize, 8> hudImageSizes_;
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 8> labelTextures_;
     std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 8> labelViews_;
-    std::array<QString, 8> labels_;
+    std::array<VideoHudText, 8> labels_;
     std::array<QSize, 8> labelTextureSizes_;
     std::array<qint64, 8> uploadedLabelKeys_{};
     struct TileHud {
-        QString prefix;
+        VideoHudText text;
         QSize source;
         bool playing = false;
         qint64 pts = -1;
@@ -177,6 +181,12 @@ private:
     qint64 comparisonReferenceUploadKey_ = 0;
     qint64 comparisonCandidateUploadKey_ = 0;
     int dragSlot_ = -1;
+    int clickSlot_ = -1;
+    QPointF clickPosition_;
+    std::function<void(int)> clickHandler_;
+    std::array<int, 2> compareSelection_{-1, -1};
+    int abPreviewReference_ = -1;
+    int abPreviewCandidate_ = -1;
     QPointF lastDragPosition_;
     QString status_;
 };

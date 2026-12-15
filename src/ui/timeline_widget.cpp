@@ -1,3 +1,4 @@
+#include "ui/ui_text.h"
 #include "ui/timeline_widget.h"
 
 #include <QHBoxLayout>
@@ -33,7 +34,7 @@ TimelineWidget::TimelineWidget(QWidget* parent)
     root->setSpacing(3);
 
     slider_ = new QSlider(Qt::Horizontal, this);
-    slider_->setAccessibleName(QStringLiteral("Timeline position"));
+    slider_->setAccessibleName(uiText("Timeline position"));
     slider_->setRange(0, 10000);
     // A groove click should be a useful seek step, not 0.1% of the clip.
     slider_->setPageStep(500);
@@ -53,11 +54,11 @@ TimelineWidget::TimelineWidget(QWidget* parent)
 
     auto* controls = new QHBoxLayout();
     controls->setSpacing(4);
-    auto* stepBack = makeButton(QStyle::SP_MediaSeekBackward, "Previous frame");
-    playButton_ = makeButton(QStyle::SP_MediaPlay, "Play");
+    auto* stepBack = makeButton(QStyle::SP_MediaSeekBackward, uiText("Previous frame"));
+    playButton_ = makeButton(QStyle::SP_MediaPlay, uiText("Play"));
     playButton_->setFixedSize(42, 30);
     playButton_->setIconSize(QSize(22, 22));
-    auto* stepForward = makeButton(QStyle::SP_MediaSeekForward, "Next frame");
+    auto* stepForward = makeButton(QStyle::SP_MediaSeekForward, uiText("Next frame"));
     timeLabel_ = new QLabel("00:00:00.000 / 00:00:00.000", this);
     timeLabel_->setStyleSheet("color: #9aa5b5; font-size: 11px;");
 
@@ -121,8 +122,8 @@ void TimelineWidget::updateTimeLabel()
         .arg(formatTime(currentSeconds_), formatTime(durationSeconds_));
     if (frameNumber_ >= 0) {
         text += totalFrames_ > 0
-            ? QStringLiteral(" · frame %1 / %2").arg(frameNumber_).arg(totalFrames_)
-            : QStringLiteral(" · frame %1").arg(frameNumber_);
+            ? uiText(" · frame %1 / %2").arg(frameNumber_).arg(totalFrames_)
+            : uiText(" · frame %1").arg(frameNumber_);
     }
     timeLabel_->setText(text);
 }
@@ -138,8 +139,8 @@ void TimelineWidget::setPlaying(bool playing)
     playing_ = playing;
     playButton_->setIcon(style()->standardIcon(
         playing_ ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
-    playButton_->setToolTip(playing_ ? "Pause" : "Play");
-    playButton_->setAccessibleName(playing_ ? "Pause" : "Play");
+    playButton_->setToolTip(playing_ ? uiText("Pause") : uiText("Play"));
+    playButton_->setAccessibleName(playing_ ? uiText("Pause") : uiText("Play"));
 }
 
 } // namespace vcs

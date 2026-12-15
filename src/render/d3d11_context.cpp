@@ -15,6 +15,7 @@
 
 extern "C" {
 #include <libavutil/buffer.h>
+#include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_d3d11va.h>
 }
@@ -57,9 +58,7 @@ bool D3D11Context::nativeHdrPreviewEnabled() const
 {
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
     static const QByteArray preference = qgetenv("VCS_NATIVE_PLACEBO_D3D11");
-    // The combined decoder/shader bind has been exercised on NVIDIA. Keep
-    // manual opt-in for adapters where this allocation is still unverified.
-    return preference == "1" || (preference.isEmpty() && adapterVendorId_ == 0x10DE);
+    return (preference.isEmpty() || preference == "1") && featureLevel_ >= D3D_FEATURE_LEVEL_11_0;
 #else
     return false;
 #endif
@@ -67,14 +66,16 @@ bool D3D11Context::nativeHdrPreviewEnabled() const
 
 std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed,
-    VcsPlaceboInput*& input, int toneMapMode, bool referenceSdr, VcsHdrDecision& decision)
+    VcsPlaceboInput*& input, Microsoft::WRL::ComPtr<ID3D11Texture2D>& sampleableCopy,
+    int toneMapMode, bool referenceSdr, VcsHdrDecision& decision)
 {
     vividStatisticsUsed = false;
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
-    if (!frame || !width || !height || !device_) return {};
+    if (!frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0] || !width || !height || !device_) return {};
     static const int traceMode = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT");
     const bool trace = traceMode == 1 || tracePlaybackStages();
     static const bool cacheInput = qEnvironmentVariable("VCS_NATIVE_INPUT_CACHE") != QStringLiteral("0");
+    static const bool forceSurfaceCopy = qgetenv("VCS_D3D11_SHADER_SURFACES") == "0";
     static const bool authored = qEnvironmentVariableIntValue("VCS_HDR10PLUS_AUTHORED_CURVE") == 1;
     static const QByteArray vividOverride = qgetenv("VCS_CUVA_SCENE_STATISTICS");
     const bool vivid = vividOverride == "1" ||
@@ -122,6 +123,39 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
         if (trace) lockUs = timer.nsecsElapsed() / 1000;
         if (!nativeHdrPreview_) nativeHdrPreview_ = vcs_placebo_d3d11_create(device_.Get());
         if (displaced) vcs_placebo_d3d11_release_output(nativeHdrPreview_, &displaced->nativeOutput);
+        if (!nativeHdrPreview_) return {};
+        auto* decoderTexture = reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
+        D3D11_TEXTURE2D_DESC sourceDesc{};
+        decoderTexture->GetDesc(&sourceDesc);
+        AVFrame copyFrame{};
+        if (forceSurfaceCopy || !(sourceDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
+            const auto slice = reinterpret_cast<uintptr_t>(frame->data[1]);
+            if ((sourceDesc.Format != DXGI_FORMAT_NV12 && sourceDesc.Format != DXGI_FORMAT_P010)
+                || slice >= sourceDesc.ArraySize || sourceDesc.MipLevels != 1
+                || sourceDesc.SampleDesc.Count != 1) return {};
+            D3D11_TEXTURE2D_DESC cached{};
+            if (sampleableCopy) sampleableCopy->GetDesc(&cached);
+            if (cached.Width != sourceDesc.Width || cached.Height != sourceDesc.Height
+                || cached.Format != sourceDesc.Format) {
+                sourceDesc.ArraySize = 1;
+                sourceDesc.Usage = D3D11_USAGE_DEFAULT;
+                sourceDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                sourceDesc.CPUAccessFlags = sourceDesc.MiscFlags = 0;
+                Microsoft::WRL::ComPtr<ID3D11Texture2D> replacement;
+                if (FAILED(device_->CreateTexture2D(&sourceDesc, nullptr, replacement.GetAddressOf()))) return {};
+                vcs_placebo_d3d11_release_input(nativeHdrPreview_, &input);
+                sampleableCopy = std::move(replacement);
+                if (traceMode) qInfo("VCS_HDR_GPU_COPY_ALLOC %ux%u", sourceDesc.Width, sourceDesc.Height);
+            }
+            // The renderer and decoder serialize commands on the same context.
+            // Reuse one sampleable texture per decoder and retain frame side data.
+            immediateContext_->CopySubresourceRegion(sampleableCopy.Get(), 0, 0, 0, 0,
+                decoderTexture, static_cast<UINT>(slice), nullptr);
+            copyFrame = *frame;
+            copyFrame.data[0] = reinterpret_cast<uint8_t*>(sampleableCopy.Get());
+            copyFrame.data[1] = nullptr;
+            frame = &copyFrame;
+        }
         ok = vcs_placebo_d3d11_render_cached(nativeHdrPreview_, cacheInput ? &input : nullptr,
                                                frame, cacheInput ? &target->nativeOutput : nullptr,
                                                target->texture.Get(), authored, vivid, toneMapMode,
@@ -140,6 +174,7 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     Q_UNUSED(width);
     Q_UNUSED(height);
     Q_UNUSED(input);
+    Q_UNUSED(sampleableCopy);
     Q_UNUSED(toneMapMode);
     Q_UNUSED(referenceSdr);
     Q_UNUSED(decision);
@@ -212,44 +247,33 @@ bool D3D11Context::initialize()
         return createResult;
     };
 
-    // Prefer the discrete NVIDIA adapter when present. On hybrid laptops and
-    // desktops, the default DXGI adapter may otherwise be the integrated GPU.
+    // Use DXGI's hardware preference order without favoring a manufacturer.
     Microsoft::WRL::ComPtr<IDXGIFactory1> dxgiFactory;
-    Microsoft::WRL::ComPtr<IDXGIAdapter1> preferredAdapter;
+    HRESULT result = E_FAIL;
     if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&dxgiFactory)))) {
-        SIZE_T largestDedicatedMemory = 0;
+        Microsoft::WRL::ComPtr<IDXGIFactory6> gpuFactory;
+        dxgiFactory.As(&gpuFactory);
         for (UINT adapterIndex = 0;; ++adapterIndex) {
             Microsoft::WRL::ComPtr<IDXGIAdapter1> candidate;
-            const HRESULT enumResult = dxgiFactory->EnumAdapters1(adapterIndex, candidate.GetAddressOf());
-            if (enumResult == DXGI_ERROR_NOT_FOUND) {
-                break;
-            }
-            if (FAILED(enumResult)) {
-                continue;
-            }
+            const HRESULT enumResult = gpuFactory
+                ? gpuFactory->EnumAdapterByGpuPreference(adapterIndex, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                    IID_PPV_ARGS(candidate.GetAddressOf()))
+                : dxgiFactory->EnumAdapters1(adapterIndex, candidate.GetAddressOf());
+            if (FAILED(enumResult)) break;
 
             DXGI_ADAPTER_DESC1 description{};
             if (FAILED(candidate->GetDesc1(&description))
                 || (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
                 continue;
             }
-            if (description.VendorId == 0x10DE) {
-                preferredAdapter = candidate;
-                break;
-            }
-            if (!preferredAdapter || description.DedicatedVideoMemory > largestDedicatedMemory) {
-                largestDedicatedMemory = description.DedicatedVideoMemory;
-                preferredAdapter = candidate;
-            }
+            result = createDevice(candidate.Get(), D3D_DRIVER_TYPE_UNKNOWN);
+            if (SUCCEEDED(result)) break;
+            device_.Reset();
+            immediateContext_.Reset();
         }
     }
 
-    HRESULT result = preferredAdapter
-        ? createDevice(preferredAdapter.Get(), D3D_DRIVER_TYPE_UNKNOWN)
-        : createDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE);
-    if (FAILED(result) && preferredAdapter) {
-        device_.Reset();
-        immediateContext_.Reset();
+    if (FAILED(result)) {
         result = createDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE);
     }
 
@@ -287,8 +311,9 @@ bool D3D11Context::initialize()
     // Decoder surfaces are D3D11 video-decoder resources. The video processor
     // consumes them directly through an input view; no shader-resource bind is needed.
     d3d11Context->BindFlags = D3D11_BIND_DECODER;
-    if (qEnvironmentVariableIntValue("VCS_D3D11_SHADER_SURFACES") == 1
-        || nativeHdrPreviewEnabled()) {
+    const QByteArray shaderSurfaces = qgetenv("VCS_D3D11_SHADER_SURFACES");
+    if (shaderSurfaces == "1"
+        || (shaderSurfaces.isEmpty() && adapterVendorId_ == 0x10DE && nativeHdrPreviewEnabled())) {
         d3d11Context->BindFlags |= D3D11_BIND_SHADER_RESOURCE;
     }
     d3d11Context->lock = &D3D11Context::ffmpegLockImmediateContext;

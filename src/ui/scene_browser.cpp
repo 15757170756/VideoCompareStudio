@@ -1,4 +1,6 @@
+#include "ui/ui_text.h"
 #include "ui/scene_browser.h"
+#include "ui/folder_icon.h"
 
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -59,19 +61,19 @@ SceneBrowser::SceneBrowser(QWidget* parent, const QString& applicationDirectory)
     layout->setContentsMargins(2, 2, 2, 2);
     location_ = new QLineEdit(this);
     location_->setObjectName("sceneLocation");
-    location_->setPlaceholderText(tr("Paste folder or JSON path"));
-    location_->setAccessibleName(tr("Folder or comparison JSON path"));
+    location_->setPlaceholderText(uiText("Paste folder or JSON path"));
+    location_->setAccessibleName(uiText("Folder or comparison JSON path"));
     layout->addWidget(location_);
     connect(location_, &QLineEdit::returnPressed, this, &SceneBrowser::openLocation);
     mode_ = new QComboBox(this);
     mode_->setObjectName("sceneMode");
-    mode_->addItems({tr("Compare folders"), tr("Single folder"),
-        tr("Single folder / by name")});
+    mode_->addItems({uiText("Compare folders"), uiText("Single folder"),
+        uiText("Single folder / by name")});
     mode_->setCurrentIndex(FixedGroupSize);
     layout->addWidget(mode_);
     locations_ = new QListWidget(this);
     locations_->setObjectName("sceneLocations");
-    locations_->setAccessibleName(tr("Current folder and subfolders"));
+    locations_->setAccessibleName(uiText("Current folder and subfolders"));
     locations_->setMaximumHeight(94);
     locations_->setContextMenuPolicy(Qt::CustomContextMenu);
     locations_->hide();
@@ -81,63 +83,64 @@ SceneBrowser::SceneBrowser(QWidget* parent, const QString& applicationDirectory)
         browseFolder(item->data(Qt::UserRole).toString());
     });
     auto* folderButtons = new QHBoxLayout;
-    add_ = new QPushButton(tr("Browse…"), this);
+    add_ = new QPushButton(uiText("Browse…"), this);
+    add_->setIcon(folderIcon());
     remove_ = new QPushButton(tr("−"), this);
     up_ = new QPushButton(tr("↑"), this);
     down_ = new QPushButton(tr("↓"), this);
-    up_->setToolTip(tr("Move model up (slot order)")); down_->setToolTip(tr("Move model down (slot order)"));
+    up_->setToolTip(uiText("Move model up (slot order)")); down_->setToolTip(uiText("Move model down (slot order)"));
     for (auto* b : {add_, remove_, up_, down_}) folderButtons->addWidget(b);
     layout->addLayout(folderButtons);
     folders_ = new QListWidget(this);
     folders_->setObjectName("sceneFolders");
     folders_->setMaximumHeight(92);
-    foldersLabel_ = new QLabel(tr("Folders in comparison"), this);
+    foldersLabel_ = new QLabel(uiText("Folders in comparison"), this);
     layout->addWidget(foldersLabel_);
     layout->addWidget(folders_);
-    matchOrder_ = new QCheckBox(tr("Match by file order"), this);
+    matchOrder_ = new QCheckBox(uiText("Match by file order"), this);
     matchOrder_->setObjectName("matchSceneOrder");
-    matchOrder_->setToolTip(tr("Use only when every folder contains the same number of clips in scene order."));
+    matchOrder_->setToolTip(uiText("Use only when every folder contains the same number of clips in scene order."));
     layout->addWidget(matchOrder_);
     connect(matchOrder_, &QCheckBox::toggled, this, [this] { refresh(); });
     auto* scanRow = new QHBoxLayout;
-    recursive_ = new QCheckBox(tr("Subfolders"), this);
-    refresh_ = new QPushButton(tr("Rescan"), this);
+    recursive_ = new QCheckBox(uiText("Subfolders"), this);
+    refresh_ = new QPushButton(uiText("Rescan"), this);
     scanRow->addWidget(recursive_); scanRow->addWidget(refresh_);
     layout->addLayout(scanRow);
     files_ = new QListWidget(this);
     files_->setObjectName("sceneFiles");
     files_->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    files_->setToolTip(tr("Select 1-8 models from the same group with Ctrl/Shift. Display order is the model slot order."));
+    files_->setToolTip(uiText("Select 1-8 models from the same group with Ctrl/Shift. Display order is the model slot order."));
     layout->addWidget(files_, 2);
     auto* strideRow = new QHBoxLayout;
-    strideLabel_ = new QLabel(tr("Files per scene"), this);
+    strideLabel_ = new QLabel(uiText("Files per scene"), this);
     stride_ = new QSpinBox(this);
     stride_->setObjectName("sceneStride");
     stride_->setRange(0, 10000);
-    stride_->setSpecialValueText(tr("Off"));
-    stride_->setToolTip(tr("Total files per scene, including models not selected. Groups start at the first sorted file."));
+    stride_->setSpecialValueText(uiText("Off"));
+    stride_->setToolTip(uiText("Total files per scene, including models not selected. Groups start at the first sorted file."));
     strideRow->addWidget(strideLabel_); strideRow->addWidget(stride_);
     layout->addLayout(strideRow);
-    strideWarning_ = new QLabel(tr("Natural order; every group must contain exactly the same model order. Missing middle files can shift subsequent groups."), this);
+    strideWarning_ = new QLabel(uiText("Natural order; every group must contain exactly the same model order. Missing middle files can shift subsequent groups."), this);
     strideWarning_->setWordWrap(true);
     strideWarning_->setStyleSheet("color: #d6b16b; font-size: 10px;");
     layout->addWidget(strideWarning_);
-    build_ = new QPushButton(tr("Open selected together"), this);
+    build_ = new QPushButton(uiText("Open selected together"), this);
     build_->setObjectName("buildSceneGroups");
     layout->addWidget(build_);
     scenes_ = new QListWidget(this);
     scenes_->setObjectName("sceneList");
     layout->addWidget(scenes_, 2);
-    open_ = new QPushButton(tr("Open selected scene"), this);
+    open_ = new QPushButton(uiText("Open selected scene"), this);
     open_->setObjectName("openScene");
     layout->addWidget(open_);
     auto* nav = new QHBoxLayout;
-    previous_ = new QPushButton(tr("← Prev"), this); next_ = new QPushButton(tr("Next →"), this);
+    previous_ = new QPushButton(uiText("← Prev"), this); next_ = new QPushButton(uiText("Next →"), this);
     nav->addWidget(previous_); nav->addWidget(next_); layout->addLayout(nav);
     auto* persistence = new QHBoxLayout;
-    save_ = new QPushButton(tr("Save set"), this); load_ = new QPushButton(tr("Load set"), this);
+    save_ = new QPushButton(uiText("Save set"), this); load_ = new QPushButton(uiText("Load set"), this);
     persistence->addWidget(save_); persistence->addWidget(load_); layout->addLayout(persistence);
-    exit_ = new QPushButton(tr("Exit scene navigation"), this);
+    exit_ = new QPushButton(uiText("Exit scene navigation"), this);
     layout->addWidget(exit_);
     info_ = new QLabel(this); info_->setWordWrap(true); layout->addWidget(info_);
     connect(mode_, &QComboBox::currentIndexChanged, this, [this](int) { modeChanged(); });
@@ -162,7 +165,7 @@ SceneBrowser::SceneBrowser(QWidget* parent, const QString& applicationDirectory)
         if (!item || busy_) return;
         const int scene = visibleSceneIndices_[scenes_->row(item)];
         QMenu menu(this);
-        auto* open = menu.addAction(tr("Open scene"));
+        auto* open = menu.addAction(uiText("Open scene"));
         if (menu.exec(scenes_->viewport()->mapToGlobal(position)) == open) request(scene);
     });
     connect(scenes_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
@@ -191,8 +194,8 @@ void SceneBrowser::modeChanged()
     files_->setVisible(single); stride_->setVisible(fixed); strideLabel_->setVisible(fixed);
     build_->setVisible(single); strideWarning_->setVisible(single); up_->setVisible(!single); down_->setVisible(!single);
     strideWarning_->setText(fixed
-        ? tr("Ctrl-click videos to compare. Set files per scene to enable switching.")
-        : tr("Ctrl-click models from one scene, e.g. 00_Luna and 00_Pocket3."));
+        ? uiText("Ctrl-click videos to compare. Set files per scene to enable switching.")
+        : uiText("Ctrl-click models from one scene, e.g. 00_Luna and 00_Pocket3."));
     refresh();
 }
 
@@ -219,7 +222,7 @@ std::vector<SceneFile> SceneBrowser::scan(const QString& root) const
 
 void SceneBrowser::addFolder()
 {
-    const QString path = QFileDialog::getExistingDirectory(this, tr("Browse folder"), browsedFolder_);
+    const QString path = QFileDialog::getExistingDirectory(this, uiText("Browse folder"), browsedFolder_);
     if (!path.isEmpty()) browseFolder(path);
 }
 
@@ -233,7 +236,7 @@ void SceneBrowser::openLocation()
     else if (entry.isFile() && entry.suffix().compare("json", Qt::CaseInsensitive) == 0) {
         if (loadSetFrom(path)) location_->clearFocus();
     }
-    else info_->setText(tr("Enter an existing folder or comparison JSON path."));
+    else info_->setText(uiText("Enter an existing folder or comparison JSON path."));
 }
 
 void SceneBrowser::browseFolder(const QString& path)
@@ -243,13 +246,13 @@ void SceneBrowser::browseFolder(const QString& path)
     locations_->clear();
     const QDir dir(browsedFolder_);
     auto addLocation = [this](const QString& label, const QString& name) {
-        auto* item = new QListWidgetItem(label, locations_);
+        auto* item = new QListWidgetItem(folderIcon(), label, locations_);
         item->setData(Qt::UserRole, name);
         item->setToolTip(name);
     };
-    addLocation(tr("Current folder · %1").arg(dir.dirName()), browsedFolder_);
+    addLocation(uiText("Current folder · %1").arg(dir.dirName()), browsedFolder_);
     QDir parent(dir);
-    if (parent.cdUp()) addLocation(tr("↑ Parent folder"), parent.absolutePath());
+    if (parent.cdUp()) addLocation(uiText("↑ Parent folder"), parent.absolutePath());
     for (const auto& child : dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase)) {
         addLocation(child.fileName(), child.absoluteFilePath());
     }
@@ -263,8 +266,8 @@ void SceneBrowser::openFolderMenu(const QPoint& position)
     if (!item || busy_) return;
     const QString folder = item->data(Qt::UserRole).toString();
     QMenu menu(this);
-    auto* browse = menu.addAction(tr("Browse folder"));
-    auto* compare = menu.addAction(tr("Add to comparison (CMP)"));
+    auto* browse = menu.addAction(uiText("Browse folder"));
+    auto* compare = menu.addAction(uiText("Add to comparison (CMP)"));
     const auto* action = menu.exec(locations_->viewport()->mapToGlobal(position));
     if (action == browse) browseFolder(folder);
     if (action == compare) {
@@ -291,12 +294,12 @@ void SceneBrowser::addFolderPaths(const QStringList& paths)
             duplicate |= pathKey(folders_->item(i)->data(Qt::UserRole).toString()) == pathKey(path);
         if (duplicate || folders_->count() >= 8) continue;
         const QString absolute = QDir::cleanPath(fi.absoluteFilePath());
-        auto* item = new QListWidgetItem(QDir(absolute).dirName(), folders_);
+        auto* item = new QListWidgetItem(folderIcon(), QDir(absolute).dirName(), folders_);
         item->setData(Qt::UserRole, absolute); item->setToolTip(absolute);
         folders_->setCurrentItem(item); added = true;
     }
     if (added) refresh();
-    else info_->setText(tr("No new folder added (duplicate, invalid, or 8-folder limit)."));
+    else info_->setText(uiText("No new folder added (duplicate, invalid, or 8-folder limit)."));
 }
 
 void SceneBrowser::dragEnterEvent(QDragEnterEvent* event)
@@ -385,7 +388,7 @@ SceneCatalog SceneBrowser::selectedModelCatalog(std::vector<int> selected) const
             return result;
         }
         std::sort(selected.begin(), selected.end());
-        ComparisonScene scene{tr("Selected videos").toStdString(), {}, {}};
+        ComparisonScene scene{uiText("Selected videos").toStdString(), {}, {}};
         for (int index : selected) scene.paths.push_back(singleFiles_[index].path);
         result.scenes.push_back(std::move(scene));
         result.initialIndex = 0;
@@ -423,14 +426,14 @@ void SceneBrowser::showCatalog()
         item->setToolTip(tooltip.join('\n'));
     }
     scenes_->setCurrentRow(visibleRowForScene(catalog_.initialIndex));
-    if (!catalog_.error.empty()) info_->setText(fromUtf8(catalog_.error));
-    else if (!visibleSceneIndices_.empty()) info_->setText(tr("%1 scenes. Double-click to open.").arg(visibleSceneIndices_.size()));
+    if (!catalog_.error.empty()) info_->setText(uiText(catalog_.error.c_str()));
+    else if (!visibleSceneIndices_.empty()) info_->setText(uiText("%1 scenes. Double-click to open.").arg(visibleSceneIndices_.size()));
     else if (mode_->currentIndex() == ModelFolders)
-        info_->setText(tr("Right-click two or more folders and add them to the comparison."));
+        info_->setText(uiText("Right-click two or more folders and add them to the comparison."));
     else if (mode_->currentIndex() == FixedGroupSize)
-        info_->setText(tr("Select videos and open them together. Set files per scene for Left/Right navigation."));
+        info_->setText(uiText("Select videos and open them together. Set files per scene for Left/Right navigation."));
     else
-        info_->setText(tr("Select the videos from one scene, then open them together. Navigation skips incomplete scenes."));
+        info_->setText(uiText("Select the videos from one scene, then open them together. Navigation skips incomplete scenes."));
     updateControls();
 }
 
@@ -453,7 +456,7 @@ void SceneBrowser::request(int scene)
     if (busy_ || row < 0) return;
     QStringList paths; for (const auto& path : catalog_.scenes[scene].paths) paths << fromUtf8(path);
     pending_ = scene; setBusy(true);
-    info_->setText(tr("Loading scene %1/%2…").arg(row + 1).arg(visibleSceneIndices_.size()));
+    info_->setText(uiText("Loading scene %1/%2…").arg(row + 1).arg(visibleSceneIndices_.size()));
     emit sceneRequested(paths, fromUtf8(catalog_.scenes[scene].name));
 }
 
@@ -463,9 +466,9 @@ void SceneBrowser::openFileMenu(const QPoint& position)
     if (!item || busy_) return;
     const QString path = fromUtf8(singleFiles_[files_->row(item)].path);
     QMenu menu(this);
-    auto* open = menu.addAction(tr("Open video"));
+    auto* open = menu.addAction(uiText("Open video"));
     auto* group = item->isSelected() && files_->selectedItems().size() > 1
-        ? menu.addAction(tr("Open selected together (%1)").arg(files_->selectedItems().size())) : nullptr;
+        ? menu.addAction(uiText("Open selected together (%1)").arg(files_->selectedItems().size())) : nullptr;
     const auto* chosen = menu.exec(files_->viewport()->mapToGlobal(position));
     if (chosen == open) {
         pending_ = -2;
@@ -499,18 +502,18 @@ void SceneBrowser::finishRequest(bool ok, const QString& message)
                 const QString path = saveAutomaticSet();
                 autoSaveNeeded_ = path.isEmpty();
                 if (path.isEmpty()) {
-                    details << tr("Could not save a comparison JSON in %1.")
+                    details << uiText("Could not save a comparison JSON in %1.")
                         .arg(QDir::toNativeSeparators(manifestDirectory_));
                 } else {
                     info_->setToolTip(QDir::toNativeSeparators(path));
-                    details << tr("JSON saved in video_cmp_json: %1").arg(QFileInfo(path).fileName());
+                    details << uiText("JSON saved in video_cmp_json: %1").arg(QFileInfo(path).fileName());
                 }
             }
         }
         pending_ = -1;
     }
     if (current_ >= 0) scenes_->setCurrentRow(visibleRowForScene(current_));
-    if (active_) details.prepend(tr("Scene %1/%2 · ←/→ scenes · Ctrl+←/→ frames")
+    if (active_) details.prepend(uiText("Scene %1/%2 · ←/→ scenes · Ctrl+←/→ frames")
         .arg(scenes_->currentRow() + 1).arg(visibleSceneIndices_.size()));
     info_->setText(details.join(QLatin1Char('\n')));
     setBusy(false);
@@ -520,7 +523,7 @@ void SceneBrowser::deactivate()
 {
     const bool wasActive = active_;
     active_ = false; current_ = -1; pending_ = -1;
-    if (wasActive) info_->setText(tr("Scene navigation off. Left/Right step frames. Open a scene to resume navigation."));
+    if (wasActive) info_->setText(uiText("Scene navigation off. Left/Right step frames. Open a scene to resume navigation."));
     updateControls();
 }
 
@@ -548,11 +551,11 @@ void SceneBrowser::updateControls()
 void SceneBrowser::saveSet()
 {
     if (!QDir().mkpath(manifestDirectory_)) {
-        info_->setText(tr("Could not create %1.").arg(QDir::toNativeSeparators(manifestDirectory_)));
+        info_->setText(uiText("Could not create %1.").arg(QDir::toNativeSeparators(manifestDirectory_)));
     }
     const QString suggested = automaticSetPath(setDocument());
-    const QString path = QFileDialog::getSaveFileName(this, tr("Save comparison set"), suggested,
-        tr("Comparison set (*.vcset.json)"));
+    const QString path = QFileDialog::getSaveFileName(this, uiText("Save comparison set"), suggested,
+        uiText("Comparison set (*.vcset.json)"));
     if (!path.isEmpty()) saveSetTo(path);
 }
 
@@ -561,7 +564,7 @@ bool SceneBrowser::saveSetTo(const QString& path)
     if (catalog_.initialIndex < 0 || folders_->count() == 0) return false;
     const QString destination = path.endsWith(".json", Qt::CaseInsensitive) ? path : path + ".vcset.json";
     const bool saved = writeSet(destination, setDocument(destination));
-    info_->setText(saved ? tr("Comparison set saved with all scene paths.") : tr("Could not save comparison set."));
+    info_->setText(saved ? uiText("Comparison set saved with all scene paths.") : uiText("Could not save comparison set."));
     return saved;
 }
 
@@ -623,8 +626,8 @@ QString SceneBrowser::saveAutomaticSet() const
 
 void SceneBrowser::loadSet()
 {
-    const QString path = QFileDialog::getOpenFileName(this, tr("Load comparison set"),
-        manifestDirectory_, tr("Comparison set (*.vcset.json *.json)"));
+    const QString path = QFileDialog::getOpenFileName(this, uiText("Load comparison set"),
+        manifestDirectory_, uiText("Comparison set (*.vcset.json *.json)"));
     if (!path.isEmpty()) loadSetFrom(path);
 }
 
@@ -639,7 +642,7 @@ QStringList SceneBrowser::setFolders(const QJsonArray& dirs, const QString& path
         QString root = manifestDir.absoluteFilePath(saved);
         if (!QFileInfo(root).isDir() || seen.contains(pathKey(root))) {
             root = QFileDialog::getExistingDirectory(this,
-                tr("Locate media folder %1 (%2)").arg(roots.size() + 1).arg(saved), manifestDir.absolutePath());
+                uiText("Locate media folder %1 (%2)").arg(roots.size() + 1).arg(saved), manifestDir.absolutePath());
         }
         if (root.isEmpty() || seen.contains(pathKey(root))) return {};
         seen.insert(pathKey(root));
@@ -652,7 +655,7 @@ bool SceneBrowser::loadSetFrom(const QString& path)
 {
     if (busy_) return false;
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) { info_->setText(tr("Cannot read comparison set.")); return false; }
+    if (!file.open(QIODevice::ReadOnly)) { info_->setText(uiText("Cannot read comparison set.")); return false; }
     const auto obj = QJsonDocument::fromJson(file.readAll()).object();
     const int mode = obj.value("mode").toInt(-1), stride = obj.value("stride").toInt(0);
     const int version = obj.value("version").toInt();
@@ -660,22 +663,22 @@ bool SceneBrowser::loadSetFrom(const QString& path)
     if ((version != 1 && version != 2) || mode < ModelFolders || mode > SceneAndModelName
         || stride < (version == 1 ? 1 : 0) || stride > 10000 || dirs.isEmpty() || dirs.size() > 8
         || (mode != ModelFolders && dirs.size() != 1)) {
-        info_->setText(tr("Invalid comparison set.")); return false;
+        info_->setText(uiText("Invalid comparison set.")); return false;
     }
     const QStringList roots = setFolders(dirs, path);
-    if (roots.isEmpty()) { info_->setText(tr("Comparison set needs its media folders.")); return false; }
+    if (roots.isEmpty()) { info_->setText(uiText("Comparison set needs its media folders.")); return false; }
     SceneCatalog savedCatalog;
     if (version == 2) {
         const auto scenes = obj.value("scenes").toArray();
         const int start = obj.value("startScene").toInt(-1);
         if (start < 0 || start >= scenes.size()) {
-            info_->setText(tr("Invalid starting scene.")); return false;
+            info_->setText(uiText("Invalid starting scene.")); return false;
         }
         for (const auto& entry : scenes) {
             const auto scene = entry.toObject();
             const auto files = scene.value("files").toArray();
             if (files.isEmpty() || files.size() > 8 || (mode == ModelFolders && files.size() != roots.size())) {
-                info_->setText(tr("Invalid scene in comparison set.")); return false;
+                info_->setText(uiText("Invalid scene in comparison set.")); return false;
             }
             ComparisonScene loaded{scene.value("name").toString().toStdString(), {},
                 scene.value("issue").toString().toStdString()};
@@ -684,7 +687,7 @@ bool SceneBrowser::loadSetFrom(const QString& path)
                 const QDir root(roots[mode == ModelFolders ? slot : 0]);
                 const QString media = relative.isEmpty() ? QString{} : root.absoluteFilePath(relative);
                 if (!media.isEmpty() && !QFileInfo(media).isFile() && loaded.issue.empty()) {
-                    loaded.issue = tr("Missing video %1").arg(media).toStdString();
+                    loaded.issue = uiText("Missing video %1").arg(media).toStdString();
                 }
                 loaded.paths.push_back(media.toStdString());
             }
@@ -701,7 +704,11 @@ bool SceneBrowser::loadSetFrom(const QString& path)
     locations_->hide();
     folders_->clear();
     modeChanged();
-    for (const auto& root : roots) { auto* item = new QListWidgetItem(root, folders_); item->setData(Qt::UserRole, root); item->setToolTip(root); }
+    for (const auto& root : roots) {
+        auto* item = new QListWidgetItem(folderIcon(), root, folders_);
+        item->setData(Qt::UserRole, root);
+        item->setToolTip(root);
+    }
     refresh();
     autoSaveNeeded_ = false;
     if (version == 2) {
@@ -709,7 +716,7 @@ bool SceneBrowser::loadSetFrom(const QString& path)
         showCatalog();
         const int start = obj.value("startScene").toInt();
         if (catalog_.scenes[start].complete()) request(start);
-        else info_->setText(tr("Saved scene unavailable. Check the missing files or choose a complete scene."));
+        else info_->setText(uiText("Saved scene unavailable. Check the missing files or choose a complete scene."));
         return true;
     }
     const auto legacyMediaKey = [&](const QString& saved, int rootIndex) {
@@ -721,7 +728,7 @@ bool SceneBrowser::loadSetFrom(const QString& path)
         for (const auto& entry : obj.value("selected").toArray()) {
             const QString wanted = legacyMediaKey(entry.toString(), 0);
             auto it = std::find_if(singleFiles_.begin(), singleFiles_.end(), [&](const auto& f) { return pathKey(fromUtf8(f.path)) == wanted; });
-            if (it == singleFiles_.end()) { info_->setText(tr("Saved model file is missing; rebuild the groups.")); return false; }
+            if (it == singleFiles_.end()) { info_->setText(uiText("Saved model file is missing; rebuild the groups.")); return false; }
             const int index = static_cast<int>(it - singleFiles_.begin()); indices.push_back(index); files_->item(index)->setSelected(true);
         }
         catalog_ = selectedModelCatalog(std::move(indices));
@@ -737,7 +744,7 @@ bool SceneBrowser::loadSetFrom(const QString& path)
         }
         if (same) { scenes_->setCurrentRow(visibleRowForScene(i)); request(i); return true; }
     }
-    info_->setText(tr("Set loaded. Saved scene not available; choose a complete scene."));
+    info_->setText(uiText("Set loaded. Saved scene not available; choose a complete scene."));
     return true;
 }
 
