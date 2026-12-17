@@ -43,6 +43,9 @@ public:
     void presentVideoFrames();
     QSize previewContentSize(int slot, const QSize& sourceSize) const;
     void clearTile(int slot);
+    void setProfilePts(int slot, qint64 pts, bool synthetic) {
+        if (slot >= 0 && slot < 8) profilePts_[slot] = {pts, synthetic};
+    }
     void setTileHud(int slot, VideoHudText text, QSize source, bool playing, qint64 pts);
     void setOverlayEnabled(bool enabled);
     void setCompareSelection(int first, int second);
@@ -154,6 +157,8 @@ private:
         double fps = 0;
         QElapsedTimer rate;
     };
+    struct ProfilePts { qint64 pts = -1; bool synthetic = false; };
+    std::array<ProfilePts, 8> profilePts_{};
     std::array<TileHud, 8> tileHud_;
     bool overlayEnabled_ = true;
     bool fillMode_ = false;

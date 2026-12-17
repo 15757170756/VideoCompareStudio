@@ -353,7 +353,12 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
     static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
     QElapsedTimer lockWait;
     if (trace && currentFrame_ && currentFrame_->nativeSdrPreview) lockWait.start();
+    const auto waitStart = profile::start();
     std::lock_guard<std::recursive_mutex> contextLock(context_->immediateContextMutex());
+    const int profileSlot = labelSlot_.unicode() - 'A';
+    profile::Timer hold{profile::tileHold, profileSlot};
+    profile::Owner owner{profile::tileHold, profileSlot};
+    profile::elapsed(profile::tileWait, waitStart, profileSlot);
     if (lockWait.isValid()) {
         qInfo("VCS_CONTEXT_WAIT %lld", static_cast<long long>(lockWait.nsecsElapsed() / 1000));
     }
@@ -368,6 +373,14 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
     // SDR codes directly. Keep them on an actual SDR surface, without rejecting
     // the user's HDR request. SDR textures have explicit output shaders instead.
     if (!ensureSwapChain(pair || hardware ? DisplayOutput::Sdr : outputMode_)) return;
+    // Normal completion ends the GPU interval just before Present. Close it
+    // on failed draws as well, before the shared context lock is released.
+    struct FinishQuery {
+        D3D11Context* device;
+        ~FinishQuery() { device->queries().end(device->immediateContext()); }
+    } finish{context_};
+    context_->queries().begin(context_->immediateContext(), profile::tileGpu, profileSlot);
+    profileDrawStart_ = profile::start();
 
     if (pair) {
         if (!renderComparisonPair()) presentClear(QStringLiteral("GPU SDR comparison failed"));
@@ -411,6 +424,7 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
             if (!renderHardwareFrame(currentFrame_->nativeFrame.get())) {
                 // A hardware surface that cannot be consumed by the video processor
                 // is transferred to system memory only as a last-resort preview path.
+                profile::count(profile::transferAttempts, profileSlot);
                 AVFrame* transferred = av_frame_alloc();
                 if (transferred
                     && av_hwframe_transfer_data(transferred, currentFrame_->nativeFrame.get(), 0) >= 0) {
@@ -466,7 +480,7 @@ void D3D11VideoWidget::presentClear(const QString& status)
     const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(),
         surfaceMode_ == DisplayOutput::Sdr ? sdrClear : black);
-    const HRESULT result = present();
+    const HRESULT result = present(1, true);
     renderStatus_ = FAILED(result) ? status + QStringLiteral(": %1").arg(hresultText(result)) : status;
 }
 
@@ -902,6 +916,8 @@ void D3D11VideoWidget::drawOverlay()
     const double percent = 100.0 * contentWidth / sourceWidth;
     const double zoom = viewTransform_.scale;
     const qreal dpr = devicePixelRatioF();
+    profile::Timer hudTimer{profile::hudCpu, labelSlot_.unicode() - 'A'};
+    profile::count(profile::hudDraw, labelSlot_.unicode() - 'A');
     // Presented frames per second for this tile, refreshed twice a second.
     ++overlayFpsFrames_;
     if (!overlayFpsTimer_.isValid()) overlayFpsTimer_.start();
@@ -1266,7 +1282,7 @@ bool D3D11VideoWidget::readBackBuffer(QImage& image)
     return !image.isNull();
 }
 
-HRESULT D3D11VideoWidget::present(UINT interval)
+HRESULT D3D11VideoWidget::present(UINT interval, bool clearOnly)
 {
     if (compareSelected_ && renderTargetView_) {
         const float pqBorder[] = {0.46f, 0.34f, 0.35f, 1.f};
@@ -1286,7 +1302,16 @@ HRESULT D3D11VideoWidget::present(UINT interval)
     // flip-model chains a blocking Present can stall decoding for a whole
     // vblank each. While paused, a busy swap chain needs a repaint because
     // there may be no next video frame to trigger one.
+    const int slot = labelSlot_.unicode() - 'A';
+    context_->queries().end(context_->immediateContext());
+    profile::elapsed(profile::tileCpu, profileDrawStart_, slot);
+    const auto presentStart = profile::start();
     HRESULT result = swapChain_->Present(interval, DXGI_PRESENT_DO_NOT_WAIT);
+    profile::presentResult(result, false, presentStart, slot);
+    if (profile::enabled && !clearOnly && result == S_OK && currentFrame_) {
+        profile::dimensions(slot, surfaceSize_.width(), surfaceSize_.height(), false);
+        profile::accepted(slot, currentFrame_->timelinePtsUs, currentFrame_->synthesizedTimestamp);
+    }
     if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
         if (!playbackActive_ && !presentRetryPending_) {
             presentRetryPending_ = true;
@@ -1602,6 +1627,7 @@ bool D3D11VideoWidget::renderHardwareFrame(const AVFrame* frame)
     stream.FutureFrames = 0;
     stream.pInputSurface = inputView.Get();
 
+    profile::count(profile::processor, labelSlot_.unicode() - 'A');
     result = videoContext_->VideoProcessorBlt(
         videoProcessor_.Get(), outputView.Get(), 0, 1, &stream);
     if (FAILED(result)) {

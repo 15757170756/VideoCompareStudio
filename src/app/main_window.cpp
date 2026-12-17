@@ -172,6 +172,7 @@ MainWindow::MainWindow(
     setStyleSheet(QString::fromUtf8(workspaceStyle));
 
     buildUi();
+
     // Capture Shift press/release regardless of which child widget has focus.
     qApp->installEventFilter(this);
 
@@ -196,6 +197,13 @@ MainWindow::MainWindow(
     uiTimer_->setInterval(unifiedGridMode_ ? 4 : 8);
     connect(uiTimer_, &QTimer::timeout, this, &MainWindow::updateTimeline);
     uiTimer_->start();
+    if (profile::enabled) {
+        if (qgetenv("VCS_PROFILE_HUD") == "0") infoToggle_->setChecked(false);
+        const int count = qEnvironmentVariableIntValue("VCS_PROFILE_TILES");
+        if (count > 0 && count <= MaxSources) setComparisonCount(count);
+        if (qgetenv("VCS_PROFILE_FULLSCREEN") == "1")
+            QTimer::singleShot(0, this, &MainWindow::toggleFullscreen);
+    }
 }
 
 MainWindow::~MainWindow()
@@ -1725,7 +1733,7 @@ void MainWindow::startDecoderForSlot(int slot)
     decoders_[slot].setPreviewRequired(previewRequired);
     decoders_[slot].setHdrToneMapAlgorithm(hdrToneMapMode_);
     const bool started = decoders_[slot].start(
-        slotMedia_[slot], d3d11Context_, qMax(1, loadedSourceCount()));
+        slotMedia_[slot], d3d11Context_, qMax(1, loadedSourceCount()), slot);
     decoderStarted_[slot] = started;
     sourceStartPending_[slot] = started;
     forceNextFrame_[slot] = started;
@@ -2107,6 +2115,7 @@ void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame, bool 
     }
     const auto present = [this, requestPaint](int target, const DecodedFramePtr& source) {
         if (!source) return;
+        if (profile::enabled) unifiedGrid_->setProfilePts(target, source->timelinePtsUs, source->synthesizedTimestamp);
         if (source->nativeSdrPreview) {
             unifiedGrid_->setTileGpuPreview(target, source, requestPaint);
         } else if (source->nativeFrame && source->nativeFrame->format == AV_PIX_FMT_D3D11) {
@@ -2270,6 +2279,8 @@ void MainWindow::flushHdrDecisions()
 
 void MainWindow::updateTimeline()
 {
+    profile::uiHeartbeat();
+    profile::Timer tickProfile{profile::uiTick};
     // The scene barrier stages one first frame per decoder. Normal playback
     // cannot consume or present them until the entire new group is resolved.
     if (sceneFirstFramesPending_) {
@@ -2511,6 +2522,7 @@ void MainWindow::updateTimeline()
     }
     if (tickReporter.active) tickReporter.controlsStageStart = uiTick.nsecsElapsed() / 1000;
 
+    profile::Timer controlsProfile{profile::controlsCpu};
     // Transport text and sliders do not need to redraw at the video frame rate.
     const bool updatePosition = !submitGrid || !masterClock_.isPlaying() || immediatePositionUpdate
         || !gridPositionUpdate_.isValid() || gridPositionUpdate_.hasExpired(80);

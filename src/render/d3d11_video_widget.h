@@ -103,7 +103,7 @@ private:
     void videoGeometry(int sourceWidth, int sourceHeight, bool applyViewTransform,
                        QRectF& source, QRectF& destination) const;
     void presentClear(const QString& status);
-    HRESULT present(UINT interval = 1);
+    HRESULT present(UINT interval = 1, bool clearOnly = false);
     bool captureBackBuffer(QImage& image);
     bool renderComparisonPair();
     bool renderCompositionView();
@@ -121,6 +121,7 @@ private:
     DecodedFramePtr currentFrame_;
     QString renderStatus_;
     VideoHudText hudText_;
+    qint64 profileDrawStart_ = 0;
     QChar labelSlot_;
 
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;

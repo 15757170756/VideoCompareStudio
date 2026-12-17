@@ -101,6 +101,8 @@ add_library(vcs_core STATIC
     src/media/hdr_tonemapper.cpp
     src/media/decoder_session.cpp
     src/render/d3d11_context.cpp
+    src/render/playback_profile.cpp
+    src/render/playback_queries.cpp
     src/render/d3d11_compositor.cpp
     src/render/unified_grid_view.cpp
     src/render/hardware_frame_converter.cpp
@@ -350,6 +352,10 @@ if(BUILD_TESTING)
         vcs_hdr_fixed_sdr_test(hdr_fixed_sdr_hdr10plus "${VCS_HDR10PLUS_DELIVERY_CLIP}" hdr10plus)
     endif()
 
+    add_executable(test_playback_profile tests/test_playback_profile.cpp)
+    target_link_libraries(test_playback_profile PRIVATE vcs_core)
+    add_test(NAME playback_profile COMMAND test_playback_profile)
+
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)
     add_test(NAME compare_engine COMMAND test_compare_engine)
@@ -390,7 +396,7 @@ if(BUILD_TESTING)
     # These test bodies use assert, including expressions with side effects.
     # Keep assertions active for these targets in Release as well as Debug.
     foreach(_target IN ITEMS test_master_clock test_roi_mapper test_pts_mapper
-            test_decode_planner test_compare_engine test_view_transform test_video_tile_drop)
+            test_decode_planner test_compare_engine test_view_transform test_video_tile_drop test_playback_profile)
         if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
             target_compile_options(${_target} PRIVATE /UNDEBUG)
         else()

@@ -4,6 +4,10 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Opt-in playback profiling
+
+The diagnostic branch adds periodic playback counters and sampled D3D11 queries. See [the experiment record](docs/gpu_profile_zh.md) and [capture guide](docs/gpu_profile_usage_zh.md). Default swap chain sizing and frame queue limits are unchanged. The three-buffer experiment requires explicit profiling settings. Intel and AMD measurement remains outstanding.
+
 ## Window assistant and Chinese interface
 
 - Simplified Chinese is the default interface language. The workspace uses rounded controls and a shared folder icon.

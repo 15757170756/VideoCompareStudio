@@ -4,6 +4,10 @@ VideoCompare Studio 是一款 Windows 桌面视频对比工具。它可以在一
 
 [v0.3.1-preview.2 图解手册（Word）](docs/VideoCompareStudio-中文使用手册.docx) · [English documentation](README.en.md) · [开发状态](PROJECT_STATUS.md) · [场景导航细节](docs/scene_navigation.md)
 
+## 性能诊断分支
+
+[采集说明](docs/gpu_profile_usage_zh.md) · [四路 HDR 排查和复测数据](docs/gpu_profile_zh.md)。普通启动关闭统计。诊断包可用 `profile_gpu.cmd` 测四路 P8.4，或用 `Manual.cmd` 保留手动换组期间的记录。
+
 ## 快速开始
 
 1. 解压完整便携目录，运行 `VideoCompareStudio.exe`。如需从源码获得可执行文件，见下面的构建步骤。

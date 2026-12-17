@@ -502,7 +502,8 @@ bool UnifiedGridView::ensureSwapChain(const QSize& physical)
     description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     description.SampleDesc.Count = 1;
     description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    description.BufferCount = 2;
+    // Diagnostic A/B only. Never change the production swap chain or frame queues.
+    description.BufferCount = profile::enabled && qgetenv("VCS_PROFILE_BUFFERS") == "3" ? 3 : 2;
     description.Scaling = DXGI_SCALING_STRETCH;
     description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
@@ -602,10 +603,15 @@ void UnifiedGridView::presentGrid()
 
     std::unique_lock<std::recursive_mutex> lock(context_->immediateContextMutex(), std::try_to_lock);
     if (!lock.owns_lock()) {
-        if (tracePlaybackStages() && !contextRetryTimer_.isValid()) contextRetryTimer_.start();
+        profile::count(profile::gridRetries);
+        if ((profile::enabled || tracePlaybackStages()) && !contextRetryTimer_.isValid()) contextRetryTimer_.start();
         schedulePresentRetry();
         return;
     }
+    const auto acquired = profile::start();
+    profile::Owner owner{profile::gridHold, profile::global};
+    if (profile::enabled && contextRetryTimer_.isValid())
+        profile::record(profile::gridRetryDelay, profile::global, contextRetryTimer_.nsecsElapsed());
     QElapsedTimer composeTimer;
     const auto contextUs = contextRetryTimer_.isValid() ? contextRetryTimer_.nsecsElapsed() / 1000 : 0;
     contextRetryTimer_.invalidate();
@@ -622,6 +628,8 @@ void UnifiedGridView::presentGrid()
         }
     }
 
+    profile::dimensions(profile::global, physical.width(), physical.height(), false);
+    context_->queries().begin(context_->immediateContext(), profile::gridGpu, profile::global);
     std::vector<D3D11Compositor::TileInput> tiles;
     tiles.reserve(static_cast<std::size_t>(tileCount_));
     for (int slot = 0; slot < tileCount_; ++slot) {
@@ -642,6 +650,7 @@ void UnifiedGridView::presentGrid()
                                           static_cast<float>(view.panX),
                                           static_cast<float>(view.panY)};
             if (setP010Planes(slot, *frame, tile)) {
+                profile::count(profile::directP010, slot);
                 tiles.push_back(tile);
                 continue;
             }
@@ -658,6 +667,7 @@ void UnifiedGridView::presentGrid()
                 if (hardwareConverters_[slot].convert(
                         context_->device(), context_->immediateContext(), frame.get(),
                         &converted, nullptr, nullptr, &error, targetSize)) {
+                    profile::count(profile::processor, slot);
                     convertedHardwareSizes_[slot] = targetSize;
                 } else {
                     status_ = QStringLiteral("Unified grid: hardware frame conversion failed: %1").arg(error);
@@ -769,7 +779,11 @@ void UnifiedGridView::presentGrid()
         }
     }
 
-    drawHudLabels(columns, rows);
+    if (overlayEnabled_) {
+        profile::Timer hudTimer{profile::hudCpu};
+        profile::count(profile::hudDraw);
+        drawHudLabels(columns, rows);
+    }
     for (const int slot : compareSelection_) {
         if (slot < 0 || slot >= tileCount_ || (soloTile_ >= 0 && soloTile_ != slot)) continue;
         const QRect cell = D3D11Compositor::gridCellRect(swapChainClientSize_, columns, rows,
@@ -782,8 +796,14 @@ void UnifiedGridView::presentGrid()
         static const int trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT");
         QElapsedTimer timer;
         if (trace) timer.start();
+        context_->queries().end(context_->immediateContext());
+        profile::elapsed(profile::gridCpu, acquired);
+        const auto presentStart = profile::start();
         const HRESULT presentResult = swapChain_->Present(1, DXGI_PRESENT_DO_NOT_WAIT);
+        profile::presentResult(presentResult, true, presentStart);
         const auto presentUs = trace ? timer.nsecsElapsed() / 1000 : 0;
+        profile::elapsed(profile::gridHold, acquired);
+        owner.finish();
         lock.unlock();
         if (tracePlaybackStages()) {
             const auto composeUs = composeTimer.nsecsElapsed() / 1000;
@@ -830,6 +850,8 @@ void UnifiedGridView::presentGrid()
             ++frameCount_;
             for (int slot = 0; slot < tileCount_; ++slot) {
                 if (soloTile_ >= 0 && slot != soloTile_) continue;
+                if (profile::enabled && profilePts_[slot].pts >= 0 && tiles[soloTile_ >= 0 ? 0 : slot].view)
+                    profile::accepted(slot, profilePts_[slot].pts, profilePts_[slot].synthetic);
                 auto& hud = tileHud_[slot];
                 if (!hud.playing || hud.pts < 0 || hud.pts == hud.presentedPts) continue;
                 hud.presentedPts = hud.pts;

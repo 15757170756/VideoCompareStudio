@@ -44,7 +44,7 @@ public:
     DecoderSession(const DecoderSession&) = delete;
     DecoderSession& operator=(const DecoderSession&) = delete;
 
-    bool start(const MediaMetadata& metadata, D3D11Context* d3d11Context, int activeHighResolutionStreams = 1);
+    bool start(const MediaMetadata& metadata, D3D11Context* d3d11Context, int activeHighResolutionStreams = 1, int profileSlot = -1);
     void requestStop();
     void stop();
     void setPlaying(bool playing);
@@ -125,6 +125,7 @@ private:
     D3D11Context* d3d11Context_ = nullptr;
     VcsPlaceboInput* nativeHdrInput_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> nativeHdrSampleableCopy_;
+    int profileSlot_ = -1;
     std::thread worker_;
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> ready_{false};

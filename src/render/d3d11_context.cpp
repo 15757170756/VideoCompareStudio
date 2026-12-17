@@ -24,6 +24,7 @@ namespace vcs {
 
 namespace {
 thread_local qint64 ffmpegWaitUs = 0;
+thread_local profile::Tick ffmpegHeldSince = 0;
 thread_local unsigned ffmpegLockDepth = 0;
 }
 
@@ -35,11 +36,17 @@ D3D11Context::~D3D11Context()
 void D3D11Context::ffmpegLockImmediateContext(void* context)
 {
     auto* self = static_cast<D3D11Context*>(context);
-    if (tracePlaybackStages() && ffmpegLockDepth++ == 0) {
+    if ((profile::enabled || tracePlaybackStages()) && ffmpegLockDepth++ == 0) {
         QElapsedTimer wait;
         wait.start();
         self->immediateContextMutex_.lock();
-        ffmpegWaitUs = wait.nsecsElapsed() / 1000;
+        const auto ns = wait.nsecsElapsed();
+        ffmpegWaitUs = ns / 1000;
+        if (profile::enabled) {
+            ffmpegHeldSince = profile::now();
+            profile::setOwner(profile::decodeHold, profile::worker);
+            profile::record(profile::decodeWait, profile::worker, ns);
+        }
         return;
     }
     self->immediateContextMutex_.lock();
@@ -48,8 +55,13 @@ void D3D11Context::ffmpegLockImmediateContext(void* context)
 void D3D11Context::ffmpegUnlockImmediateContext(void* context)
 {
     auto* self = static_cast<D3D11Context*>(context);
+    if (profile::enabled && ffmpegLockDepth == 1) {
+        profile::elapsed(profile::decodeHold, ffmpegHeldSince);
+        profile::clearOwner();
+    }
     self->immediateContextMutex_.unlock();
-    if (tracePlaybackStages() && --ffmpegLockDepth == 0 && ffmpegWaitUs >= 3000) {
+    if ((!profile::enabled && !tracePlaybackStages()) || --ffmpegLockDepth != 0) return;
+    if (tracePlaybackStages() && ffmpegWaitUs >= 3000) {
         qInfo("VCS_STAGE decode_lock %lld", static_cast<long long>(ffmpegWaitUs));
     }
 }
@@ -82,6 +94,7 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
         (vividOverride.isEmpty() && toneMapMode == VCS_HDR_TONE_HLG_SDR);
     QElapsedTimer timer;
     if (trace) timer.start();
+    const auto poolStart = profile::start();
     std::shared_ptr<PreviewTarget> target;
     std::shared_ptr<PreviewTarget> displaced;
     {
@@ -112,16 +125,26 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
                                                              target->view.GetAddressOf()))) return {};
             if (idle != previewTargets_.end()) displaced = std::exchange(*idle, target);
             else previewTargets_.push_back(target);
+            profile::count(profile::targetAlloc);
             if (traceMode) qInfo("VCS_NATIVE_TARGET_ALLOC %ux%u", width, height);
         }
     }
+    profile::elapsed(profile::poolAcquire, poolStart);
+    profile::dimensions(profile::worker, width, height, true);
     if (trace) timer.restart();
     qint64 lockUs = 0;
     bool ok;
     {
+        const auto waitStart = profile::start();
         const std::lock_guard lock(immediateContextMutex_);
+        profile::Timer hold{profile::hdrHold};
+        profile::Owner owner{profile::hdrHold, profile::worker};
+        profile::elapsed(profile::hdrWait, waitStart);
         if (trace) lockUs = timer.nsecsElapsed() / 1000;
-        if (!nativeHdrPreview_) nativeHdrPreview_ = vcs_placebo_d3d11_create(device_.Get());
+        if (!nativeHdrPreview_) {
+            profile::Timer init{profile::bridgeInit};
+            nativeHdrPreview_ = vcs_placebo_d3d11_create(device_.Get());
+        }
         if (displaced) vcs_placebo_d3d11_release_output(nativeHdrPreview_, &displaced->nativeOutput);
         if (!nativeHdrPreview_) return {};
         auto* decoderTexture = reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
@@ -149,17 +172,27 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
             }
             // The renderer and decoder serialize commands on the same context.
             // Reuse one sampleable texture per decoder and retain frame side data.
+            queries_.begin(immediateContext_.Get(), profile::hdrGpu, profile::worker);
+            const auto copyStart = profile::start();
             immediateContext_->CopySubresourceRegion(sampleableCopy.Get(), 0, 0, 0, 0,
                 decoderTexture, static_cast<UINT>(slice), nullptr);
+            profile::elapsed(profile::copyCpu, copyStart);
+            queries_.copied(immediateContext_.Get());
+            profile::count(profile::copyCommands);
             copyFrame = *frame;
             copyFrame.data[0] = reinterpret_cast<uint8_t*>(sampleableCopy.Get());
             copyFrame.data[1] = nullptr;
             frame = &copyFrame;
+        } else {
+            queries_.begin(immediateContext_.Get(), profile::hdrGpu, profile::worker);
         }
+        const auto renderStart = profile::start();
         ok = vcs_placebo_d3d11_render_cached(nativeHdrPreview_, cacheInput ? &input : nullptr,
                                                frame, cacheInput ? &target->nativeOutput : nullptr,
                                                target->texture.Get(), authored, vivid, toneMapMode,
                                                referenceSdr, &vividStatisticsUsed, &decision);
+        profile::elapsed(profile::hdrCpu, renderStart);
+        queries_.end(immediateContext_.Get());
     }
     if (trace) {
         const auto totalUs = timer.nsecsElapsed() / 1000;
@@ -187,6 +220,8 @@ void D3D11Context::releaseNativeHdrInput(VcsPlaceboInput*& input)
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
     if (!input) return;
     const std::lock_guard lock(immediateContextMutex_);
+    profile::Owner owner{profile::releaseHold, profile::worker};
+    profile::Timer hold{profile::releaseHold};
     vcs_placebo_d3d11_release_input(nativeHdrPreview_, &input);
 #else
     Q_UNUSED(input);
@@ -212,6 +247,7 @@ void D3D11Context::releaseHardwareDeviceContext()
 bool D3D11Context::initialize()
 {
     releaseHardwareDeviceContext();
+    queries_ = {};
     device_.Reset();
     immediateContext_.Reset();
     errorString_.clear();
@@ -289,6 +325,7 @@ bool D3D11Context::initialize()
     if (SUCCEEDED(device_.As(&dxgiDevice))
         && SUCCEEDED(dxgiDevice->GetAdapter(adapter.GetAddressOf()))
         && SUCCEEDED(adapter->GetDesc(&adapterDescription))) {
+        profile::adapter(adapterDescription.Description, adapterDescription.VendorId, adapterDescription.DeviceId);
         adapterVendorId_ = adapterDescription.VendorId;
         adapterDeviceId_ = adapterDescription.DeviceId;
     }

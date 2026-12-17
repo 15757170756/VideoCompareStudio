@@ -1,4 +1,5 @@
 #include "app/main_window.h"
+#include "render/playback_profile.h"
 #include "export/video_exporter.h"
 #include "media/ffmpeg_runtime.h"
 #include "render/d3d11_context.h"
@@ -256,6 +257,7 @@ int main(int argc, char* argv[])
         QTextStream(stderr) << "Invalid command line export arguments.\n";
         return 1;
     }
+    vcs::profile::Session profile;
     vcs::D3D11Context d3d11;
     d3d11.initialize();
     vcs::MainWindow window(ffmpeg.versionString(), ffmpegReady, &d3d11);
