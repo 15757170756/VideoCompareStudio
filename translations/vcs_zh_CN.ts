@@ -304,8 +304,8 @@
             <translation>已保存到 video_cmp_json：%1</translation>
         </message>
         <message>
-            <source>Keep source pixels when zooming software previews and the selected comparison pair. Costs more memory and conversion time.</source>
-            <translation>放大时保留原始像素，适用于软件预览和选中的两路对比。会增加内存用量与转换耗时。</translation>
+            <source>Use source-sized GPU previews when zoomed. Software previews always keep source dimensions.</source>
+            <translation>放大时按源分辨率生成 GPU 预览。软解预览始终保留原始宽高。</translation>
         </message>
         <message>
             <source>Link zoom and pan across all sources</source>

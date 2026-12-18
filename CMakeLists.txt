@@ -260,9 +260,14 @@ if(BUILD_TESTING)
     target_link_libraries(test_display_frame_index PRIVATE vcs_core)
     add_test(NAME display_frame_index COMMAND test_display_frame_index)
 
-    # Manual media test: fixtures and a D3D11VA adapter are not required by CTest.
+    # Optional real-media regression tests.
     add_executable(test_native_roi tests/test_native_roi.cpp)
     target_link_libraries(test_native_roi PRIVATE vcs_core)
+    set(VCS_SOFTWARE_ROI_CLIP "" CACHE FILEPATH "Optional source-size software playback fixture")
+    if(VCS_SOFTWARE_ROI_CLIP)
+        add_test(NAME software_roi COMMAND test_native_roi "${VCS_SOFTWARE_ROI_CLIP}")
+        set_tests_properties(software_roi PROPERTIES TIMEOUT 90 LABELS "media")
+    endif()
     if(TARGET probe_placebo_d3d11 AND VCS_PLACEBO_DOVI_CLIP)
         foreach(_case IN ITEMS native_dovi_roi_seek native_dovi_roi_decoder_surface_copy)
             add_test(NAME "${_case}" COMMAND test_native_roi

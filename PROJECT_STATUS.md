@@ -179,7 +179,7 @@ Status vocabulary:
 | HDR10+ dynamic metadata | Not implemented end-to-end | Per-frame metadata retention and rendering must be implemented and tested |
 | Dolby Vision profile-aware rendering | Verified (Profile 8 HLG, RPU applied) | DOVI Profile 8 (HLG base, RPU present) is tone-mapped to SDR BT.709 with `apply_dolbyvision=1`; the decoder-attached RPU side data is confirmed present and consumed. P5/P8.1/P8.4/P7, HDR10+ and CUVA are not yet validated. See `docs/dolby_vision_playback.md` |
 | HDR Vivid / CUVA 005.1 | Not implemented end-to-end | Requires actual metadata parsing and validated processing path |
-| Full-resolution software ROI | Not implemented | CPU preview is capped at 1280×720 |
+| Full-resolution software ROI | Implemented | Software playback and CPU comparison keep the decoded dimensions. `test_native_roi` checks source size and seek stability. |
 | Central D3D11 compositor | Not implemented | Current renderer uses per-tile swap chains |
 | Comparison video export | Not implemented | No production export engine yet |
 | Session save/load | Not implemented | No project/session serialization yet |

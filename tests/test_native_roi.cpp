@@ -179,11 +179,8 @@ void checkSoftware(const vcs::MediaMetadata& media, const QString& dumpPath = QS
     require(decoder.start(media, nullptr), "could not start software decoder");
     const auto preview = takeFrame(decoder);
     require(!preview->hardwareFrame && !preview->softwarePreview.isNull(), "expected a software preview");
-    const QSize previewLimit = preview->toneMapped ? QSize(1920, 1080) : QSize(1280, 720);
-    require(preview->softwarePreview.width() <= previewLimit.width()
-                && preview->softwarePreview.height() <= previewLimit.height(),
-            "normal software preview should stay bounded");
-    require(preview->softwarePreview.size() != QSize(media.width, media.height), "fixture is too small");
+    require(preview->softwarePreview.size() == QSize(media.width, media.height),
+            "software playback resized the source before presentation");
     decoder.setFullResolutionPreview(true);
     decoder.seek(preview->timelinePtsUs);
     const auto native = takeFrame(decoder);
@@ -194,7 +191,8 @@ void checkSoftware(const vcs::MediaMetadata& media, const QString& dumpPath = QS
     const auto restored = takeFrame(decoder);
     require(restored->sourcePts == preview->sourcePts
                 && restored->softwarePreview.size() == preview->softwarePreview.size(),
-            "standard preview size or position did not restore");    if (media.isHdr) {
+            "standard preview size or position did not restore");
+    if (media.isHdr) {
         // Recreating a GPU filter graph on seek can change dithering; the ROI
         // test is about sampling size and preserving the HDR→SDR path.
         require(preview->toneMapped && native->toneMapped && restored->toneMapped,
@@ -289,7 +287,6 @@ void checkHardware(const vcs::MediaMetadata& media)
     vcs::D3D11Context context;
     require(context.initialize(), "could not create D3D11 device");
     vcs::DecoderSession decoder;
-    decoder.setFullResolutionPreview(true);
     require(decoder.start(media, &context), "could not start hardware decoder");
     const auto direct = takeFrame(decoder);
     require(direct->hardwareFrame && direct->softwarePreview.isNull(), "grid ROI forced a GPU readback");
@@ -308,7 +305,7 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
     if (args.size() < 2) {
-        std::cerr << "Usage: test_native_roi <software clip larger than 720p> [D3D11VA clip]\n";
+        std::cerr << "Usage: test_native_roi <software clip> [D3D11VA clip]\n";
         return 2;
     }
     try {

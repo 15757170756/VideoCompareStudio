@@ -54,8 +54,8 @@ public:
     void seekToFrameIndex(qint64 frameIndex);
     void step(int frameDelta, qint64 currentDisplayedPtsUs);
     void setPreviewRequired(bool required);
-    // Does not enable readback by itself. Only controls the size of a preview
-    // already needed for software presentation or CPU comparison.
+    // Controls the native GPU tone-map target only. CPU previews always
+    // use source dimensions. This does not enable readback.
     bool setFullResolutionPreview(bool enabled);
     // Native SDR preview target size in physical display pixels. Empty keeps
     // the source raster. Zoomed inspection always requests the source raster so

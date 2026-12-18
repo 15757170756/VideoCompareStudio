@@ -733,16 +733,9 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
 
         if (previewSource) {
             const auto sourceFormat = static_cast<AVPixelFormat>(previewSource->format);
-            // Tone-mapped HDR frames keep more detail: the libplacebo graph works
-            // at source resolution and a 720p preview visibly softens 4K HDR.
-            const int previewMaxWidth = toneMapped ? 1920 : 1280;
-            const int previewMaxHeight = toneMapped ? 1080 : 720;
-            const double previewScale = fullResolutionPreview_.load() ? 1.0 : qMin(
-                1.0,
-                qMin(static_cast<double>(previewMaxWidth) / previewSource->width,
-                     static_cast<double>(previewMaxHeight) / previewSource->height));
-            const int previewWidth = qMax(1, static_cast<int>(previewSource->width * previewScale));
-            const int previewHeight = qMax(1, static_cast<int>(previewSource->height * previewScale));
+            // Only the renderer fits pixels to a viewport.
+            const int previewWidth = previewSource->width;
+            const int previewHeight = previewSource->height;
             swsContext_ = sws_getCachedContext(
                 swsContext_, previewSource->width, previewSource->height, sourceFormat,
                 previewWidth, previewHeight, AV_PIX_FMT_BGRA,

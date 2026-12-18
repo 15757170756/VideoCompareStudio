@@ -428,14 +428,8 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
                 AVFrame* transferred = av_frame_alloc();
                 if (transferred
                     && av_hwframe_transfer_data(transferred, currentFrame_->nativeFrame.get(), 0) >= 0) {
-                    constexpr int maxPreviewWidth = 1920;
-                    constexpr int maxPreviewHeight = 1080;
-                    const double scale = qMin(
-                        1.0,
-                        qMin(static_cast<double>(maxPreviewWidth) / transferred->width,
-                             static_cast<double>(maxPreviewHeight) / transferred->height));
-                    const int previewWidth = qMax(1, static_cast<int>(transferred->width * scale));
-                    const int previewHeight = qMax(1, static_cast<int>(transferred->height * scale));
+                    const int previewWidth = transferred->width;
+                    const int previewHeight = transferred->height;
                     SwsContext* sws = sws_getContext(
                         transferred->width, transferred->height,
                         static_cast<AVPixelFormat>(transferred->format),
@@ -454,9 +448,14 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
                         QImage image(previewWidth, previewHeight, QImage::Format_ARGB32);
                         uint8_t* dst[4] = { image.bits(), nullptr, nullptr, nullptr };
                         int dstStride[4] = { static_cast<int>(image.bytesPerLine()), 0, 0, 0 };
-                        sws_scale(sws, transferred->data, transferred->linesize,
+                        const int rows = image.isNull() ? 0 : sws_scale(sws, transferred->data, transferred->linesize,
                                   0, transferred->height, dst, dstStride);
                         sws_freeContext(sws);
+                        if (rows != previewHeight) {
+                            av_frame_free(&transferred);
+                            presentClear(QStringLiteral("Incomplete full-resolution fallback preview"));
+                            return;
+                        }
                         renderSoftwareImage(image);
                         setRenderError(QStringLiteral("Hardware surface used CPU-transfer preview fallback"));
                     }
