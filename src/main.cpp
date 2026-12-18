@@ -71,6 +71,7 @@ int main(int argc, char* argv[])
     bool startMaximized = false;
     int hdrOutputMode = 0;
     int compareMode = -1;
+    std::optional<std::array<int, 2>> compareTiles;
     QStringList startupFiles;
     QVector<QPair<int, QString>> slotLoads;
 
@@ -93,6 +94,20 @@ int main(int argc, char* argv[])
     const QStringList arguments = QCoreApplication::arguments();
     for (int index = 1; index < arguments.size(); ++index) {
         const QString argument = arguments[index];
+        if (argument == QStringLiteral("--compare-tiles")) {
+            QString first, second;
+            if (!readArgumentValue(arguments, index, first) || !readArgumentValue(arguments, index, second)) {
+                argumentError = QStringLiteral("--compare-tiles expects two source numbers (1–8).");
+                break;
+            }
+            const int a = first.toInt(), b = second.toInt();
+            if (a < 1 || a > 8 || b < 1 || b > 8 || a == b) {
+                argumentError = QStringLiteral("--compare-tiles expects two different source numbers (1–8).");
+                break;
+            }
+            compareTiles = std::array{a - 1, b - 1};
+            continue;
+        }
         if (argument == QStringLiteral("--hdr-output") && index + 1 < arguments.size()) {
             const QString value = arguments[++index].toLower();
             if (value == QStringLiteral("hdr10")) {
@@ -267,6 +282,7 @@ int main(int argc, char* argv[])
         if (hdrOutputMode > 0) {
             window.setHdrOutputMode(hdrOutputMode);
         }
+        if (compareTiles) window.setStartupCompareTiles((*compareTiles)[0], (*compareTiles)[1]);
         window.openMediaFiles(startupFiles);
         if (compareMode >= 0) {
             window.setCompareMode(compareMode);

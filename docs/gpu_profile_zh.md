@@ -92,3 +92,21 @@ N3 见 buffers/summary.csv。保持 N2 exe 和四路 P8.4 全屏网格、开 HUD
 |P2 映射后大量淘汰时|若 mappedDrops 持续显著再研究延后映射，重验解码面占用、定位、步进、混合帧率。当前 RTX 数字不支持优先重写。|依实测|高|高|
 
 回归记录见 test.log，32/32 通过，含原生 DV ROI、定位、复制、RPU、HDR10+、Vivid、比较组件和新增统计测试。baseline/final-off.txt 是关闭新统计后最大化 32 秒的四路 P8.4 复测，原有计帧脚本每路 60.00 fps，P95 间隔 20.1 ms。解压后的 Quick 29 秒每路 60.00 fps，Manual 和 Manual-3Buffers 空载启动关闭均写出 final 记录。没有实测 Intel、AMD、Windows 10、真实 HDR 显示、全部 5–8 路组合、全部动态格式的颜色一致性或本轮红框交互时的性能。未改 main 或发布版本。
+## 2026-12-18 · 共享上下文调度与呈现预检
+
+用户确认 Intel N150 的原始日志 profile-20261217-234037 使用 4K30 HDR Vivid。原始程序 20ad610，steady 第 12 至 13 行差分显示 2.001 秒中四路共取出 77 帧，队列丢弃 0，网格抢锁失败 934 次，成功提交 0 帧。整段稳态 29.04 秒有 9633 次抢锁失败，DXGI 仅 1 次忙，各路有效更新 1.62–1.72 fps。无 Dolby Vision RPU 属预期情况，原统计未记录是否采用 CUVA。以上结果不代表 UHD 770。
+
+本次保留三帧上限、原始解码尺寸、PTS、ROI、色调映射、原有共享递归锁和 DXGI 同步间隔。改动可独立关闭。
+
+- src/render/grid_handoff.h 及 d3d11_context.cpp 36–71、144–148。网格连续约 8 ms 未获得锁时提出请求。外层解码或原生映射提交在取锁后、触碰上下文之前用 condition_variable_any 暂时释放锁，给 GUI 一次取锁机会。嵌套 FFmpeg 回调直接递归加锁。网格取得锁或释放交换链时唤醒工作线程。让行超时 6 ms 后取消请求，后续重新取锁仍可能受驱动和调度影响。VCS_GRID_HANDOFF=0 关闭。
+- src/render/unified_grid_view.cpp 485–540、614–676、856–885。通过 [DXGI 帧延迟等待对象](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgiswapchain2-getframelatencywaitableobject) 零超时检查，播放时没有空位就推迟合成，不在锁内等信号。保留首次信号和未成功提交时的许可。暂停编辑可立即重画后缓冲区。创建失败重试普通交换链，持续无信号超 250 ms 回退原有非阻塞提交。VCS_GRID_WAITABLE=0 关闭。
+- 沿用开发目录已有的双红框绘制与自动验证入口，启动时将可用的目标尺寸提示传给解码器。未把主目录的常驻日志等其余改动合入。scripts/Test-Vivid.cmd 对应用户 13.48 秒短片，记录实际文件名、采用 Vivid 场景统计的帧数和各调度计数。操作说明见 gpu_profile_usage_zh.md。
+
+### 本地测试结果
+
+最终 Release 文件 SHA-256 为 B9F5EBD8F4240CE51F13F004DCBB249FFD2332C4422351EAF0064A6F777DD81F。以下路径在诊断工作树的 out 目录，未将二进制、素材或完整日志加入源码仓库。
+
+- check-083517/validation.txt。RTX 4060 Ti 连接实体 3840×2160 主屏，scripts/validate_portable_release.ps1 比对构建及便携目录 exe 后，33/33 功能测试通过。四路 4K60 P8.4，最大化各 30 秒，普通、A/C 红框、普通、A/C 红框的每路新 PTS/s 分别为 59.96、59.92、59.92、59.89，最长间隔分别为 27.0、33.3、31.4、24.4 ms，0 回退。grid-dv-final/summary.csv 另测全屏带时间戳抽样 29 秒，每路 59.93 fps，每路 1742 次 RPU、1740 个新 PTS。Busy、队列丢弃和 CPU 下载均为 0。4864 次暂缓检查未触发重复合成。
+- vivid-profile-20261218-083936/summary.csv。解压测试包运行 Test-Vivid.cmd，实体 4K 屏，七轮共 25 条逐路记录，均通过选路检查，0 下载及队列丢弃。第 1、4 轮旧策略 29.96、29.92 fps，第 2、3 轮新策略 30.06、30.05 fps，第 5 轮仅让行 29.96，第 6 轮加 GPU 采样 29.93，第 7 轮单路 29.96。约 7 秒窗口的帧边界会带来小幅差异。实体 RTX 此轮无持续抢锁失败，不据此判断 N150 上的帧率收益。
+- 失败记录保留。check-082814/validation.txt 同一 exe 使用 1920×1080 虚拟屏且显卡报告显示输出未激活，功能通过但四路仅 12.83–12.85 fps，未达到 59 fps。vivid-profile-20261218-083246 前四轮虚拟屏旧策略 Busy 1781、1791 次，网格抢锁失败 158、148 次。新策略 Busy 均为 0，抢锁失败 1、2 次。新策略更新率仍是 12.82 fps。第 6 轮起屏幕改变，排除该次跨屏对比。check-081316 为开发中暂停编辑延迟绘制导致的统一网格测试失败，已修复并重跑。check-075432 为启用预检之前的虚拟屏性能失败。
+- 以上 FPS 统计为应用成功提交的相邻不同有效 PTS。没有把 DXGI 接受帧等同于显示器扫描输出。未使用远程 N150 实测此版，不能保证 N150 具备四路实时 HDR 转换能力。下一步需要原机使用 Test-Vivid.cmd 取得对照。

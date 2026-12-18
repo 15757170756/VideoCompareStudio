@@ -6,7 +6,7 @@ VideoCompare Studio 是一款 Windows 桌面视频对比工具。它可以在一
 
 ## 性能诊断分支
 
-[采集说明](docs/gpu_profile_usage_zh.md) · [四路 HDR 排查和复测数据](docs/gpu_profile_zh.md)。普通启动关闭统计。诊断包可用 `profile_gpu.cmd` 测四路 P8.4，或用 `Manual.cmd` 保留手动换组期间的记录。
+[采集说明](docs/gpu_profile_usage_zh.md) · [四路 HDR 排查和复测数据](docs/gpu_profile_zh.md)。普通启动关闭统计，统一网格启用共享上下文调度和 DXGI 就绪检查。将 4K30 HDR Vivid 样片拖到诊断包内的 `Test-Vivid.cmd` 可以自动对照新旧调度。诊断包可用 `profile_gpu.cmd` 测四路 P8.4，或用 `Manual.cmd` 保留手动换组期间的记录。
 
 ## 快速开始
 

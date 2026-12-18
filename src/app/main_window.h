@@ -64,6 +64,7 @@ public:
     void setHdrOutputMode(int mode);
     // Applies a CompareMode value (0=Grid .. 5=Difference) without the combo.
     void setCompareMode(int mode);
+    void setStartupCompareTiles(int first, int second);
 
 private slots:
     void addMediaFiles(const QStringList& paths);
@@ -243,6 +244,7 @@ private:
     int compareMode_ = static_cast<int>(CompareMode::Grid);
     int referenceSlot_ = 0;
     std::array<int, 2> clickedCompareSlots_{-1, -1};
+    std::optional<std::array<int, 2>> startupCompareTiles_;
     int targetSlot_ = 1;
     double wipePosition_ = 0.5;
     double overlayOpacity_ = 0.5;

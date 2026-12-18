@@ -1032,6 +1032,11 @@ void MainWindow::applyHdrOutputMode()
     }
 }
 
+void MainWindow::setStartupCompareTiles(int first, int second)
+{
+    startupCompareTiles_ = std::array{first, second};
+}
+
 void MainWindow::selectCompareTile(int slot)
 {
     if (slot >= activeSlotCount_ || !slotHasMedia(slot)) return;
@@ -1428,9 +1433,6 @@ void MainWindow::startComparisonScene(const QVector<MediaProbeResult>& results)
             ? activeViewTransform(referenceSlot_).scale > 1.0001 || activeViewTransform(targetSlot_).scale > 1.0001
             : activeViewTransform(slot).scale > 1.0001;
         decoders_[slot].setFullResolutionPreview(fullResolutionRoi_ && zoomed);
-        decoders_[slot].setNativePreviewTargetSize(unifiedGridMode_
-            ? unifiedGrid_->previewContentSize(slot, QSize(slotMedia_[slot].width, slotMedia_[slot].height))
-            : videoGrid_->previewContentSize(slot));
         startDecoderForSlot(slot);
     }
     pendingScenePaths_.clear();
@@ -1732,6 +1734,9 @@ void MainWindow::startDecoderForSlot(int slot)
         && (slot == referenceSlot_ || slot == targetSlot_);
     decoders_[slot].setPreviewRequired(previewRequired);
     decoders_[slot].setHdrToneMapAlgorithm(hdrToneMapMode_);
+    decoders_[slot].setNativePreviewTargetSize(unifiedGridMode_
+        ? unifiedGrid_->previewContentSize(slot, QSize(slotMedia_[slot].width, slotMedia_[slot].height))
+        : videoGrid_->previewContentSize(slot));
     const bool started = decoders_[slot].start(
         slotMedia_[slot], d3d11Context_, qMax(1, loadedSourceCount()), slot);
     decoderStarted_[slot] = started;
@@ -1772,6 +1777,18 @@ void MainWindow::refreshMediaViews()
     }
     mediaPanel_->setSources(sources);
     inspector_->setSlotMedia(slotMedia_, slotLoaded_);
+    if (startupCompareTiles_) {
+        const auto [first, second] = *startupCompareTiles_;
+        if (first < activeSlotCount_ && second < activeSlotCount_
+            && slotHasMedia(first) && slotHasMedia(second)) {
+            startupCompareTiles_.reset();
+            selectCompareTile(first);
+            selectCompareTile(second);
+            if (qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") != 0) {
+                qInfo("VCS_COMPARE_SELECTED %d %d", first + 1, second + 1);
+            }
+        }
+    }
     updatePlaybackDuration();
 }
 

@@ -317,6 +317,12 @@ void UnifiedGridView::dropEvent(QDropEvent* event)
 void UnifiedGridView::releaseSwapChain()
 {
     presentRetryTimer_.stop();
+    contextRetryTimer_.invalidate();
+    if (context_) context_->gridHandoff().finish();
+    frameReady_.reset();
+    frameReserved_ = false;
+    frameWait_.invalidate();
+    chainFlags_ = 0;
     renderTargetView_.Reset();
     swapChain_.Reset();
 }
@@ -479,7 +485,7 @@ bool UnifiedGridView::ensureSwapChain(const QSize& physical)
         if (swapChainClientSize_ == physical) return true;
         context_->immediateContext()->OMSetRenderTargets(0, nullptr, nullptr);
         renderTargetView_.Reset();
-        if (FAILED(swapChain_->ResizeBuffers(0, physical.width(), physical.height(), DXGI_FORMAT_UNKNOWN, 0))) {
+        if (FAILED(swapChain_->ResizeBuffers(0, physical.width(), physical.height(), DXGI_FORMAT_UNKNOWN, chainFlags_))) {
             status_ = QStringLiteral("Unified grid: swap-chain resize failed");
             return false;
         }
@@ -507,11 +513,26 @@ bool UnifiedGridView::ensureSwapChain(const QSize& physical)
     description.Scaling = DXGI_SCALING_STRETCH;
     description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    if (FAILED(factory->CreateSwapChainForHwnd(
-            context_->device(), reinterpret_cast<HWND>(winId()), &description,
-            nullptr, nullptr, swapChain_.GetAddressOf()))) {
+    static const bool paced = qgetenv("VCS_GRID_WAITABLE") != "0";
+    if (paced) description.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    auto create = [&] {
+        return factory->CreateSwapChainForHwnd(context_->device(), reinterpret_cast<HWND>(winId()),
+            &description, nullptr, nullptr, swapChain_.ReleaseAndGetAddressOf());
+    };
+    HRESULT created = create();
+    if (FAILED(created) && description.Flags) {
+        description.Flags = 0;
+        created = create();
+    }
+    if (FAILED(created)) {
         status_ = QStringLiteral("Unified grid: swap-chain creation failed");
         return false;
+    }
+    chainFlags_ = description.Flags;
+    Microsoft::WRL::ComPtr<IDXGISwapChain2> chain;
+    if (chainFlags_ && SUCCEEDED(swapChain_.As(&chain))) {
+        chain->SetMaximumFrameLatency(1);
+        frameReady_.reset(chain->GetFrameLatencyWaitableObject());
     }
     swapChainClientSize_ = physical;
     return true;
@@ -590,12 +611,38 @@ void UnifiedGridView::presentVideoFrames()
     if (isVisible() && !window()->isMinimized() && context_ && context_->isInitialized()) presentGrid();
 }
 
+bool UnifiedGridView::canSubmitFrame()
+{
+    if (!frameReady_ || frameReserved_) return true;
+    // Poll once, before taking the shared mutex. Keep this permit across
+    // context contention and WAS_STILL_DRAWING until a flip is submitted.
+    const DWORD state = WaitForSingleObject(frameReady_.get(), 0);
+    if (state == WAIT_OBJECT_0) {
+        frameReserved_ = true;
+        frameWait_.invalidate();
+        return true;
+    }
+    if (!frameWait_.isValid()) frameWait_.start();
+    if (state != WAIT_TIMEOUT || frameWait_.hasExpired(250)) {
+        // A lost signal (e.g. display transition) must not freeze the grid.
+        frameReady_.reset();
+        profile::count(profile::pacingFallback);
+        return true;
+    }
+    profile::count(profile::gridDeferred);
+    schedulePresentRetry();
+    return false;
+}
+
 void UnifiedGridView::presentGrid()
 {
     RECT client{};
     if (!GetClientRect(reinterpret_cast<HWND>(winId()), &client)) return;
     const QSize physical(client.right - client.left, client.bottom - client.top);
     if (physical.isEmpty()) return;
+    bool playing = false;
+    for (int i = 0; i < tileCount_; ++i) playing |= tileHud_[i].playing;
+    if (playing && !canSubmitFrame()) return;
     int columns = 1;
     int rows = 1;
     if (soloTile_ < 0) layoutForCount(tileCount_, columns, rows);
@@ -604,11 +651,15 @@ void UnifiedGridView::presentGrid()
     std::unique_lock<std::recursive_mutex> lock(context_->immediateContextMutex(), std::try_to_lock);
     if (!lock.owns_lock()) {
         profile::count(profile::gridRetries);
-        if ((profile::enabled || tracePlaybackStages()) && !contextRetryTimer_.isValid()) contextRetryTimer_.start();
+        if (!contextRetryTimer_.isValid()) contextRetryTimer_.start();
+        static const bool handoff = qgetenv("VCS_GRID_HANDOFF") != "0";
+        if (handoff && contextRetryTimer_.hasExpired(8) && context_->gridHandoff().request())
+            profile::count(profile::gridRequests);
         schedulePresentRetry();
         return;
     }
     const auto acquired = profile::start();
+    if (context_->gridHandoff().finish()) profile::count(profile::gridClaims);
     profile::Owner owner{profile::gridHold, profile::global};
     if (profile::enabled && contextRetryTimer_.isValid())
         profile::record(profile::gridRetryDelay, profile::global, contextRetryTimer_.nsecsElapsed());
@@ -616,9 +667,11 @@ void UnifiedGridView::presentGrid()
     const auto contextUs = contextRetryTimer_.isValid() ? contextRetryTimer_.nsecsElapsed() / 1000 : 0;
     contextRetryTimer_.invalidate();
     if (tracePlaybackStages()) composeTimer.start();
-    if (!ensureSwapChain(physical) || !createRenderTarget()) {
-        return;
-    }
+    if (!ensureSwapChain(physical)) return;
+    // Consume a permit even for the first paused frame. Otherwise a stale
+    // signal can send the next Present into the driver one frame too soon.
+    const bool submit = canSubmitFrame();
+    if ((!submit && playing) || !createRenderTarget()) return;
     if (!compositorTried_) {
         compositorTried_ = true;
         QString error;
@@ -784,12 +837,22 @@ void UnifiedGridView::presentGrid()
         profile::count(profile::hudDraw);
         drawHudLabels(columns, rows);
     }
+    std::array<QRect, 2> borderAreas{};
+    std::size_t borderCount = 0;
     for (const int slot : compareSelection_) {
         if (slot < 0 || slot >= tileCount_ || (soloTile_ >= 0 && soloTile_ != slot)) continue;
-        const QRect cell = D3D11Compositor::gridCellRect(swapChainClientSize_, columns, rows,
-                                                        soloTile_ >= 0 ? 0 : slot);
-        drawComparisonBorder(context_->immediateContext(), renderTargetView_.Get(), cell,
-                             qMax(1, qRound(2 * devicePixelRatioF())), SdrComparisonBorder);
+        borderAreas[borderCount++] = D3D11Compositor::gridCellRect(swapChainClientSize_, columns, rows,
+                                                                 soloTile_ >= 0 ? 0 : slot);
+    }
+    if (borderCount != 0) {
+        const auto edges = comparisonBorderEdges(std::span(borderAreas).first(borderCount),
+                                                  qMax(1, qRound(devicePixelRatioF())));
+        if (edges.count && !compositor_.drawBorders(context_->immediateContext(), renderTargetView_.Get(),
+                                                   swapChainClientSize_, edges.rects.data(), edges.count)) {
+            drawComparisonBorders(context_->immediateContext(), renderTargetView_.Get(),
+                                  std::span(borderAreas).first(borderCount),
+                                  qMax(1, qRound(devicePixelRatioF())), SdrComparisonBorder);
+        }
     }
 
     {
@@ -798,8 +861,15 @@ void UnifiedGridView::presentGrid()
         if (trace) timer.start();
         context_->queries().end(context_->immediateContext());
         profile::elapsed(profile::gridCpu, acquired);
+        // Paused steps and interactive comparisons still update the back
+        // buffer synchronously. A scheduled retry presents the latest edit.
+        if (!submit) {
+            profile::elapsed(profile::gridHold, acquired);
+            return;
+        }
         const auto presentStart = profile::start();
         const HRESULT presentResult = swapChain_->Present(1, DXGI_PRESENT_DO_NOT_WAIT);
+        if (presentResult != DXGI_ERROR_WAS_STILL_DRAWING) frameReserved_ = false;
         profile::presentResult(presentResult, true, presentStart);
         const auto presentUs = trace ? timer.nsecsElapsed() / 1000 : 0;
         profile::elapsed(profile::gridHold, acquired);

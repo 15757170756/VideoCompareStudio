@@ -33,3 +33,20 @@
 - 先在 display.csv 和 summary.csv 确认分辨率、驱动和实际 Adapter。核显与独显共存时，以播放器日志记录的 Adapter 为准。
 - 查 Bind、Pool、Slices、Target、Copies 和 Transfer。Bind 的 0x8 位表示允许着色器读取，是否执行显式复制看 Copies。没有 CopyGpuP50 数字时，需分清没有复制、没有开查询和查询未取得有效结果。
 - 对比 Mapped、Taken、PTS、Drops 和 Busy。若四路每秒各有约 60 次映射和取帧，PTS 却只有个位数，优先分析呈现。若映射本身只有个位数，对照 HdrGpuP50、CopyGpuP50、HdrWait95、HdrHold95 和 DecodeWait95，并查看 JSONL 中的 P99 和最大值。卡住时比较相邻几行 uiAgeMs、lockOwner 和 heldMs，只有等待时间不能判定谁阻塞。
+## 2026-12-18 · Intel HDR Vivid 调度对照（内部测试）
+
+优先用这个入口测 4K30 HDR Vivid。在笔记本上解压到可写目录，将原始 VID_20250101_095359.MP4 拖到 Test-Vivid.cmd。也可将该视频放在 Player 目录或它的上一级后双击脚本。该片长约 13.48 秒，测试每轮在启动后约 10.7 秒关闭，取前 3 秒之后约 7 秒的数据。请让本机屏幕保持亮起，关闭其他播放器，保持供电。约 80 秒后查看 Player 下新生成的 profile-日期-时间。保留整个目录，包括有错误时的 error.txt。
+
+|轮次|路数|运行设置|
+|---|---:|---|
+|1、4|4|旧调度，同一二进制关闭两个新开关|
+|2、3|4|开启两项优化，关闭 GPU 时间戳|
+|5|4|只开启共享锁让行|
+|6|4|开启两项优化和 GPU 时间戳|
+|7|1|开启两项优化，测单路上限，同样使用全屏统一网格|
+
+Vivid 列统计实际采用的 CUVA 场景亮度参数。该片的 RPU 为 0 属正常情况。Vivid 统计不代表实现了完整的 CUVA 创作曲线。脚本的 Source 列记录文件名。Valid 只核对处理路径。MapFPS 是每路每秒完成映射的次数，FPS 按成功提交的新 PTS 统计，不能当作显示器实际扫描帧率。
+
+Requests、Claims 为网格请求和取得调度机会的次数，Yields 为各路短暂让出的次数。Retries 为网格未拿到锁的次数。Deferred 是等待 DXGI 接收时暂缓绘制的检查次数。PacingFallback 为等待超时或失败后停止预检的次数。网格计数只看一行即可。重点比较第 1、4 轮和第 2、3 轮各路最小 FPS 及 GapMaxUs，也要对照 MapFPS、GridRetry95 和 Present95 排查上游吞吐和下游阻塞。若退出后没有 summary.csv，仍可使用各轮 JSONL。
+
+普通启动也启用这两项优化。在启动前设置环境变量 VCS_GRID_HANDOFF=0 关闭工作线程让行，VCS_GRID_WAITABLE=0 关闭交换链预检。脚本测试会按每轮定义覆盖变量。该版本已通过 RTX 4060 Ti 连接实体 4K 主屏的四路杜比视界回归。虚拟屏未达到 59 fps，新版尚未在 N150 实测。仅供内部测试，请保留旧版。

@@ -18,7 +18,7 @@ enum Metric {
     firstCount, hwFrames = firstCount, swFrames, transferAttempts, mapped, rpu, fallback,
     copyCommands, targetAlloc, queueDrops, mappedDrops, taken, presented, synthesized,
     gridRetries, gridOk, tileOk, presentBusy, presentError, gpuInvalid, gpuSkipped,
-    hudDraw, directP010, processor, metricCount
+    hudDraw, directP010, processor, gridRequests, gridClaims, workerYields, vividUsed, gridDeferred, pacingFallback, metricCount
 };
 using Tick = std::int64_t;
 inline bool enabled = false;

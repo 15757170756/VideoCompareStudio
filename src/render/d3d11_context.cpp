@@ -36,10 +36,17 @@ D3D11Context::~D3D11Context()
 void D3D11Context::ffmpegLockImmediateContext(void* context)
 {
     auto* self = static_cast<D3D11Context*>(context);
-    if ((profile::enabled || tracePlaybackStages()) && ffmpegLockDepth++ == 0) {
-        QElapsedTimer wait;
-        wait.start();
+    if (ffmpegLockDepth++ != 0) {
         self->immediateContextMutex_.lock();
+        return;
+    }
+    const bool timed = profile::enabled || tracePlaybackStages();
+    QElapsedTimer wait;
+    if (timed) wait.start();
+    std::unique_lock lock(self->immediateContextMutex_);
+    if (self->gridHandoff_.offer(lock)) profile::count(profile::workerYields);
+    lock.release(); // FFmpeg pairs this acquisition with ffmpegUnlockImmediateContext.
+    if (timed) {
         const auto ns = wait.nsecsElapsed();
         ffmpegWaitUs = ns / 1000;
         if (profile::enabled) {
@@ -47,9 +54,7 @@ void D3D11Context::ffmpegLockImmediateContext(void* context)
             profile::setOwner(profile::decodeHold, profile::worker);
             profile::record(profile::decodeWait, profile::worker, ns);
         }
-        return;
     }
-    self->immediateContextMutex_.lock();
 }
 
 void D3D11Context::ffmpegUnlockImmediateContext(void* context)
@@ -60,7 +65,7 @@ void D3D11Context::ffmpegUnlockImmediateContext(void* context)
         profile::clearOwner();
     }
     self->immediateContextMutex_.unlock();
-    if ((!profile::enabled && !tracePlaybackStages()) || --ffmpegLockDepth != 0) return;
+    if (--ffmpegLockDepth != 0) return;
     if (tracePlaybackStages() && ffmpegWaitUs >= 3000) {
         qInfo("VCS_STAGE decode_lock %lld", static_cast<long long>(ffmpegWaitUs));
     }
@@ -136,7 +141,8 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     bool ok;
     {
         const auto waitStart = profile::start();
-        const std::lock_guard lock(immediateContextMutex_);
+        std::unique_lock lock(immediateContextMutex_);
+        if (!ffmpegLockDepth && gridHandoff_.offer(lock)) profile::count(profile::workerYields);
         profile::Timer hold{profile::hdrHold};
         profile::Owner owner{profile::hdrHold, profile::worker};
         profile::elapsed(profile::hdrWait, waitStart);

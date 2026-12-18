@@ -24,7 +24,8 @@ constexpr auto names = std::to_array<const char*>({
     "copyGpu","hdrGpu","gridGpu","tileGpu","presentCpu","uiGap","uiTick","ptsGap","queueWait",
     "hwFrames","swFrames","transferAttempts","mapped","rpu","fallback","copyCommands","targetAlloc",
     "queueDrops","mappedDrops","taken","presented","synthesized","gridRetries","gridOk","tileOk",
-    "presentBusy","presentError","gpuInvalid","gpuSkipped","hudDraw","directP010","processor"
+    "presentBusy","presentError","gpuInvalid","gpuSkipped","hudDraw","directP010","processor",
+    "gridRequests","gridClaims","workerYields","vividUsed","gridDeferred","pacingFallback"
 });
 static_assert(names.size() == metricCount);
 using Counter = std::atomic<Tick>;

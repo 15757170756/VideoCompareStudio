@@ -4,7 +4,7 @@ param(
     [string]$Hdr = 'G:\tmp\dji_export_20260712_105316_1783824796171_compose_0.MOV',
     [string]$Sdr = 'G:\tmp\DJI_20260823151323_0041_D.MP4',
     [string]$Output = (Join-Path $PSScriptRoot ('profile-' + (Get-Date -Format yyyyMMdd-HHmmss))),
-    [ValidateSet('Quick','Matrix','Control','Buffers')][string]$Mode = 'Quick',
+    [ValidateSet('Quick','Matrix','Control','Buffers','Vivid')][string]$Mode = 'Quick',
     [switch]$Windowed,
     [ValidateRange(3,51)][int]$Seconds = 15
 )
@@ -13,17 +13,24 @@ $Player = (Resolve-Path -LiteralPath $Player).Path
 $Hdr = (Resolve-Path -LiteralPath $Hdr).Path
 if ($Mode -eq 'Matrix') { $Sdr = (Resolve-Path -LiteralPath $Sdr).Path }
 $Output = (New-Item -ItemType Directory -Path $Output -Force).FullName
+trap {
+    if (Test-Path -LiteralPath $Output -PathType Container) {
+        ($_ | Out-String) | Set-Content -LiteralPath (Join-Path $Output 'error.txt') -Encoding UTF8
+    }
+    break
+}
 $version = Get-FileHash -Algorithm SHA256 -LiteralPath $Player
 $version.Hash | Set-Content "$Output\sha256.txt"
 Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate |
     Export-Csv "$Output\display.csv" -NoTypeInformation -Encoding UTF8
 
-function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$gpu=1, [bool]$copy=$false, [int]$buffers=2, [int]$iteration=0) {
+function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$gpu=1, [bool]$copy=$false, [int]$buffers=2, [int]$iteration=0, [int]$handoff=1, [int]$waitable=1) {
     $name = "$kind-$n-grid$grid-hud$hud-gpu$gpu-copy$([int]$copy)"
     if ($iteration) { $name = "r$iteration-b$buffers-$name" }
     $dir = (New-Item -ItemType Directory -Path (Join-Path $Output $name)).FullName
+    if ($kind -eq 'Vivid') { $name = "$name-handoff$handoff-wait$waitable" }
     Write-Host $name
-    $clip = if ($kind -eq 'HDR') { $Hdr } else { $Sdr }
+    $clip = if ($kind -eq 'SDR') { $Sdr } else { $Hdr }
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $Player
     $start.WorkingDirectory = Split-Path $Player
@@ -34,6 +41,8 @@ function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$g
         if ($key -like 'VCS_*') { $start.EnvironmentVariables.Remove($key) }
     }
     $start.EnvironmentVariables['VCS_PROFILE_DIR'] = $dir
+    $start.EnvironmentVariables['VCS_GRID_HANDOFF'] = "$handoff"
+    $start.EnvironmentVariables['VCS_GRID_WAITABLE'] = "$waitable"
     $start.EnvironmentVariables['VCS_PROFILE_BUFFERS'] = "$buffers"
     $start.EnvironmentVariables['VCS_PROFILE_TILES'] = "$n"
     if (!$Windowed) { $start.EnvironmentVariables['VCS_PROFILE_FULLSCREEN'] = '1' }
@@ -53,10 +62,15 @@ function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$g
         if (!$t -or $t.seconds -lt $Seconds-1.5) { throw "Missing steady samples in $path" }
         $p.Refresh()
         $ram = [math]::Round($p.WorkingSet64/1MB,1)
-        $mem = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like "pid_$($p.Id)_*" })
-        $dedicated = if ($mem.Count) { [math]::Round(($mem | Measure-Object DedicatedUsage -Sum).Sum/1MB,1) }
-        $shared = if ($mem.Count) { [math]::Round(($mem | Measure-Object SharedUsage -Sum).Sum/1MB,1) }
+        $dedicated = $shared = $null
+        try {
+            $mem = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction Stop |
+                Where-Object { $_.Name -like "pid_$($p.Id)_*" })
+            if ($mem.Count) {
+                $dedicated = [math]::Round(($mem | Measure-Object DedicatedUsage -Sum).Sum/1MB,1)
+                $shared = [math]::Round(($mem | Measure-Object SharedUsage -Sum).Sum/1MB,1)
+            }
+        } catch { Write-Warning "GPU memory counters unavailable: $_" }
     } finally {
         if (!$p.HasExited) {
             $null = $p.CloseMainWindow()
@@ -70,11 +84,17 @@ function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$g
         $draw = if ($grid) { $all } else { $r }
         $valid = $r.hwFrames -gt 0 -and !$r.swFrames -and !$r.transferAttempts -and !$r.fallback -and
             $r.presented -gt 0 -and !$r.synthesized -and (!$grid -or $all.gridOk) -and ($grid -or $r.tileOk) -and
-            (($kind -eq 'SDR' -and !$r.mapped) -or ($kind -eq 'HDR' -and $r.rpu -gt 0 -and $r.rpu -eq $r.mapped)) -and
+            (($kind -eq 'SDR' -and !$r.mapped) -or
+             ($kind -eq 'Vivid' -and $r.vividUsed -gt 0 -and $r.vividUsed -eq $r.mapped) -or
+             ($kind -eq 'HDR' -and $r.rpu -gt 0 -and $r.rpu -eq $r.mapped)) -and
             (!$copy -or ($r.copyCommands -gt 0 -and $r.copyCommands -eq $r.mapped)) -and
             ([bool]$draw.hudDraw -eq [bool]$hud)
         [pscustomobject]@{
             Case=$name; GridBuffers=$(if ($grid) { $buffers }); LogLine=$lines.Count; Adapter=$sample.adapter; Valid=$valid; Slot=$i; Seconds=$t.seconds
+            Source=[IO.Path]::GetFileName($clip); Handoff=$handoff; Waitable=$waitable; Vivid=[int]$r.vividUsed
+            Requests=[int]$all.gridRequests; Claims=[int]$all.gridClaims; Yields=[int]$r.workerYields
+            Deferred=[int]$all.gridDeferred; PacingFallback=[int]$all.pacingFallback
+            Retries=[int]$all.gridRetries; GridOk=[int]$all.gridOk; MapFPS=[math]::Round($r.mapped/$t.seconds,2)
             FPS=[math]::Round($r.fps,2); GapMaxUs=$r.ptsGap.max; PTS=$r.presented; Taken=$r.taken
             Bind=$r.bindFlags; Pool=$r.pool; Slices=$r.slices; Viewport=$draw.viewport; Target=$r.target
             Transfer=[int]$r.transferAttempts; Software=[int]$r.swFrames; Mapped=[int]$r.mapped; RPU=[int]$r.rpu
@@ -87,7 +107,19 @@ function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$g
         } | Export-Csv "$Output\summary.csv" -Encoding UTF8 -NoTypeInformation -Append
     }
 }
-if ($Mode -eq 'Matrix') {
+if ($Mode -eq 'Vivid') {
+    # The 4K30 sample is only 13.48 s long. Collect the 10 s report (3 s cold).
+    $Seconds = 7
+    $index = 0
+    foreach ($handoff in 0,1,1,0) {
+        $index++
+        Measure-Playback Vivid 4 1 1 0 $false 2 $index $handoff $handoff
+    }
+    # Isolate scheduling, then measure query overhead and single-source throughput.
+    Measure-Playback Vivid 4 1 1 0 $false 2 5 1 0
+    Measure-Playback Vivid 4 1 1 1 $false 2 6 1 1
+    Measure-Playback Vivid 1 1 1 0 $false 2 7 1 1
+} elseif ($Mode -eq 'Matrix') {
     foreach ($n in 4,2,1) {
         foreach ($grid in 1,0) {
             foreach ($hud in 1,0) {

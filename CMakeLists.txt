@@ -352,6 +352,11 @@ if(BUILD_TESTING)
         vcs_hdr_fixed_sdr_test(hdr_fixed_sdr_hdr10plus "${VCS_HDR10PLUS_DELIVERY_CLIP}" hdr10plus)
     endif()
 
+    add_executable(test_grid_handoff tests/test_grid_handoff.cpp)
+    target_include_directories(test_grid_handoff PRIVATE src)
+    add_test(NAME grid_handoff COMMAND test_grid_handoff)
+    set_tests_properties(grid_handoff PROPERTIES TIMEOUT 15)
+
     add_executable(test_playback_profile tests/test_playback_profile.cpp)
     target_link_libraries(test_playback_profile PRIVATE vcs_core)
     add_test(NAME playback_profile COMMAND test_playback_profile)

@@ -1033,6 +1033,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
             if (!decoded) return false;
             profile::count(profile::mapped);
+            if (vividStatisticsUsed) profile::count(profile::vividUsed);
             if (decision.metadata == VCS_HDR_METADATA_DOLBY_VISION) profile::count(profile::rpu);
             decoded->nativeSdrPreview = std::move(view);
             decoded->nativeSdrPreviewSize = QSize(targetWidth, targetHeight);

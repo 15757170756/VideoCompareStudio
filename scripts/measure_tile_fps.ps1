@@ -12,7 +12,10 @@ param(
     [switch]$Resources,
     [switch]$TraceContention,
     [switch]$TraceStages,
-    [ValidateRange(0, 240)][double]$MinimumFps = 0
+    [ValidateRange(0, 240)][double]$MinimumFps = 0,
+    [ValidateRange(0, 60000)][double]$MaximumGapMs = 0,
+    [switch]$RequireNativeHdr,
+    [ValidateCount(2, 2)][ValidateRange(1, 8)][int[]]$CompareTiles
 )
 $ErrorActionPreference = 'Stop'
 if ($Clip.Count -ne 1 -and $Clip.Count -ne $Tiles) {
@@ -45,6 +48,12 @@ $LogDirectory = (Resolve-Path -LiteralPath $LogDirectory).Path
 $log = Join-Path $LogDirectory ('tiles-' + [guid]::NewGuid().ToString() + '.log')
 $launchArgs = @('--play')
 if ($Maximized) { $launchArgs += '--maximized' }
+if ($CompareTiles) {
+    if ($CompareTiles[0] -eq $CompareTiles[1] -or ($CompareTiles | Where-Object { $_ -gt $Tiles })) {
+        throw 'Choose two different slots within the loaded tiles.'
+    }
+    $launchArgs += @('--compare-tiles', "$($CompareTiles[0])", "$($CompareTiles[1])")
+}
 for ($i = 0; $i -lt $Tiles; ++$i) {
     $path = $clipPaths[$i % $clipPaths.Count]
     $launchArgs += @('--slot', "$($i + 1)", ('"' + $path + '"'))
@@ -86,12 +95,13 @@ function Add-Sample($slot, $pts, $time, $route) {
     if ($time -lt 2.0) { return }
     if (!$slots.ContainsKey($slot)) {
         $slots[$slot] = @{
-            First = $time; Last = $time; Pts = $pts; Fallback = 0
+            First = $time; Last = $time; Pts = $pts; Fallback = 0; OtherRoute = 0
             Gaps = [Collections.Generic.List[double]]::new()
         }
     }
     $row = $slots[$slot]
     if ($route -eq 'fallback') { $row.Fallback++ }
+    if ($route -ne 'native') { $row.OtherRoute++ }
     if ($pts -ne $row.Pts) {
         $row.Gaps.Add(($time - $row.Last) * 1000)
         $row.Last = $time
@@ -143,9 +153,12 @@ foreach ($line in [IO.File]::ReadLines($log)) {
     }
 }
 Write-Output "Log: $log"
+if ($CompareTiles -and !(Select-String -LiteralPath $log -SimpleMatch "VCS_COMPARE_SELECTED $($CompareTiles[0]) $($CompareTiles[1])" -Quiet)) {
+    throw 'The requested compare borders were not selected.'
+}
 Get-Content -LiteralPath $log | Select-String -Pattern 'VCS_DECODER_POOL ' | Select-Object -ExpandProperty Line
 "Native preview texture allocations: $allocations"
-$belowMinimum = $false
+$violations = @()
 for ($slot = 0; $slot -lt $Tiles; ++$slot) {
     $row = $slots[$slot]
     if (!$row -or !$row.Gaps.Count -or $row.Last - $row.First -lt ($Seconds - 2) * 0.7) {
@@ -155,7 +168,13 @@ for ($slot = 0; $slot -lt $Tiles; ++$slot) {
     $gaps = @($row.Gaps | Sort-Object)
     $p95 = $gaps[[math]::Ceiling($gaps.Count * 0.95) - 1]
     'Tile {0}: {1:N2} distinct frames/s, P95 gap {2:N1} ms, longest gap {3:N1} ms, fallback presents {4}' -f ($slot + 1), $fps, $p95, $gaps[-1], $row.Fallback
-    if ($fps -lt $MinimumFps) { $belowMinimum = $true }
+    if ($fps -lt $MinimumFps) { $violations += "Tile $($slot + 1) missed $MinimumFps fps" }
+    if ($MaximumGapMs -gt 0 -and $gaps[-1] -gt $MaximumGapMs) {
+        $violations += "Tile $($slot + 1) exceeded the $MaximumGapMs ms gap limit"
+    }
+    if ($RequireNativeHdr -and $row.OtherRoute -gt 0) {
+        $violations += "Tile $($slot + 1) presented frames outside the native HDR preview path"
+    }
 }
 foreach ($stage in ($stageSamples.Keys | Sort-Object)) {
     $samples = @($stageSamples[$stage] | Sort-Object)
@@ -165,4 +184,4 @@ foreach ($stage in ($stageSamples.Keys | Sort-Object)) {
 if ($TraceContention) {
     'Max logged libplacebo lock wait: {0:N1} ms' -f $lockMax
 }
-if ($belowMinimum) { throw "A tile missed the $MinimumFps fps target" }
+if ($violations.Count -gt 0) { throw ($violations -join [Environment]::NewLine) }

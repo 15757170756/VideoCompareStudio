@@ -1289,9 +1289,9 @@ HRESULT D3D11VideoWidget::present(UINT interval, bool clearOnly)
         const float scRgbBorder[] = {0.54f, 0.08f, 0.095f, 1.f};
         const auto& color = surfaceMode_ == DisplayOutput::Hdr10 ? pqBorder
             : surfaceMode_ == DisplayOutput::ScRgb ? scRgbBorder : SdrComparisonBorder;
-        drawComparisonBorder(context_->immediateContext(), renderTargetView_.Get(),
-                             QRect(QPoint(), physicalClientSize()),
-                             qMax(1, qRound(2 * devicePixelRatioF())), color);
+        const std::array area{QRect(QPoint(), physicalClientSize())};
+        drawComparisonBorders(context_->immediateContext(), renderTargetView_.Get(),
+                              area, qMax(1, qRound(devicePixelRatioF())), color);
     }
     if (captureImage_) captureBackBuffer(*captureImage_);
     static const int traceMode = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT");

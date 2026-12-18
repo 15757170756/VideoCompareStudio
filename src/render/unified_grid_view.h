@@ -20,7 +20,7 @@ struct AVFrame;
 #include <memory>
 #include <wrl/client.h>
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_3.h>
 
 namespace vcs {
 
@@ -89,6 +89,7 @@ private:
 
 private:
     bool ensureSwapChain(const QSize& physical);
+    bool canSubmitFrame();
     QSize swapChainClientSize_;
     bool createRenderTarget();
     bool ensureTexture(int slot, const QImage& image);
@@ -109,6 +110,11 @@ private:
     QByteArray bufferedPresentTrace_;
     unsigned dxgiBusyPresents_ = 0;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
+    struct CloseEvent { void operator()(HANDLE h) const { CloseHandle(h); } };
+    std::unique_ptr<void, CloseEvent> frameReady_;
+    UINT chainFlags_ = 0;
+    bool frameReserved_ = false;
+    QElapsedTimer frameWait_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> renderTargetView_;
     std::array<QImage, 8> images_;
     // A COM texture reference does not pin its decoder-pool slice.
