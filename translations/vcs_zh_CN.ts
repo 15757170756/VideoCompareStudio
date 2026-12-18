@@ -228,12 +228,12 @@
             <translation>每组文件数</translation>
         </message>
         <message>
-            <source>Fill</source>
-            <translation>填满画面</translation>
+            <source>Crop to fill</source>
+            <translation>裁切填满</translation>
         </message>
         <message>
-            <source>Fill each tile by cropping instead of letterboxing</source>
-            <translation>裁切画面边缘来填满画格</translation>
+            <source>Off: fit the entire frame. On: keep aspect ratio and crop the edges to fill each tile.</source>
+            <translation>关闭时等比显示完整画面，可能留黑边。开启时等比放大并裁掉超出画格的边缘。</translation>
         </message>
         <message>
             <source>Folder or comparison JSON path</source>

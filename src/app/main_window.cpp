@@ -253,13 +253,13 @@ void MainWindow::buildUi()
     mediaToggle_ = makeToggle(uiText("Media"), true);
     inspectorToggle_ = makeToggle(uiText("Inspector"), inspectorEnabled_);
     timelineToggle_ = makeToggle(uiText("Timeline"), true);
-    fillToggle_ = new QToolButton(topBar_);
-    fillToggle_->setText(uiText("Fill"));
-    fillToggle_->setCheckable(true);
-    fillToggle_->setToolTip(uiText("Fill each tile by cropping instead of letterboxing"));
-    topLayout->addWidget(fillToggle_);
-    connect(fillToggle_, &QToolButton::clicked, this, [this] { fillChosen_ = true; });
-    connect(fillToggle_, &QToolButton::toggled, this, [this](bool on) {
+    // Never change framing when a probe completes or a comparison group changes.
+    auto* fillToggle = new QToolButton(topBar_);
+    fillToggle->setText(uiText("Crop to fill"));
+    fillToggle->setCheckable(true);
+    fillToggle->setToolTip(uiText("Off: fit the entire frame. On: keep aspect ratio and crop the edges to fill each tile."));
+    topLayout->addWidget(fillToggle);
+    connect(fillToggle, &QToolButton::toggled, this, [this](bool on) {
         if (videoGrid_) {
             videoGrid_->setFillMode(on);
         }
@@ -1757,7 +1757,6 @@ void MainWindow::refreshMediaViews()
 {
     updateCompareSelection();
     videoGrid_->setActiveTileCount(activeSlotCount_);
-    updateDefaultFill();
 
     QVector<QPair<int, MediaMetadata>> sources;
     for (int slot = 0; slot < MaxSources; ++slot) {
@@ -1790,16 +1789,6 @@ void MainWindow::refreshMediaViews()
         }
     }
     updatePlaybackDuration();
-}
-
-void MainWindow::updateDefaultFill()
-{
-    if (fillChosen_) return;
-    int visibleSources = 0;
-    for (int slot = 0; slot < activeSlotCount_; ++slot) {
-        if (slotHasMedia(slot)) ++visibleSources;
-    }
-    fillToggle_->setChecked(visibleSources > 1 && compareMode_ == static_cast<int>(CompareMode::Grid));
 }
 
 int MainWindow::gridCadenceAnchor() const
@@ -1910,7 +1899,6 @@ void MainWindow::onCompareSettingsChanged(
         updateUnifiedTile(referenceSlot_, currentFrames_[referenceSlot_]);
     }
     compareMode_ = mode;
-    if (modeChanged) updateDefaultFill();
     referenceSlot_ = newReference;
     targetSlot_ = newTarget;
     if (pairChanged) {
