@@ -112,7 +112,7 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
                                                              target->view.GetAddressOf()))) return {};
             if (idle != previewTargets_.end()) displaced = std::exchange(*idle, target);
             else previewTargets_.push_back(target);
-            if (traceMode) qInfo("VCS_NATIVE_TARGET_ALLOC %ux%u", width, height);
+            if (traceMode || tracePlaybackStages()) qInfo("VCS_NATIVE_TARGET_ALLOC %ux%u", width, height);
         }
     }
     if (trace) timer.restart();
@@ -145,7 +145,7 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
                 if (FAILED(device_->CreateTexture2D(&sourceDesc, nullptr, replacement.GetAddressOf()))) return {};
                 vcs_placebo_d3d11_release_input(nativeHdrPreview_, &input);
                 sampleableCopy = std::move(replacement);
-                if (traceMode) qInfo("VCS_HDR_GPU_COPY_ALLOC %ux%u", sourceDesc.Width, sourceDesc.Height);
+                if (traceMode || tracePlaybackStages()) qInfo("VCS_HDR_GPU_COPY_ALLOC %ux%u", sourceDesc.Width, sourceDesc.Height);
             }
             // The renderer and decoder serialize commands on the same context.
             // Reuse one sampleable texture per decoder and retain frame side data.

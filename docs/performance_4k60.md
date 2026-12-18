@@ -1,5 +1,49 @@
 # 8 × 4K60 Playback Stress Report
 
+## Portable release check
+
+Run `scripts/validate_portable_release.ps1 -DolbyVision4k60Clip <path>`
+with a clean Release build and the exact executable to be distributed.
+The check runs CTest followed by four 30-second playback runs of the
+same DJI Dolby Vision P8.4 clip. It alternates between no selection and
+selecting tiles 1 and 3. Each tile must sustain 59 distinct frames/s or
+more through the sample window, stay under the 100 ms maximum gap and
+use the native HDR-to-SDR preview. The script leaves the logs in
+`out/release-validation`. Run detailed tracing separately because its
+logging affects playback throughput.
+
+Alternating 15-second runs on the RTX 4060 Ti returned 58.26 and 58.91
+fps for preview.2, and 59.61 and 59.69 fps for preview.3. The current
+diagnostics build ran at 59.36 fps without detailed stage logging and
+46.66–47.33 fps with it in separate 12-second passes. These measurements
+cannot establish the cause of the user's earlier slow run on another system.
+
+With one-pixel comparison borders, the rectangle-clear implementation
+delivered 59.92 and 60.00 fps without selection and 57.78 and 57.08 fps
+with two selected tiles. After changing the unified renderer to draw the
+borders as thin GPU rectangles, a second four-run check delivered
+58.72 and 59.25 fps without selection and 59.38 and 59.51 fps with
+two selected tiles. The longest gap in those final runs was 39.1 ms.
+The final build passed all 31 functional tests and failed the playback
+gate on the first no-selection run.
+
+## Follow-up on shared-context stalls
+
+In a 13-second four-stream DJI P8.4 run on RTX 4060 Ti, the current and
+previous builds both presented about 12.5 distinct frames/s per tile.
+The DXGI Present call was around 0.1 ms at P95. In the current build,
+logged waits of at least 3 ms had P95 values of 65 ms for decoding and
+66 ms for tone mapping. The compositor took about 154 ms at P95 to
+acquire the context after a rejected attempt. These values come from the
+instrumented run and describe its selected samples.
+
+The same run held 740–742 MiB of resident process memory, around 2,823 MiB
+of dedicated GPU memory and 261 MiB of shared GPU memory over three
+samples. Each decoder logged 26 padded P010 surfaces at 3840×2176.
+Four such pools represent about 2,486 MiB before driver padding and other
+resources. The short run cannot establish long-term allocation behavior.
+The Intel system still needs its own adapter, queue and budget trace.
+
 ## Four-source HDR preview
 
 On RTX 4060 Ti with the native D3D11 libplacebo Release build, four independent

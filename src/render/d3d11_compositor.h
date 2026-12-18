@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include <QRect>
 #include <QString>
 
@@ -84,6 +86,8 @@ public:
         int y,
         int width,
         int height);
+    bool drawBorders(ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
+                     const QSize& size, const D3D11_RECT* edges, UINT count);
 
     bool compose(
         ID3D11DeviceContext* context,
@@ -98,6 +102,7 @@ public:
 
 private:
     bool createShaders(QString* error);
+    bool createBorderShaders();
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader_;
@@ -110,6 +115,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> gridConstants_;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> borderVertexShader_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> borderPixelShader_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> borderConstants_;
+    std::array<std::array<float, 4>, 8> normalizedBorders_{};
 };
 
 } // namespace vcs

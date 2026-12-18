@@ -46,6 +46,7 @@
 - Keep functions small and document non-obvious timing/color conversions.
 
 ## Build and test
+- After code changes, run the functional suite and the four-stream 4K60 Dolby Vision P8.4 playback check on the current Release binary. Use `scripts/validate_portable_release.ps1` with the test clip and a portable folder containing that exact binary. It alternates between ordinary playback and playback with two comparison borders. Treat a failed check as a release blocker and retain the log.
 - Configure:
   `cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DQt6_DIR="<Qt6 cmake package dir>" -DFFMPEG_ROOT="<FFmpeg root>"`
 - Build:

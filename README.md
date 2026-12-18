@@ -34,6 +34,14 @@ VideoCompare Studio 是一款 Windows 桌面视频对比工具。它可以在一
 - 差异预览可用于定位画面差异。HDR 预览的差异指标基于映射后的画面。
 - 当前比较导出为 SDR MP4，逐帧导出速度与实时播放速度不同。
 
+## 记录播放卡顿或卡死
+
+在便携版目录的 PowerShell 中运行 `.\VideoCompareStudio.exe --diagnostics`，然后打开素材复现。日志保存在 `%LOCALAPPDATA%\VideoCompareStudio\logs`，文件名包含启动时间和进程编号。每次诊断最多保留两段日志。
+
+- `VCS_ADAPTER` 记录实际使用的显卡，`VCS_DECODER` 和 `VCS_DECODER_POOL` 记录解码方式和硬解纹理池。
+- `VCS_MEMORY` 以字节记录进程内存、GPU 本地和非本地内存的用量与预算。`-1` 表示无法采集。
+- `VCS_STAGE` 中的阶段耗时以微秒记录，涵盖解码、共享锁等待、合成和 DXGI 呈现。`VCS_UI_STALL` 记录界面未响应的时长及最后进入的阶段。
+
 ## 源码构建
 
 需要 Windows 10/11 x64、Visual Studio 2022 的 C++ 桌面开发工具、CMake 3.24+、Qt 6 MSVC x64（Widgets、Concurrent、LinguistTools），以及含头文件、导入库和 DLL 的 FFmpeg x64 发行包。HDR 预览需要 FFmpeg 提供 libplacebo 滤镜。原生 D3D11/libplacebo 为可选构建，配置和便携打包步骤见 [英文文档](README.en.md)。

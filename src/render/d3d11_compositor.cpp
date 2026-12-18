@@ -95,6 +95,23 @@ VSOutput VSMain(uint vertexId : SV_VertexID) {
     return output;
 }
 
+cbuffer BorderParams : register(b2) {
+    float4 edgeRects[8];
+};
+
+float4 VSBorder(uint vertex : SV_VertexID, uint edge : SV_InstanceID) : SV_POSITION {
+    const float2 corner[6] = {
+        float2(0, 0), float2(1, 0), float2(0, 1),
+        float2(0, 1), float2(1, 0), float2(1, 1)
+    };
+    float2 p = lerp(edgeRects[edge].xy, edgeRects[edge].zw, corner[vertex]);
+    return float4(2 * p.x - 1, 1 - 2 * p.y, 0, 1);
+}
+
+float4 PSBorder() : SV_TARGET {
+    return float4(0.76, 0.31, 0.34, 1);
+}
+
 float3 Nv12ToRgb(float y, float2 uv) {
     const float yy = (y - 16.0 / 255.0) * (255.0 / 219.0);
     const float u = (uv.x - 128.0 / 255.0) * (255.0 / 224.0);
@@ -315,8 +332,57 @@ bool D3D11Compositor::createShaders(QString* error)
     }
     D3D11_BUFFER_DESC gridDescription = constantDescription;
     gridDescription.ByteWidth = 32;
-    return SUCCEEDED(device_->CreateBuffer(
-        &gridDescription, nullptr, gridConstants_.GetAddressOf()));
+    if (FAILED(device_->CreateBuffer(&gridDescription, nullptr, gridConstants_.GetAddressOf()))) return false;
+    if (!createBorderShaders()) qWarning("Video comparison border shaders unavailable; using rectangle clears");
+    return true;
+}
+
+bool D3D11Compositor::createBorderShaders()
+{
+    Microsoft::WRL::ComPtr<ID3DBlob> vertex, pixel;
+    const UINT flags = D3DCOMPILE_ENABLE_STRICTNESS;
+    if (FAILED(D3DCompile(kCompositorShader, sizeof(kCompositorShader) - 1, nullptr,
+                          nullptr, nullptr, "VSBorder", "vs_4_0", flags, 0, vertex.GetAddressOf(), nullptr))
+        || FAILED(D3DCompile(kCompositorShader, sizeof(kCompositorShader) - 1, nullptr,
+                             nullptr, nullptr, "PSBorder", "ps_4_0", flags, 0, pixel.GetAddressOf(), nullptr))
+        || FAILED(device_->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(),
+                                              nullptr, borderVertexShader_.ReleaseAndGetAddressOf()))
+        || FAILED(device_->CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(),
+                                             nullptr, borderPixelShader_.ReleaseAndGetAddressOf()))) return false;
+    D3D11_BUFFER_DESC description{};
+    description.ByteWidth = sizeof(normalizedBorders_);
+    description.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(device_->CreateBuffer(&description, nullptr, borderConstants_.GetAddressOf()))) return false;
+    normalizedBorders_ = {};
+    return true;
+}
+
+bool D3D11Compositor::drawBorders(
+    ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
+    const QSize& size, const D3D11_RECT* edges, UINT count)
+{
+    if (size.isEmpty() || count == 0 || count > normalizedBorders_.size()) return false;
+    if (!borderConstants_) return false;
+    decltype(normalizedBorders_) normalized{};
+    const float w = static_cast<float>(size.width()), h = static_cast<float>(size.height());
+    for (UINT edge = 0; edge < count; ++edge) {
+        const auto& rect = edges[edge];
+        normalized[edge] = {rect.left / w, rect.top / h, rect.right / w, rect.bottom / h};
+    }
+    if (normalized != normalizedBorders_) {
+        context->UpdateSubresource(borderConstants_.Get(), 0, nullptr, normalized.data(), 0, 0);
+        normalizedBorders_ = normalized;
+    }
+    D3D11_VIEWPORT viewport{0.f, 0.f, w, h, 0.f, 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
+    bindTriangleRasterizer(context);
+    context->VSSetShader(borderVertexShader_.Get(), nullptr, 0);
+    context->VSSetConstantBuffers(2, 1, borderConstants_.GetAddressOf());
+    context->PSSetShader(borderPixelShader_.Get(), nullptr, 0);
+    context->DrawInstanced(6, count, 0, 0);
+    return true;
 }
 
 bool D3D11Compositor::drawOverlay(

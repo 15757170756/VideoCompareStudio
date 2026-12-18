@@ -161,6 +161,7 @@ private:
     bool overlayEnabled_ = true;
     bool playbackActive_ = false;
     bool presentRetryPending_ = false;
+    QElapsedTimer contextRetryTimer_;
     double mediaFrameRate_ = 0.0;
     bool mediaVariableFrameRate_ = false;
 

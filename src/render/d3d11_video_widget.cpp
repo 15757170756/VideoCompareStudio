@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 
 #include "render/d3d11_context.h"
+#include "render/playback_trace.h"
 
 #include <QPaintEvent>
 #include <QPainter>
@@ -320,6 +321,7 @@ QPaintEngine* D3D11VideoWidget::paintEngine() const
 
 void D3D11VideoWidget::paintEvent(QPaintEvent*)
 {
+    const GuiPlaybackStage stage("tile_draw");
     if (!context_ || !context_->isInitialized()) {
         QPainter painter(this);
         painter.fillRect(rect(), QColor(14, 17, 22));
@@ -347,13 +349,31 @@ void D3D11VideoWidget::paintEvent(QPaintEvent*)
         return;
     }
 
-    ++frameCount_;
     // FFmpeg D3D11VA decode and the video processor share the immediate context.
     // The same recursive mutex is registered as FFmpeg's D3D11VA lock callback.
     static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
     QElapsedTimer lockWait;
     if (trace && currentFrame_ && currentFrame_->nativeSdrPreview) lockWait.start();
-    std::lock_guard<std::recursive_mutex> contextLock(context_->immediateContextMutex());
+    std::unique_lock<std::recursive_mutex> contextLock(context_->immediateContextMutex(), std::defer_lock);
+    if (captureImage_) {
+        contextLock.lock();
+    } else if (!contextLock.try_lock()) {
+        if (tracePlaybackStages() && !contextRetryTimer_.isValid()) contextRetryTimer_.start();
+        if (!presentRetryPending_) {
+            presentRetryPending_ = true;
+            QTimer::singleShot(8, this, [this] {
+                presentRetryPending_ = false;
+                if (isVisible()) update();
+            });
+        }
+        return;
+    }
+    ++frameCount_;
+    if (contextRetryTimer_.isValid()) {
+        qInfo("VCS_STAGE tile_context_retry %c %lld", labelSlot_.toLatin1(),
+              static_cast<long long>(contextRetryTimer_.nsecsElapsed() / 1000));
+        contextRetryTimer_.invalidate();
+    }
     if (lockWait.isValid()) {
         qInfo("VCS_CONTEXT_WAIT %lld", static_cast<long long>(lockWait.nsecsElapsed() / 1000));
     }
@@ -1273,20 +1293,30 @@ HRESULT D3D11VideoWidget::present(UINT interval)
         const float scRgbBorder[] = {0.54f, 0.08f, 0.095f, 1.f};
         const auto& color = surfaceMode_ == DisplayOutput::Hdr10 ? pqBorder
             : surfaceMode_ == DisplayOutput::ScRgb ? scRgbBorder : SdrComparisonBorder;
-        drawComparisonBorder(context_->immediateContext(), renderTargetView_.Get(),
-                             QRect(QPoint(), physicalClientSize()),
-                             qMax(1, qRound(2 * devicePixelRatioF())), color);
+        const std::array area{QRect(QPoint(), physicalClientSize())};
+        drawComparisonBorders(context_->immediateContext(), renderTargetView_.Get(),
+                              area, qMax(1, qRound(devicePixelRatioF())), color);
     }
     if (captureImage_) captureBackBuffer(*captureImage_);
     static const int traceMode = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT");
     const bool trace = traceMode == 1;
     QElapsedTimer timer;
-    if (trace) timer.start();
+    if (trace || tracePlaybackStages()) timer.start();
     // Never block the UI thread inside the shared context lock. With several
     // flip-model chains a blocking Present can stall decoding for a whole
     // vblank each. While paused, a busy swap chain needs a repaint because
     // there may be no next video frame to trigger one.
-    HRESULT result = swapChain_->Present(interval, DXGI_PRESENT_DO_NOT_WAIT);
+    HRESULT result = [&] {
+        const GuiPlaybackStage stage("tile_present");
+        return swapChain_->Present(interval, DXGI_PRESENT_DO_NOT_WAIT);
+    }();
+    if (tracePlaybackStages()) {
+        const auto presentUs = timer.nsecsElapsed() / 1000;
+        if (presentUs >= 5000 || FAILED(result)) {
+            qInfo("VCS_STAGE tile_present %c %lld 0x%08lx", labelSlot_.toLatin1(),
+                  static_cast<long long>(presentUs), result);
+        }
+    }
     if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
         if (!playbackActive_ && !presentRetryPending_) {
             presentRetryPending_ = true;

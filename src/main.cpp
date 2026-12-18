@@ -2,21 +2,78 @@
 #include "export/video_exporter.h"
 #include "media/ffmpeg_runtime.h"
 #include "render/d3d11_context.h"
+#include "render/playback_trace.h"
 
 #include <QApplication>
 #include <QFileInfo>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QIcon>
 #include <QPair>
 #include <QStringList>
 #include <QTextStream>
 #include <QTranslator>
+#include <QTimer>
 #include <QVector>
 
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <thread>
+#include <chrono>
+#include <dxgi1_4.h>
+#include <psapi.h>
 
 namespace {
+
+QFile diagnosticFile;
+std::mutex diagnosticFileMutex;
+
+void writeDiagnostics(QtMsgType, const QMessageLogContext&, const QString& message)
+{
+    const auto line = QDateTime::currentDateTime().toString(Qt::ISODateWithMs).toUtf8()
+        + ' ' + message.toUtf8() + '\n';
+    const std::lock_guard lock(diagnosticFileMutex);
+    if (diagnosticFile.size() >= 16 * 1024 * 1024) {
+        const auto name = diagnosticFile.fileName();
+        diagnosticFile.close();
+        QFile::remove(name + QStringLiteral(".previous"));
+        diagnosticFile.rename(name + QStringLiteral(".previous"));
+        diagnosticFile.setFileName(name);
+        if (!diagnosticFile.open(QIODevice::WriteOnly | QIODevice::Append)) return;
+    }
+    diagnosticFile.write(line);
+    diagnosticFile.flush();
+}
+
+void startDiagnostics()
+{
+    const QDir directory(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/VideoCompareStudio/logs"));
+    if (!directory.mkpath(QStringLiteral("."))) return;
+    diagnosticFile.setFileName(directory.filePath(
+        QStringLiteral("playback-%1-%2.log")
+            .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")))
+            .arg(QCoreApplication::applicationPid())));
+    if (!diagnosticFile.open(QIODevice::WriteOnly | QIODevice::Append)) return;
+    qputenv("VCS_TRACE_STAGES", "1");
+    qInstallMessageHandler(writeDiagnostics);
+}
+
+void logMemory(IDXGIAdapter3* adapter)
+{
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    const bool processAvailable = K32GetProcessMemoryInfo(GetCurrentProcess(),
+        reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+    DXGI_QUERY_VIDEO_MEMORY_INFO local{}, nonLocal{};
+    const bool localAvailable = adapter && SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local));
+    const bool nonLocalAvailable = adapter && SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonLocal));
+    const auto bytes = [](bool available, quint64 value) { return available ? static_cast<qint64>(value) : -1; };
+    qInfo().noquote() << "VCS_MEMORY bytes resident/private"
+        << bytes(processAvailable, memory.WorkingSetSize) << bytes(processAvailable, memory.PrivateUsage)
+        << "local_usage/budget" << bytes(localAvailable, local.CurrentUsage) << bytes(localAvailable, local.Budget)
+        << "nonlocal_usage/budget" << bytes(nonLocalAvailable, nonLocal.CurrentUsage) << bytes(nonLocalAvailable, nonLocal.Budget);
+}
 
 bool readArgumentValue(
     const QStringList& arguments, int& index, QString& value)
@@ -53,6 +110,8 @@ int main(int argc, char* argv[])
         app = std::move(gui);
     }
     QCoreApplication::setApplicationName("VideoCompare Studio");
+    const bool diagnostics = !headless && QCoreApplication::arguments().contains(QStringLiteral("--diagnostics"));
+    if (diagnostics) startDiagnostics();
     QCoreApplication::setOrganizationName("VideoCompareStudio");
 
     vcs::FFmpegRuntime ffmpeg;
@@ -70,6 +129,7 @@ int main(int argc, char* argv[])
     bool startMaximized = false;
     int hdrOutputMode = 0;
     int compareMode = -1;
+    std::optional<std::array<int, 2>> compareTiles;
     QStringList startupFiles;
     QVector<QPair<int, QString>> slotLoads;
 
@@ -92,6 +152,20 @@ int main(int argc, char* argv[])
     const QStringList arguments = QCoreApplication::arguments();
     for (int index = 1; index < arguments.size(); ++index) {
         const QString argument = arguments[index];
+        if (argument == QStringLiteral("--compare-tiles")) {
+            QString first, second;
+            if (!readArgumentValue(arguments, index, first) || !readArgumentValue(arguments, index, second)) {
+                argumentError = QStringLiteral("--compare-tiles expects two source numbers (1–8).");
+                break;
+            }
+            const int a = first.toInt(), b = second.toInt();
+            if (a < 1 || a > 8 || b < 1 || b > 8 || a == b) {
+                argumentError = QStringLiteral("--compare-tiles expects two different source numbers (1–8).");
+                break;
+            }
+            compareTiles = std::array{a - 1, b - 1};
+            continue;
+        }
         if (argument == QStringLiteral("--hdr-output") && index + 1 < arguments.size()) {
             const QString value = arguments[++index].toLower();
             if (value == QStringLiteral("hdr10")) {
@@ -258,6 +332,47 @@ int main(int argc, char* argv[])
     }
     vcs::D3D11Context d3d11;
     d3d11.initialize();
+    using namespace std::chrono;
+    std::atomic<steady_clock::time_point> heartbeat{steady_clock::now()};
+    QTimer heartbeatTimer;
+    std::jthread watchdog;
+    if (diagnostics && diagnosticFile.isOpen()) {
+        Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+        Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
+        DXGI_ADAPTER_DESC description{};
+        if (d3d11.device() && SUCCEEDED(d3d11.device()->QueryInterface(IID_PPV_ARGS(dxgiDevice.GetAddressOf())))
+            && SUCCEEDED(dxgiDevice->GetAdapter(adapter.GetAddressOf()))) {
+            adapter.As(&adapter3);
+            adapter->GetDesc(&description);
+        }
+        qInfo().noquote() << "VCS_ADAPTER" << QString::fromWCharArray(description.Description)
+            << Qt::hex << d3d11.adapterVendorId() << d3d11.adapterDeviceId()
+            << "feature_level" << d3d11.featureLevel();
+        QObject::connect(&heartbeatTimer, &QTimer::timeout, [&, adapter3, samples = 0]() mutable {
+            heartbeat.store(steady_clock::now());
+            if (samples == 0 || samples >= 20) {
+                std::unique_lock lock(d3d11.immediateContextMutex(), std::try_to_lock);
+                if (lock.owns_lock()) {
+                    const vcs::GuiPlaybackStage stage("dxgi_memory_query");
+                    logMemory(adapter3.Get());
+                    samples = 0;
+                }
+            }
+            ++samples;
+        });
+        heartbeatTimer.start(250);
+        watchdog = std::jthread([&heartbeat](std::stop_token stop) {
+            while (!stop.stop_requested()) {
+                const auto gap = duration_cast<milliseconds>(steady_clock::now() - heartbeat.load()).count();
+                if (gap >= 1500) {
+                    qWarning("VCS_UI_STALL age_ms=%lld stage=%s",
+                             static_cast<long long>(gap), vcs::guiPlaybackStage.load());
+                }
+                std::this_thread::sleep_for(seconds(1));
+            }
+        });
+    }
     vcs::MainWindow window(ffmpeg.versionString(), ffmpegReady, &d3d11);
     {
         if (startMaximized) window.showMaximized();
@@ -265,6 +380,7 @@ int main(int argc, char* argv[])
         if (hdrOutputMode > 0) {
             window.setHdrOutputMode(hdrOutputMode);
         }
+        if (compareTiles) window.setStartupCompareTiles((*compareTiles)[0], (*compareTiles)[1]);
         window.openMediaFiles(startupFiles);
         if (compareMode >= 0) {
             window.setCompareMode(compareMode);

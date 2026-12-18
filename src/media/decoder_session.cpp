@@ -544,6 +544,10 @@ bool DecoderSession::openDecoder(bool hardware)
 
     activeModeValue_.store(static_cast<int>(hardware
         ? DecodeMode::HardwareD3D11VA : DecodeMode::Software));
+    if (tracePlaybackStages()) {
+        qInfo().noquote() << "VCS_DECODER" << (hardware ? "d3d11va_requested" : "software")
+            << metadata_.codecName << metadata_.width << metadata_.height << metadata_.frameRate;
+    }
     demuxEof_ = false;
     decoderEofSent_ = false;
     decodedPending_.clear();
@@ -925,7 +929,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     if (!ownedFrame) {
         return true;
     }
-    static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") != 0;
+    static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") != 0 || tracePlaybackStages();
     if (trace && frameIndex_ == 0 && rawFrame->format == AV_PIX_FMT_D3D11 && rawFrame->data[0]) {
         D3D11_TEXTURE2D_DESC desc{};
         reinterpret_cast<ID3D11Texture2D*>(rawFrame->data[0])->GetDesc(&desc);

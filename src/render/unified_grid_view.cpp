@@ -591,6 +591,7 @@ void UnifiedGridView::presentVideoFrames()
 
 void UnifiedGridView::presentGrid()
 {
+    const GuiPlaybackStage guiStage("unified_draw");
     RECT client{};
     if (!GetClientRect(reinterpret_cast<HWND>(winId()), &client)) return;
     const QSize physical(client.right - client.left, client.bottom - client.top);
@@ -770,23 +771,39 @@ void UnifiedGridView::presentGrid()
     }
 
     drawHudLabels(columns, rows);
+    std::array<QRect, 2> borderAreas{};
+    std::size_t borderCount = 0;
     for (const int slot : compareSelection_) {
         if (slot < 0 || slot >= tileCount_ || (soloTile_ >= 0 && soloTile_ != slot)) continue;
-        const QRect cell = D3D11Compositor::gridCellRect(swapChainClientSize_, columns, rows,
-                                                        soloTile_ >= 0 ? 0 : slot);
-        drawComparisonBorder(context_->immediateContext(), renderTargetView_.Get(), cell,
-                             qMax(1, qRound(2 * devicePixelRatioF())), SdrComparisonBorder);
+        borderAreas[borderCount++] = D3D11Compositor::gridCellRect(swapChainClientSize_, columns, rows,
+                                                                 soloTile_ >= 0 ? 0 : slot);
+    }
+    if (borderCount != 0) {
+        const auto edges = comparisonBorderEdges(std::span(borderAreas).first(borderCount),
+                                                  qMax(1, qRound(devicePixelRatioF())));
+        if (edges.count && !compositor_.drawBorders(context_->immediateContext(), renderTargetView_.Get(),
+                                                   swapChainClientSize_, edges.rects.data(), edges.count)) {
+            drawComparisonBorders(context_->immediateContext(), renderTargetView_.Get(),
+                                  std::span(borderAreas).first(borderCount),
+                                  qMax(1, qRound(devicePixelRatioF())), SdrComparisonBorder);
+        }
     }
 
     {
         static const int trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT");
+        const auto composeUs = tracePlaybackStages() ? composeTimer.nsecsElapsed() / 1000 : 0;
         QElapsedTimer timer;
-        if (trace) timer.start();
-        const HRESULT presentResult = swapChain_->Present(1, DXGI_PRESENT_DO_NOT_WAIT);
-        const auto presentUs = trace ? timer.nsecsElapsed() / 1000 : 0;
+        if (trace || tracePlaybackStages()) timer.start();
+        const auto presentResult = [&] {
+            const GuiPlaybackStage stage("unified_present");
+            return swapChain_->Present(1, DXGI_PRESENT_DO_NOT_WAIT);
+        }();
+        const auto presentUs = timer.isValid() ? timer.nsecsElapsed() / 1000 : 0;
         lock.unlock();
         if (tracePlaybackStages()) {
-            const auto composeUs = composeTimer.nsecsElapsed() / 1000;
+            if (presentUs >= 5000 || (FAILED(presentResult) && presentResult != DXGI_ERROR_WAS_STILL_DRAWING)) {
+                qInfo("VCS_STAGE dxgi_present %lld 0x%08lx", static_cast<long long>(presentUs), presentResult);
+            }
             if (presentResult == DXGI_ERROR_WAS_STILL_DRAWING) ++dxgiBusyPresents_;
             if (contextUs >= 3000 || composeUs >= 5000 || dxgiBusyPresents_ >= 3) {
                 qInfo("VCS_STAGE compose %lld %lld %u",
