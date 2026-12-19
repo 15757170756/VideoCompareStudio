@@ -25,6 +25,7 @@ struct VcsPlaceboPlanes {
 };
 
 struct VcsPlaceboInput {
+    pl_tex upload[4];
     ID3D11Texture2D *texture;
     D3D11_TEXTURE2D_DESC description;
     struct VcsPlaceboPlanes planes[];
@@ -38,6 +39,7 @@ void vcs_placebo_d3d11_release_input(struct VcsPlaceboD3D11 *bridge, struct VcsP
 {
     if (!input || !*input) return;
     struct VcsPlaceboInput *cached = *input;
+    for (int i = 0; i < 4; ++i) pl_tex_destroy(bridge->d3d->gpu, &cached->upload[i]);
     for (unsigned slice = 0; slice < cached->description.ArraySize; ++slice) {
         pl_tex_destroy(bridge->d3d->gpu, &cached->planes[slice].uv);
         pl_tex_destroy(bridge->d3d->gpu, &cached->planes[slice].y);
@@ -74,6 +76,82 @@ void vcs_placebo_d3d11_destroy(struct VcsPlaceboD3D11 *bridge)
     free(bridge);
 }
 
+static bool render_mapped(struct VcsPlaceboD3D11 *bridge, const AVFrame *frame,
+                          struct pl_frame src, pl_tex target, bool use_authored_curve,
+                          bool use_vivid_statistics, int tone_map_mode, bool use_reference_sdr,
+                          VcsHdrDecision *decision)
+{
+    pl_gpu gpu = bridge->d3d->gpu;
+    VcsHdrMetadataUse metadata_used = VCS_HDR_METADATA_NONE;
+    struct pl_frame out = {
+        .num_planes = 1,
+        .planes = {{.texture = target, .components = 4, .component_mapping = {0, 1, 2, 3}}},
+        .repr = pl_color_repr_rgb, .color = pl_color_space_srgb,
+    };
+    struct pl_render_params params = pl_render_default_params;
+    struct pl_color_map_params colors = pl_color_map_default_params;
+    switch (tone_map_mode) {
+    case 2:
+    case VCS_HDR_TONE_HLG_SDR:
+    case VCS_HDR_TONE_P84_SDR: colors.tone_mapping_function = &pl_tone_map_bt2446a; break;
+    case 3: colors.tone_mapping_function = &pl_tone_map_hable; break;
+    case 4: colors.tone_mapping_function = &pl_tone_map_mobius; break;
+    default: colors.tone_mapping_function = &pl_tone_map_bt2390; break;
+    }
+    struct pl_color_adjustment adjustment = pl_color_adjustment_neutral;
+    if (use_reference_sdr) {
+        // Match mpv gpu-next's equalizer for gamma -18 and saturation -8.
+        adjustment.gamma = powf(8.0f, -0.18f);
+        adjustment.saturation = 0.92f;
+        params.color_adjustment = &adjustment;
+        colors.tone_mapping_function = &pl_tone_map_bt2446a;
+    } else if (vcs_hdr_sdr_gamma(tone_map_mode) != 1.0f) {
+        adjustment.gamma = vcs_hdr_sdr_gamma(tone_map_mode);
+        params.color_adjustment = &adjustment;
+    }
+    struct pl_dovi_metadata dovi = {0};
+    const bool use_dynamic = !use_reference_sdr && !decision->fixed_sdr;
+    const AVFrameSideData *rpu = vcs_hdr_side_data(frame, AV_FRAME_DATA_DOVI_METADATA, sizeof(AVDOVIMetadata));
+    const AVFrameSideData *plus = vcs_hdr_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS, sizeof(AVDynamicHDRPlus));
+    const AVFrameSideData *vivid = vcs_hdr_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_VIVID, sizeof(AVDynamicHDRVivid));
+    if (use_dynamic && rpu) {
+        metadata_used = VCS_HDR_METADATA_DOLBY_VISION;
+        pl_map_avdovi_metadata(&src.color, &src.repr, &dovi, (const AVDOVIMetadata *) rpu->data);
+    } else if (use_dynamic && plus && frame->color_trc == AVCOL_TRC_SMPTE2084 &&
+               vcs_map_hdr10plus_scene((const AVDynamicHDRPlus *) plus->data, &src.color.hdr)) {
+        colors.metadata = PL_HDR_METADATA_HDR10PLUS;
+        metadata_used = VCS_HDR_METADATA_HDR10PLUS_SCENE;
+        if (tone_map_mode <= 1 && use_authored_curve &&
+            vcs_map_hdr10plus_curve((const AVDynamicHDRPlus *) plus->data, &src.color.hdr)) {
+            colors.tone_mapping_function = &pl_tone_map_st2094_40;
+            metadata_used = VCS_HDR_METADATA_HDR10PLUS_CURVE;
+        }
+    } else if (use_dynamic && use_vivid_statistics && vivid &&
+               vcs_map_cuva_statistics((const AVDynamicHDRVivid *) vivid->data, &src.color.hdr)) {
+        metadata_used = VCS_HDR_METADATA_CUVA_STATISTICS;
+        // Despite the enum name this selects generic scene_max/scene_avg
+        // luminance fields; no HDR10+ nor CUVA authored curve is used.
+        colors.metadata = PL_HDR_METADATA_HDR10PLUS;
+    }
+    params.color_map_params = &colors;
+    // Direct bilinear plane sampling avoids full-raster intermediate
+    // passes. Keep the standard filters for native pixels and ROI.
+    if (bridge->vivid_viewport && metadata_used == VCS_HDR_METADATA_CUVA_STATISTICS &&
+        target->params.w < frame->width && target->params.h < frame->height) {
+        params.upscaler = NULL;
+        params.downscaler = NULL;
+    }
+    // A renderer is shared across sources; do not carry peak history between them.
+    params.peak_detect_params = NULL;
+    bool ok = pl_render_image(bridge->renderer, &src, &out, &params);
+    // The decoder, mapper and compositor enqueue onto the same immediate
+    // context. Resource references and slice reuse are ordered there, so
+    // an explicit driver Flush per decoded frame is unnecessary.
+    ok = ok && !pl_gpu_is_failed(gpu);
+    if (ok) decision->metadata = metadata_used;
+    return ok;
+}
+
 static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput **cache, const AVFrame *frame,
                          pl_tex target, bool use_authored_curve, bool use_vivid_statistics,
                          int tone_map_mode, bool use_reference_sdr,
@@ -81,12 +159,30 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
 {
     pl_gpu gpu = bridge->d3d->gpu;
     if (!target || !target->params.renderable || !frame ||
-        frame->format != AV_PIX_FMT_D3D11 || !frame->data[0] ||
+        !frame->data[0] ||
         frame->color_primaries != AVCOL_PRI_BT2020 || frame->colorspace != AVCOL_SPC_BT2020_NCL ||
         (frame->color_range != AVCOL_RANGE_MPEG && frame->color_range != AVCOL_RANGE_JPEG) ||
         (frame->color_trc != AVCOL_TRC_ARIB_STD_B67 && frame->color_trc != AVCOL_TRC_SMPTE2084))
         return false;
 
+    if (frame->format == AV_PIX_FMT_YUV422P10LE) {
+        // Keep the decoded 10-bit 4:2:2 planes intact. libplacebo handles
+        // the AVFrame strides, bit alignment, chroma siting and HDR tags.
+        if (!cache || !frame->data[1] || !frame->data[2]) return false;
+        if (*cache && (*cache)->texture) vcs_placebo_d3d11_release_input(bridge, cache);
+        if (!*cache) *cache = calloc(1, sizeof(**cache));
+        if (!*cache) return false;
+        struct pl_frame src = {0};
+        if (!pl_map_avframe_ex(gpu, &src, &(struct pl_avframe_params) {
+                .frame = frame, .tex = (*cache)->upload, .map_dovi = false,
+            })) return false;
+        if (decision->fixed_sdr) src.color.hdr = (struct pl_hdr_metadata) {0};
+        bool ok = render_mapped(bridge, frame, src, target, use_authored_curve,
+                                use_vivid_statistics, tone_map_mode, use_reference_sdr, decision);
+        pl_unmap_avframe(gpu, &src);
+        return ok;
+    }
+    if (frame->format != AV_PIX_FMT_D3D11) return false;
     ID3D11Texture2D *texture = (ID3D11Texture2D *) frame->data[0];
     D3D11_TEXTURE2D_DESC desc;
     if (cache && *cache && (*cache)->texture == texture) desc = (*cache)->description;
@@ -127,7 +223,6 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
     pl_tex y = planes->y;
     pl_tex uv = planes->uv;
     bool ok = false;
-    VcsHdrMetadataUse metadata_used = VCS_HDR_METADATA_NONE;
     if (y && uv && y->params.sampleable && uv->params.sampleable) {
         struct pl_frame src = {
             .num_planes = 2,
@@ -158,75 +253,11 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
             .mdm = mastering ? (const AVMasteringDisplayMetadata *) mastering->data : NULL,
             .clm = light ? (const AVContentLightMetadata *) light->data : NULL,
         });
-        struct pl_frame out = {
-            .num_planes = 1,
-            .planes = {{.texture = target, .components = 4, .component_mapping = {0, 1, 2, 3}}},
-            .repr = pl_color_repr_rgb, .color = pl_color_space_srgb,
-        };
-        struct pl_render_params params = pl_render_default_params;
-        struct pl_color_map_params colors = pl_color_map_default_params;
-        switch (tone_map_mode) {
-        case 2:
-        case VCS_HDR_TONE_HLG_SDR:
-        case VCS_HDR_TONE_P84_SDR: colors.tone_mapping_function = &pl_tone_map_bt2446a; break;
-        case 3: colors.tone_mapping_function = &pl_tone_map_hable; break;
-        case 4: colors.tone_mapping_function = &pl_tone_map_mobius; break;
-        default: colors.tone_mapping_function = &pl_tone_map_bt2390; break;
-        }
-        struct pl_color_adjustment adjustment = pl_color_adjustment_neutral;
-        if (use_reference_sdr) {
-            // Match mpv gpu-next's equalizer for gamma -18 and saturation -8.
-            adjustment.gamma = powf(8.0f, -0.18f);
-            adjustment.saturation = 0.92f;
-            params.color_adjustment = &adjustment;
-            colors.tone_mapping_function = &pl_tone_map_bt2446a;
-        } else if (vcs_hdr_sdr_gamma(tone_map_mode) != 1.0f) {
-            adjustment.gamma = vcs_hdr_sdr_gamma(tone_map_mode);
-            params.color_adjustment = &adjustment;
-        }
-        struct pl_dovi_metadata dovi = {0};
-        const bool use_dynamic = !use_reference_sdr && !decision->fixed_sdr;
-        const AVFrameSideData *rpu = vcs_hdr_side_data(frame, AV_FRAME_DATA_DOVI_METADATA, sizeof(AVDOVIMetadata));
-        const AVFrameSideData *plus = vcs_hdr_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS, sizeof(AVDynamicHDRPlus));
-        const AVFrameSideData *vivid = vcs_hdr_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_VIVID, sizeof(AVDynamicHDRVivid));
-        if (use_dynamic && rpu) {
-            metadata_used = VCS_HDR_METADATA_DOLBY_VISION;
-            pl_map_avdovi_metadata(&src.color, &src.repr, &dovi, (const AVDOVIMetadata *) rpu->data);
-        } else if (use_dynamic && plus && frame->color_trc == AVCOL_TRC_SMPTE2084 &&
-                   vcs_map_hdr10plus_scene((const AVDynamicHDRPlus *) plus->data, &src.color.hdr)) {
-            colors.metadata = PL_HDR_METADATA_HDR10PLUS;
-            metadata_used = VCS_HDR_METADATA_HDR10PLUS_SCENE;
-            if (tone_map_mode <= 1 && use_authored_curve &&
-                vcs_map_hdr10plus_curve((const AVDynamicHDRPlus *) plus->data, &src.color.hdr)) {
-                colors.tone_mapping_function = &pl_tone_map_st2094_40;
-                metadata_used = VCS_HDR_METADATA_HDR10PLUS_CURVE;
-            }
-        } else if (use_dynamic && use_vivid_statistics && vivid &&
-                   vcs_map_cuva_statistics((const AVDynamicHDRVivid *) vivid->data, &src.color.hdr)) {
-            metadata_used = VCS_HDR_METADATA_CUVA_STATISTICS;
-            // Despite the enum name this selects generic scene_max/scene_avg
-            // luminance fields; no HDR10+ nor CUVA authored curve is used.
-            colors.metadata = PL_HDR_METADATA_HDR10PLUS;
-        }
-        params.color_map_params = &colors;
-        // Direct bilinear plane sampling avoids full-raster intermediate
-        // passes. Keep the standard filters for native pixels and ROI.
-        if (bridge->vivid_viewport && metadata_used == VCS_HDR_METADATA_CUVA_STATISTICS &&
-            target->params.w < frame->width && target->params.h < frame->height) {
-            params.upscaler = NULL;
-            params.downscaler = NULL;
-        }
-        // A renderer is shared across sources; do not carry peak history between them.
-        params.peak_detect_params = NULL;
-        ok = pl_render_image(bridge->renderer, &src, &out, &params);
-        // The decoder, mapper and compositor enqueue onto the same immediate
-        // context. Resource references and slice reuse are ordered there, so
-        // an explicit driver Flush per decoded frame is unnecessary.
-        ok = ok && !pl_gpu_is_failed(gpu);
+        ok = render_mapped(bridge, frame, src, target, use_authored_curve,
+                           use_vivid_statistics, tone_map_mode, use_reference_sdr, decision);
     }
     pl_tex_destroy(gpu, &temporary.uv);
     pl_tex_destroy(gpu, &temporary.y);
-    if (ok) decision->metadata = metadata_used;
     return ok;
 }
 
@@ -239,10 +270,10 @@ bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
     if (vivid_statistics_used) *vivid_statistics_used = false;
     VcsHdrDecision local = {0};
     if (!decision) decision = &local;
-    if (!bridge || !target || !frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0])
+    if (!bridge || !target || !frame || !frame->data[0])
         return false;
     ID3D11Texture2D *input = (ID3D11Texture2D *) frame->data[0];
-    if (!cache || !*cache || (*cache)->texture != input) {
+    if (frame->format == AV_PIX_FMT_D3D11 && (!cache || !*cache || (*cache)->texture != input)) {
         ID3D11Device *device = NULL;
         input->lpVtbl->GetDevice(input, &device);
         bool same = device == bridge->d3d->device;

@@ -664,7 +664,7 @@ void UnifiedGridView::presentGrid()
         profile::count(profile::gridRetries);
         if (!contextRetryTimer_.isValid()) contextRetryTimer_.start();
         static const bool handoff = qgetenv("VCS_GRID_HANDOFF") != "0";
-        if (handoff && contextRetryTimer_.hasExpired(8) && context_->gridHandoff().request())
+        if (handoff && context_->gridHandoff().request())
             profile::count(profile::gridRequests);
         schedulePresentRetry();
         return;

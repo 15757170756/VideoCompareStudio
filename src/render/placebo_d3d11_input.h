@@ -24,7 +24,8 @@ void vcs_placebo_d3d11_release_output(struct VcsPlaceboD3D11 *bridge, struct Vcs
 // Eligible single-window HDR10+ scene luminance informs BT.2390. When
 // requested, valid authored curves instead use libplacebo's ST 2094-40 mapper.
 // Optional CUVA statistics guide BT.2390; the CUVA authored transform is not applied.
-// No CPU upload/download is performed.
+// D3D11 surfaces remain on the device. The cached variant also accepts
+// software YUV422P10LE frames and uploads their original planes once.
 bool vcs_placebo_d3d11_render(struct VcsPlaceboD3D11 *bridge,
                               const struct AVFrame *frame, ID3D11Texture2D *target,
                               bool use_authored_curve, bool use_vivid_statistics,

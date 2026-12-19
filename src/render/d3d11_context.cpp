@@ -88,7 +88,9 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
 {
     vividStatisticsUsed = false;
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
-    if (!frame || frame->format != AV_PIX_FMT_D3D11 || !frame->data[0] || !width || !height || !device_) return {};
+    if (!frame || !frame->data[0] || !width || !height || !device_) return {};
+    const bool upload422 = frame->format == AV_PIX_FMT_YUV422P10LE;
+    if (!upload422 && frame->format != AV_PIX_FMT_D3D11) return {};
     static const int traceMode = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT");
     const bool trace = traceMode == 1 || tracePlaybackStages();
     static const bool cacheInput = qEnvironmentVariable("VCS_NATIVE_INPUT_CACHE") != QStringLiteral("0");
@@ -157,9 +159,9 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
         if (!nativeHdrPreview_) return {};
         auto* decoderTexture = reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
         D3D11_TEXTURE2D_DESC sourceDesc{};
-        decoderTexture->GetDesc(&sourceDesc);
+        if (!upload422) decoderTexture->GetDesc(&sourceDesc);
         AVFrame copyFrame{};
-        if (forceSurfaceCopy || !(sourceDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
+        if (!upload422 && (forceSurfaceCopy || !(sourceDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE))) {
             const auto slice = reinterpret_cast<uintptr_t>(frame->data[1]);
             if ((sourceDesc.Format != DXGI_FORMAT_NV12 && sourceDesc.Format != DXGI_FORMAT_P010)
                 || slice >= sourceDesc.ArraySize || sourceDesc.MipLevels != 1
@@ -195,7 +197,7 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
             queries_.begin(immediateContext_.Get(), profile::hdrGpu, profile::worker);
         }
         const auto renderStart = profile::start();
-        ok = vcs_placebo_d3d11_render_cached(nativeHdrPreview_, cacheInput ? &input : nullptr,
+        ok = vcs_placebo_d3d11_render_cached(nativeHdrPreview_, cacheInput || upload422 ? &input : nullptr,
                                                frame, cacheInput ? &target->nativeOutput : nullptr,
                                                target->texture.Get(), authored, vivid, toneMapMode,
                                                referenceSdr, &vividStatisticsUsed, &decision);

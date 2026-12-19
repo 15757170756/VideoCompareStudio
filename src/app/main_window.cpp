@@ -2183,13 +2183,18 @@ void MainWindow::updateGridRenderer()
 {
     static const QByteArray override = qgetenv("VCS_UNIFIED_GRID");
     int demandingSources = 0;
+    bool highRatePreview = false;
     // Four 4K30 sources can also starve an independent tile swap chain.
     // Include 30000/1001 and small variations in measured average frame rate.
     constexpr double minUnifiedFrameRate = 29.0;
     for (int slot = 0; slot < activeSlotCount_; ++slot) {
         const auto& media = slotMedia_[slot];
-        if (slotLoaded_[slot] && media.width >= 3840 && media.height >= 2160
-            && media.frameRate >= minUnifiedFrameRate) ++demandingSources;
+        if (!slotLoaded_[slot] || media.width < 3840 || media.height < 2160) continue;
+        if (media.frameRate >= minUnifiedFrameRate) ++demandingSources;
+        // Avoid per-tile video processor stalls on high-rate SDR P010.
+        // Software 4:2:2 PQ can use the same paced RGB grid after upload.
+        if (media.frameRate >= 50 && ((!media.isHdr && media.bitDepth == 10)
+            || media.isHevc422TenBit())) highRatePreview = true;
     }
     quintptr monitor = 0;
     QString displayInfo;
@@ -2203,7 +2208,7 @@ void MainWindow::updateGridRenderer()
     if (inspector_ && !displayInfo.isEmpty()) inspector_->setDisplayHdrInfo(displayInfo, displayHdr);
     const bool canPresentHdr = effectiveHdrOutput(hdrOutputRequest(), displayHdr, false, hdrSwapChainRejected_) >= 2;
     const bool unified = d3d11Context_ && d3d11Context_->isInitialized()
-        && (override == "1" || (override != "0" && demandingSources >= 4 && !canPresentHdr));
+        && (override == "1" || (override != "0" && (demandingSources >= 4 || highRatePreview) && !canPresentHdr));
     if (unifiedGridMode_ == unified) {
         applyHdrOutputMode();
         return;

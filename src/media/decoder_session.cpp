@@ -1011,10 +1011,16 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     const int nativeToneMap = toneMapAlgorithm;
     const bool referenceSdr = nativeToneMap == ReferenceSdrToneMap
         && doviProfile_ == 8 && doviCompatibilityId_ == 4 && !doviElPresent_;
+    // Software 4:2:2 PQ needs one upload but can stay on the GPU from
+    // tone mapping through presentation. Never shrink the source raster.
+    static const bool allow422 = qgetenv("VCS_SOFTWARE_422_GPU") != "0";
+    const bool upload422 = allow422 && rawFrame->format == AV_PIX_FMT_YUV422P10LE
+        && rawFrame->color_trc == AVCOL_TRC_SMPTE2084 && doviProfile_ <= 0
+        && !dynamicHdr.any() && !selectedProxy_ && !analysisPreviewRequired_.load();
     // SDR GPU previews only, including single-layer P8.1/P8.4 with parsed RPU.
     // CPU comparison, HDR output and other DV profiles retain the filter path.
     if (d3d11Context_ && d3d11Context_->nativeHdrPreviewEnabled()
-        && rawFrame->format == AV_PIX_FMT_D3D11
+        && (rawFrame->format == AV_PIX_FMT_D3D11 || upload422)
         && (referenceSdr || (doviProfile_ <= 0 && !dynamicHdr.dovi && doviMetadataFrameCount_ == 0)
             || (doviProfile_ == 8 && (doviCompatibilityId_ == 1 || doviCompatibilityId_ == 4)
                 && !doviElPresent_ && dynamicHdr.dovi))
@@ -1024,7 +1030,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         // zoomed; the source raster is kept for ROI inspection.
         int targetWidth = rawFrame->width;
         int targetHeight = rawFrame->height;
-        if (!fullResolutionPreview_.load()) {
+        if (!upload422 && !fullResolutionPreview_.load()) {
             const int hintedWidth = nativePreviewTargetWidth_.load();
             const int hintedHeight = nativePreviewTargetHeight_.load();
             if (hintedWidth >= 2 && hintedHeight >= 2
@@ -1047,6 +1053,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
             if (!decoded) return false;
             profile::count(profile::mapped);
+            if (upload422) decision.cpu_pixel_transfer = true;
             if (vividStatisticsUsed) profile::count(profile::vividUsed);
             if (decision.metadata == VCS_HDR_METADATA_DOLBY_VISION) profile::count(profile::rpu);
             decoded->nativeSdrPreview = std::move(view);
