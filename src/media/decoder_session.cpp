@@ -90,6 +90,7 @@ bool DecoderSession::start(
     lastQueuedPtsUs_.store(-1);
     activeModeValue_.store(static_cast<int>(DecodeMode::Software));
     timestampOriginPts_ = 0;
+    firstVividMetadata_.reset();
     lastSourcePts_ = 0;
     frameIndex_ = 0;
     nextDisplayOrdinal_ = 0;
@@ -926,6 +927,22 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     auto ownedFrame = ownFrame(rawFrame);
     if (!ownedFrame) {
         return true;
+    }
+    // On the Huawei fixture FFmpeg supplies CUVA on the initial frame but
+    // omits it when the codec is flushed and the first frame is decoded again.
+    // Retain just the side-data buffer, never a texture or another frame's SEI.
+    const auto pts = rawFrame->best_effort_timestamp != AV_NOPTS_VALUE
+        ? rawFrame->best_effort_timestamp : rawFrame->pts;
+    if (nextDisplayOrdinal_ == 0 && pts != AV_NOPTS_VALUE && !selectedProxy_) {
+        constexpr auto type = AV_FRAME_DATA_DYNAMIC_HDR_VIVID;
+        const auto* side = av_frame_get_side_data(rawFrame, type);
+        if (!hasTimestampOrigin_ && side && side->buf && side->data == side->buf->data
+            && side->size == side->buf->size) {
+            firstVividMetadata_.reset(av_buffer_ref(side->buf), [](AVBufferRef* ref) { av_buffer_unref(&ref); });
+        } else if (hasTimestampOrigin_ && pts == timestampOriginPts_ && !side && firstVividMetadata_) {
+            auto* ref = av_buffer_ref(firstVividMetadata_.get());
+            if (ref && !av_frame_new_side_data_from_buf(rawFrame, type, ref)) av_buffer_unref(&ref);
+        }
     }
     static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") != 0 || tracePlaybackStages();
     if (profile::enabled) {

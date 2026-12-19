@@ -24,6 +24,7 @@ extern "C" {
 #include <libavutil/pixfmt.h>
 }
 
+struct AVBufferRef;
 struct AVCodecContext;
 struct AVFormatContext;
 struct AVIOContext;
@@ -170,6 +171,7 @@ private:
     SwsContext* swsAnalysisContext_ = nullptr;
     int videoStreamIndex_ = -1;
     qint64 timestampOriginPts_ = 0;
+    std::shared_ptr<AVBufferRef> firstVividMetadata_;
     PtsMapper ptsMapper_;
     qint64 lastSourcePts_ = 0;
     qint64 frameIndex_ = 0;

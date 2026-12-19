@@ -81,6 +81,9 @@ try {
 }
 $lockMax = 0.0
 $slots = @{}
+$firstGridTime = $null
+$firstSecond = @{}
+$motion = @{}
 $allocations = 0
 $stageSamples = @{}
 $lastPresent = $null
@@ -111,7 +114,24 @@ function Add-Sample($slot, $pts, $time, $route) {
 foreach ($line in [IO.File]::ReadLines($log)) {
     if ($line -match '(?:^| )VCS_BUFFERED_PRESENT (\d+) \d+(.*)$') {
         $time = [double]$Matches[1] / 1e6
-        foreach ($sample in [regex]::Matches($Matches[2], '(\d+):(\d+)(?::(native|d3d11|fallback))?')) {
+        $samples = [regex]::Matches($Matches[2], '(\d+):(\d+)(?::(native|d3d11|fallback))?')
+        if ($null -eq $firstGridTime -and $samples.Count -eq $Tiles) { $firstGridTime = $time }
+        foreach ($sample in $samples) {
+            if ($null -ne $firstGridTime -and $time -lt $firstGridTime + 1.0) {
+                $id = [int]$sample.Groups[1].Value
+                if (!$firstSecond.ContainsKey($id)) { $firstSecond[$id] = [Collections.Generic.HashSet[long]]::new() }
+                [void]$firstSecond[$id].Add([long]$sample.Groups[2].Value)
+            }
+            if ($null -ne $firstGridTime -and $time -lt $firstGridTime + 2.0) {
+                $id = [int]$sample.Groups[1].Value
+                $pts = [long]$sample.Groups[2].Value
+                if (!$motion.ContainsKey($id)) {
+                    $motion[$id] = @{ Initial = $pts; Start = $null; Frames = [Collections.Generic.HashSet[long]]::new() }
+                }
+                $metric = $motion[$id]
+                if ($null -eq $metric.Start -and $pts -ne $metric.Initial) { $metric.Start = $time }
+                if ($null -ne $metric.Start -and $time -lt $metric.Start + 1.0) { [void]$metric.Frames.Add($pts) }
+            }
             Add-Sample ([int]$sample.Groups[1].Value) ([long]$sample.Groups[2].Value) $time $sample.Groups[3].Value
         }
     } elseif ($line -match '^\s*(\d+\.\d+) VCS_UNIFIED_PRESENT (\d+)(.*)$') {
@@ -167,6 +187,13 @@ for ($slot = 0; $slot -lt $Tiles; ++$slot) {
     $fps = $row.Gaps.Count / ($row.Last - $row.First)
     $gaps = @($row.Gaps | Sort-Object)
     $p95 = $gaps[[math]::Ceiling($gaps.Count * 0.95) - 1]
+    if ($firstSecond.ContainsKey($slot)) {
+        'Startup tile {0}: {1} distinct PTS in first second after all tiles appeared' -f ($slot + 1), $firstSecond[$slot].Count
+        $metric = $motion[$slot]
+        if ($null -ne $metric.Start -and $metric.Start -lt $firstGridTime + 1.0) {
+            'Motion tile {0}: first PTS change after {1:N1} ms, then {2} distinct PTS in one second' -f ($slot + 1), (($metric.Start - $firstGridTime) * 1000), $metric.Frames.Count
+        }
+    }
     'Tile {0}: {1:N2} distinct frames/s, P95 gap {2:N1} ms, longest gap {3:N1} ms, fallback presents {4}' -f ($slot + 1), $fps, $p95, $gaps[-1], $row.Fallback
     if ($fps -lt $MinimumFps) { $violations += "Tile $($slot + 1) missed $MinimumFps fps" }
     if ($MaximumGapMs -gt 0 -and $gaps[-1] -gt $MaximumGapMs) {

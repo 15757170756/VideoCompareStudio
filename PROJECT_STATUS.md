@@ -4,6 +4,10 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Grid startup, presentation and Vivid viewport · 2026-12-19
+
+Contiguous startup slots are probed together. The unified grid primes linked decoders before clock start. The tested RTX 4060 Ti uses three swap-chain buffers and up to two pending flips. The tested Intel N150 uses direct plane sampling only for downscaled Vivid SDR previews with valid scene statistics. A seek back to the first display frame can recover its missing CUVA side data. See [measurements, test scope and overrides](docs/playback_validation_zh.md). The same Release executable passed 35 functional tests and the four-run P8.4 gate. Startup latency remains measurable. UHD 770 and AMD remain unverified.
+
 ## Unified grid scheduling · 2026-12-18
 
 The diagnostic branch now yields a bounded submission opportunity to a starved grid and polls DXGI frame latency before composing during playback. See [measurements and limitations](docs/gpu_profile_zh.md) and [the HDR Vivid A/B test](docs/gpu_profile_usage_zh.md). The physical RTX display passed the portable regression with and without selection borders. The virtual display failed the same FPS check. A new N150 measurement is still needed.

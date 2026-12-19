@@ -268,6 +268,18 @@ if(BUILD_TESTING)
         add_test(NAME software_roi COMMAND test_native_roi "${VCS_SOFTWARE_ROI_CLIP}")
         set_tests_properties(software_roi PROPERTIES TIMEOUT 90 LABELS "media")
     endif()
+    if(TARGET probe_placebo_d3d11 AND VCS_PLACEBO_VIVID_CLIP)
+        add_test(NAME native_vivid_viewport COMMAND test_native_roi
+            --vivid-viewport "${VCS_PLACEBO_VIVID_CLIP}")
+        set_tests_properties(native_vivid_viewport PROPERTIES
+            ENVIRONMENT "VCS_NATIVE_PLACEBO_D3D11=1;VCS_CUVA_SCENE_STATISTICS=1"
+            TIMEOUT 60 LABELS "d3d11;interop")
+        set_property(TEST native_vivid_viewport PROPERTY ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+            "PATH=path_list_prepend:${VCS_PLACEBO_BUILD_DIR}/src"
+            "PATH=path_list_prepend:${VCS_PLACEBO_RUNTIME_DIR}"
+            "PATH=path_list_prepend:${FFMPEG_ROOT}/bin")
+    endif()
     if(TARGET probe_placebo_d3d11 AND VCS_PLACEBO_DOVI_CLIP)
         foreach(_case IN ITEMS native_dovi_roi_seek native_dovi_roi_decoder_surface_copy)
             add_test(NAME "${_case}" COMMAND test_native_roi

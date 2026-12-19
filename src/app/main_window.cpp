@@ -1127,6 +1127,7 @@ void MainWindow::stepFrames(int delta)
     if (sceneFirstFramesPending_) return;
     if (delta == 0 || loadedSourceCount() == 0) return;
     masterClock_.pause();
+    playbackWarmup_.invalidate();
     playWhenReady_ = false;
     timeline_->setPlaying(false);
     deferredGlobalStep_ = delta;
@@ -1160,6 +1161,7 @@ void MainWindow::togglePlayback()
 
 void MainWindow::pausePlayback()
 {
+    playbackWarmup_.invalidate();
     playWhenReady_ = false;
     masterClock_.pause();
     for (int i = 0; i < activeSlotCount_; ++i) {
@@ -1586,7 +1588,13 @@ void MainWindow::onMediaProbeFinished()
     updatePreviewRequirements();
     videoGrid_->setABComparePair(referenceSlot_, targetSlot_);
     updateABSwapState();
-    if (autoPlayRequested_ && errors.isEmpty() && loadedSourceCount() > 0) {
+    if (autoPlayRequested_ && queuedSlotLoads_.isEmpty() && errors.isEmpty() && loadedSourceCount() > 0) {
+        // Decode ahead while the UI presents the first frame and builds its HUD.
+        // The clock still waits for the actual display-order start PTS.
+        if (unifiedGridMode_ && masterClock_.currentTime() == 0.0) {
+            for (int i = 0; i < activeSlotCount_; ++i)
+                if (sourceStartPending_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(true);
+        }
         beginPlaybackWhenReady();
     }
     if (!errors.isEmpty()) {
@@ -1842,11 +1850,27 @@ void MainWindow::beginPlaybackWhenReady()
         playWhenReady_ = true;
         return;
     }
+    // Buffer two upcoming frames per linked decoder before starting the clock.
+    // Retry from the UI timer, never wait on a worker on the GUI thread.
+    const bool warmup = unifiedGridMode_ && !masterClock_.isPlaying()
+        && masterClock_.currentTime() == 0.0 && loadedSourceCount() > 1;
+    bool ready = true;
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (!slotLoaded_[i] || sourceLocal_[i] || !decoderStarted_[i]) continue;
+        if (!decoders_[i].isPlaying()) decoders_[i].setPlaying(true);
+        if (warmup && !decoders_[i].isTerminal() && decoders_[i].queuedFrameCount() < 2)
+            ready = false;
+    }
+    if (!ready) {
+        if (!playbackWarmup_.isValid()) playbackWarmup_.start();
+        if (!playbackWarmup_.hasExpired(200)) {
+            playWhenReady_ = true;
+            return;
+        }
+    }
+    playbackWarmup_.invalidate();
     playWhenReady_ = false;
     masterClock_.play();
-    for (int i = 0; i < activeSlotCount_; ++i) {
-        if (slotLoaded_[i] && !sourceLocal_[i]) decoders_[i].setPlaying(true);
-    }
     timeline_->setPlaying(true);
 }
 
@@ -1857,6 +1881,7 @@ void MainWindow::applyStartFrames(const QVector<qint64>& frameNumbers)
 
     masterClock_.pause();
     masterClock_.seek(0.0);
+    playbackWarmup_.invalidate();
     playWhenReady_ = false;
     masterSeekPending_ = false;
     stepAnchorPending_ = false;
@@ -1980,20 +2005,24 @@ void MainWindow::updateFullResolutionRoi()
     for (int slot = 0; slot < MaxSources; ++slot) {
         const bool active = slot < activeSlotCount_ && slotLoaded_[slot] && decoderStarted_[slot];
         const bool inPair = compare && (slot == referenceSlot_ || slot == targetSlot_);
-        const bool wanted = fullResolutionRoi_ && active && (inPair ? pairZoomed : zoomed(slot));
         const auto& frame = currentFrames_[slot];
         const bool nativePreview = frame && frame->nativeSdrPreview;
+        const bool vividViewport = nativePreview && frame->vividStatisticsUsed
+            && d3d11Context_ && d3d11Context_->vividViewportEnabled();
+        const bool wanted = (fullResolutionRoi_ || vividViewport) && active
+            && (inPair ? pairZoomed : zoomed(slot));
         if (decoders_[slot].setFullResolutionPreview(wanted)) {
-            roiRefreshPending_[slot] = wanted && !nativePreview;
-        } else if (!wanted || nativePreview) {
+            roiRefreshPending_[slot] = wanted;
+        } else if (!wanted) {
             roiRefreshPending_[slot] = false;
         }
         if (!roiRefreshPending_[slot] || forceNextFrame_[slot] || sourceStartPending_[slot]) continue;
         if (!frame) continue;
         roiRefreshPending_[slot] = false;
         const bool playing = sourceLocal_[slot] ? sourceClocks_[slot].isPlaying() : masterClock_.isPlaying();
-        if (playing || (frame->hardwareFrame && !inPair)) continue;
-        if (frame->softwarePreview.size() == QSize(frame->width, frame->height)) continue;
+        if (playing || (!nativePreview && frame->hardwareFrame && !inPair)) continue;
+        const auto displayed = nativePreview ? frame->nativeSdrPreviewSize : frame->softwarePreview.size();
+        if (displayed == QSize(frame->width, frame->height)) continue;
         // A paused viewer will not consume newer frames. Request one refresh
         // at the current PTS when entering native ROI mode, not on every pan.
         decoders_[slot].seek(frame->timelinePtsUs);

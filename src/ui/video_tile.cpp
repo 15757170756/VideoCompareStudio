@@ -263,7 +263,17 @@ void VideoTile::setPlaybackActive(bool active)
 
 QSize VideoTile::previewContentSize() const
 {
-    return previewWidget_ ? previewWidget_->contentSizeHint() : QSize();
+    if (!previewWidget_) return {};
+    const QSize hint = previewWidget_->contentSizeHint();
+    if (!hint.isEmpty() || sourceWidth_ <= 0 || sourceHeight_ <= 0) return hint;
+    // The first decode precedes swap-chain creation. Size the HDR preview
+    // from the probed raster and physical widget size until a frame exists.
+    const QSize viewport = previewWidget_->size() * previewWidget_->devicePixelRatioF();
+    const QSize source(sourceWidth_, sourceHeight_);
+    const auto fit = previewWidget_->fillMode() ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio;
+    const QSize scaled = source.scaled(viewport, fit);
+    if (scaled.width() >= sourceWidth_ || scaled.height() >= sourceHeight_) return {};
+    return {scaled.width() & ~1, scaled.height() & ~1};
 }
 
 void VideoTile::setPlaybackStatus(const QString& status)

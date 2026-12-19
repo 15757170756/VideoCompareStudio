@@ -63,6 +63,85 @@ void checkHardwareHdr(const vcs::MediaMetadata& media, const QString& dumpPath)
     std::cout << "PASS: D3D11VA decoded HDR and produced a 10-bit PQ dump\n";
 }
 
+// Verification readback only; the production decoder path has no CPU preview.
+QImage readPixels(vcs::D3D11Context& context, const vcs::DecodedFramePtr& frame)
+{
+    Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+    frame->nativeSdrPreview->GetResource(resource.GetAddressOf());
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture, staging;
+    require(SUCCEEDED(resource.As(&texture)), "could not get the preview texture for verification");
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    require(desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM, "unexpected native preview format");
+    desc.BindFlags = desc.MiscFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    require(SUCCEEDED(context.device()->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())),
+            "could not allocate staging texture for verification");
+    QImage image(desc.Width, desc.Height, QImage::Format_RGBA8888);
+    require(!image.isNull(), "could not allocate verification image");
+    std::lock_guard lock(context.immediateContextMutex());
+    auto* immediate = context.immediateContext();
+    immediate->CopyResource(staging.Get(), texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    require(SUCCEEDED(immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)),
+            "could not map staging texture for verification");
+    for (int y = 0; y < image.height(); ++y) {
+        std::memcpy(image.scanLine(y), static_cast<const char*>(mapped.pData) + y * mapped.RowPitch,
+                    static_cast<size_t>(image.bytesPerLine()));
+    }
+    immediate->Unmap(staging.Get(), 0);
+    return image;
+}
+
+void checkVividViewport(const vcs::MediaMetadata& media)
+{
+    const QSize source(media.width, media.height);
+    const QSize viewport = source / 2;
+    QImage reference, referenceFull;
+    qint64 pts = 0;
+    for (bool fast : {false, true}) {
+        qputenv("VCS_VIVID_VIEWPORT", fast ? "1" : "0");
+        vcs::D3D11Context context;
+        require(context.initialize() && context.vividViewportEnabled() == fast, "viewport policy mismatch");
+        vcs::DecoderSession decoder;
+        decoder.setNativePreviewTargetSize(viewport);
+        require(decoder.start(media, &context), "could not start Vivid decoder");
+        const auto initial = takeFrame(decoder);
+        require(initial->vividStatisticsUsed && initial->nativeSdrPreview && !initial->nativeFrame
+                && initial->softwarePreview.isNull() && initial->nativeSdrPreviewSize == viewport,
+                "Vivid viewport lost metadata, retained a surface or took a CPU path");
+        const auto preview = readPixels(context, initial);
+        decoder.setFullResolutionPreview(true);
+        decoder.seek(initial->timelinePtsUs);
+        const auto full = takeFrame(decoder);
+        std::cout << "Vivid PTS " << initial->sourcePts << " -> " << full->sourcePts
+                  << ", time " << initial->timelinePtsUs << " -> " << full->timelinePtsUs
+                  << ", width " << full->nativeSdrPreviewSize.width() << ", cuva " << full->vividStatisticsUsed
+                  << ", original flags " << initial->sourceColor.present << " -> " << full->sourceColor.present << '\n';
+        require(full->sourcePts == initial->sourcePts && full->nativeSdrPreviewSize == source
+                && full->nativeSdrPreview && full->vividStatisticsUsed, "Vivid ROI did not restore the source");
+        if (!fast) {
+            pts = initial->sourcePts;
+            reference = preview;
+            referenceFull = readPixels(context, full);
+            continue;
+        }
+        require(initial->sourcePts == pts && preview.size() == reference.size(), "Vivid PTS or size mismatch");
+        require(readPixels(context, full) == referenceFull, "viewport optimization changed native ROI pixels");
+        qint64 error = 0;
+        for (int y = 0; y < preview.height(); ++y) {
+            const auto* a = reference.constScanLine(y);
+            const auto* b = preview.constScanLine(y);
+            for (int x = 0; x < preview.width(); ++x)
+                for (int c = 0; c < 3; ++c) error += std::abs(a[4*x+c] - b[4*x+c]);
+        }
+        const double mae = double(error) / (3.0 * preview.width() * preview.height());
+        std::cout << "Vivid viewport RGB MAE (8-bit): " << mae << ", native ROI identical\n";
+        require(mae < 4.0, "unexpectedly large viewport difference on Vivid fixture");
+    }
+}
+
 void checkNativeHdrRoi(const vcs::MediaMetadata& media)
 {
     vcs::D3D11Context context;
@@ -102,35 +181,6 @@ void checkNativeHdrRoi(const vcs::MediaMetadata& media)
     validateGpuFrame(restored, sourceSize);
     require(restored->sourcePts == initial->sourcePts, "restoring HDR ROI changed the paused frame");
     std::cout << "PASS: native HDR ROI keeps the source raster at the same PTS\n";
-    // Verification readback only; the production decoder path has no CPU preview.
-    const auto readPixels = [&context](const vcs::DecodedFramePtr& frame) {
-        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
-        frame->nativeSdrPreview->GetResource(resource.GetAddressOf());
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture, staging;
-        require(SUCCEEDED(resource.As(&texture)), "could not get the preview texture for verification");
-        D3D11_TEXTURE2D_DESC desc{};
-        texture->GetDesc(&desc);
-        require(desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM, "unexpected native preview format");
-        desc.BindFlags = desc.MiscFlags = 0;
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        require(SUCCEEDED(context.device()->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())),
-                "could not allocate staging texture for verification");
-        QImage image(desc.Width, desc.Height, QImage::Format_RGBA8888);
-        require(!image.isNull(), "could not allocate verification image");
-        std::lock_guard lock(context.immediateContextMutex());
-        auto* immediate = context.immediateContext();
-        immediate->CopyResource(staging.Get(), texture.Get());
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        require(SUCCEEDED(immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)),
-                "could not map staging texture for verification");
-        for (int y = 0; y < image.height(); ++y) {
-            std::memcpy(image.scanLine(y), static_cast<const char*>(mapped.pData) + y * mapped.RowPitch,
-                        static_cast<size_t>(image.bytesPerLine()));
-        }
-        immediate->Unmap(staging.Get(), 0);
-        return image;
-    };
     constexpr qint64 ordinal = 42;
     decoder.seekToFrameIndex(ordinal);
     const auto scanned = takeFrame(decoder);
@@ -141,7 +191,7 @@ void checkNativeHdrRoi(const vcs::MediaMetadata& media)
     validateGpuFrame(indexed, sourceSize);
     require(indexed->displayOrdinal == ordinal && indexed->sourcePts == scanned->sourcePts,
             "native HDR indexed seek did not match the scan");
-    require(readPixels(indexed) == readPixels(scanned), "native HDR indexed seek changed preview pixels");
+    require(readPixels(context, indexed) == readPixels(context, scanned), "native HDR indexed seek changed preview pixels");
     for (int attempt = 0; attempt < 100; ++attempt) {
         if (decoder.statusMessage().contains(QStringLiteral("(indexed)"))) {
             decoder.setPlaying(true);
@@ -352,6 +402,12 @@ int main(int argc, char** argv)
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             throw std::runtime_error(decoder.lastError().toStdString());
+        }
+        if (args[1] == QStringLiteral("--vivid-viewport") && args.size() == 3) {
+            const auto source = vcs::MediaProbe{}.probe(args[2]);
+            require(source.ok && source.metadata.isHdr, "expected HDR Vivid");
+            checkVividViewport(source.metadata);
+            return 0;
         }
         if (args[1] == QStringLiteral("--native-hdr-roi") && args.size() == 3) {
             const auto source = vcs::MediaProbe{}.probe(args[2]);

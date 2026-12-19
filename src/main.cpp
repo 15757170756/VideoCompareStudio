@@ -383,6 +383,14 @@ int main(int argc, char* argv[])
             window.setHdrOutputMode(hdrOutputMode);
         }
         if (compareTiles) window.setStartupCompareTiles((*compareTiles)[0], (*compareTiles)[1]);
+        // A contiguous --slot batch has the same layout as a file selection.
+        // Probe it once so the first decoder sees the final grid and workload.
+        bool batch = startupFiles.isEmpty();
+        for (int i = 0; i < slotLoads.size(); ++i) batch &= slotLoads[i].first == i;
+        if (batch) {
+            for (const auto& load : slotLoads) startupFiles.append(load.second);
+            slotLoads.clear();
+        }
         window.openMediaFiles(startupFiles);
         if (compareMode >= 0) {
             window.setCompareMode(compareMode);

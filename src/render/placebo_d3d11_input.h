@@ -14,6 +14,7 @@ extern "C" {
 
 // All calls must be serialized with users of the shared immediate context.
 struct VcsPlaceboD3D11 *vcs_placebo_d3d11_create(ID3D11Device *device);
+void vcs_placebo_d3d11_set_vivid_viewport(struct VcsPlaceboD3D11 *bridge, bool enabled);
 void vcs_placebo_d3d11_destroy(struct VcsPlaceboD3D11 *bridge);
 void vcs_placebo_d3d11_release_input(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput **input);
 void vcs_placebo_d3d11_release_output(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboOutput **output);

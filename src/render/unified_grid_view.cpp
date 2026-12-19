@@ -508,8 +508,14 @@ bool UnifiedGridView::ensureSwapChain(const QSize& physical)
     description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     description.SampleDesc.Count = 1;
     description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    // Diagnostic A/B only. Never change the production swap chain or frame queues.
-    description.BufferCount = profile::enabled && qgetenv("VCS_PROFILE_BUFFERS") == "3" ? 3 : 2;
+    // On the measured 4060 Ti a single outstanding flip intermittently
+    // starved 60 Hz presentation even when all four PTS queues were ready.
+    // Pair the extra back buffer with a second submission permit below.
+    auto buffers = qgetenv("VCS_GRID_BUFFERS");
+    if (profile::enabled && buffers.isEmpty()) buffers = qgetenv("VCS_PROFILE_BUFFERS");
+    const bool testedAdapter = context_->adapterVendorId() == 0x10de
+        && context_->adapterDeviceId() == 0x2803;
+    description.BufferCount = buffers == "3" || (buffers.isEmpty() && testedAdapter) ? 3 : 2;
     description.Scaling = DXGI_SCALING_STRETCH;
     description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
@@ -520,6 +526,10 @@ bool UnifiedGridView::ensureSwapChain(const QSize& physical)
             &description, nullptr, nullptr, swapChain_.ReleaseAndGetAddressOf());
     };
     HRESULT created = create();
+    if (FAILED(created) && description.BufferCount == 3) {
+        description.BufferCount = 2;
+        created = create();
+    }
     if (FAILED(created) && description.Flags) {
         description.Flags = 0;
         created = create();
@@ -531,7 +541,7 @@ bool UnifiedGridView::ensureSwapChain(const QSize& physical)
     chainFlags_ = description.Flags;
     Microsoft::WRL::ComPtr<IDXGISwapChain2> chain;
     if (chainFlags_ && SUCCEEDED(swapChain_.As(&chain))) {
-        chain->SetMaximumFrameLatency(1);
+        chain->SetMaximumFrameLatency(description.BufferCount - 1);
         frameReady_.reset(chain->GetFrameLatencyWaitableObject());
     }
     swapChainClientSize_ = physical;

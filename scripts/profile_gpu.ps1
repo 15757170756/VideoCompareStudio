@@ -24,7 +24,7 @@ $version.Hash | Set-Content "$Output\sha256.txt"
 Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate |
     Export-Csv "$Output\display.csv" -NoTypeInformation -Encoding UTF8
 
-function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$gpu=1, [bool]$copy=$false, [int]$buffers=2, [int]$iteration=0, [int]$handoff=1, [int]$waitable=1) {
+function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$gpu=1, [bool]$copy=$false, [int]$buffers=0, [int]$iteration=0, [int]$handoff=1, [int]$waitable=1) {
     $name = "$kind-$n-grid$grid-hud$hud-gpu$gpu-copy$([int]$copy)"
     if ($iteration) { $name = "r$iteration-b$buffers-$name" }
     $dir = (New-Item -ItemType Directory -Path (Join-Path $Output $name)).FullName
@@ -43,7 +43,7 @@ function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$g
     $start.EnvironmentVariables['VCS_PROFILE_DIR'] = $dir
     $start.EnvironmentVariables['VCS_GRID_HANDOFF'] = "$handoff"
     $start.EnvironmentVariables['VCS_GRID_WAITABLE'] = "$waitable"
-    $start.EnvironmentVariables['VCS_PROFILE_BUFFERS'] = "$buffers"
+    if ($buffers) { $start.EnvironmentVariables['VCS_PROFILE_BUFFERS'] = "$buffers" }
     $start.EnvironmentVariables['VCS_PROFILE_TILES'] = "$n"
     if (!$Windowed) { $start.EnvironmentVariables['VCS_PROFILE_FULLSCREEN'] = '1' }
     $start.EnvironmentVariables['VCS_PROFILE_GPU'] = "$gpu"
@@ -90,7 +90,7 @@ function Measure-Playback([string]$kind, [int]$n, [int]$grid, [int]$hud, [int]$g
             (!$copy -or ($r.copyCommands -gt 0 -and $r.copyCommands -eq $r.mapped)) -and
             ([bool]$draw.hudDraw -eq [bool]$hud)
         [pscustomobject]@{
-            Case=$name; GridBuffers=$(if ($grid) { $buffers }); LogLine=$lines.Count; Adapter=$sample.adapter; Valid=$valid; Slot=$i; Seconds=$t.seconds
+            Case=$name; GridBuffers=$(if ($grid -and $buffers) { $buffers } elseif ($grid) { 'auto' }); LogLine=$lines.Count; Adapter=$sample.adapter; Valid=$valid; Slot=$i; Seconds=$t.seconds
             Source=[IO.Path]::GetFileName($clip); Handoff=$handoff; Waitable=$waitable; Vivid=[int]$r.vividUsed
             Requests=[int]$all.gridRequests; Claims=[int]$all.gridClaims; Yields=[int]$r.workerYields
             Deferred=[int]$all.gridDeferred; PacingFallback=[int]$all.pacingFallback

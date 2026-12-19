@@ -233,6 +233,7 @@ private:
     bool exportRunning_ = false;
 
     bool playWhenReady_ = false;
+    QElapsedTimer playbackWarmup_;
     bool autoPlayRequested_ = false;
     bool stepAnchorPending_ = false;
     int deferredGlobalStep_ = 0;

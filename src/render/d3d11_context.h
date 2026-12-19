@@ -40,6 +40,7 @@ public:
     QString displayHdrInfo(bool* hdrAvailable, HMONITOR monitor = nullptr) const;
     std::recursive_mutex& immediateContextMutex();
     bool nativeHdrPreviewEnabled() const;
+    bool vividViewportEnabled() const { return vividViewport_; }
     GridHandoff& gridHandoff() { return gridHandoff_; }
     profile::Queries& queries() { return queries_; }
     // The returned view leases its target until the last consumer releases it.
@@ -60,6 +61,7 @@ private:
     AVBufferRef* ffmpegHardwareDeviceContext_ = nullptr;
     unsigned int adapterVendorId_ = 0;
     unsigned int adapterDeviceId_ = 0;
+    bool vividViewport_ = false;
     QString errorString_;
     std::recursive_mutex immediateContextMutex_;
     profile::Queries queries_;

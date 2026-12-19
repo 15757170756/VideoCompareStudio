@@ -150,6 +150,8 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
         if (!nativeHdrPreview_) {
             profile::Timer init{profile::bridgeInit};
             nativeHdrPreview_ = vcs_placebo_d3d11_create(device_.Get());
+            if (nativeHdrPreview_)
+                vcs_placebo_d3d11_set_vivid_viewport(nativeHdrPreview_, vividViewport_);
         }
         if (displaced) vcs_placebo_d3d11_release_output(nativeHdrPreview_, &displaced->nativeOutput);
         if (!nativeHdrPreview_) return {};
@@ -259,6 +261,7 @@ bool D3D11Context::initialize()
     errorString_.clear();
     adapterVendorId_ = 0;
     adapterDeviceId_ = 0;
+    vividViewport_ = false;
 
     constexpr UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
     constexpr std::array<D3D_FEATURE_LEVEL, 4> featureLevels = {
@@ -334,6 +337,9 @@ bool D3D11Context::initialize()
         profile::adapter(adapterDescription.Description, adapterDescription.VendorId, adapterDescription.DeviceId);
         adapterVendorId_ = adapterDescription.VendorId;
         adapterDeviceId_ = adapterDescription.DeviceId;
+        const auto viewport = qgetenv("VCS_VIVID_VIEWPORT");
+        vividViewport_ = viewport == "1" || (viewport.isEmpty()
+            && adapterVendorId_ == 0x8086 && adapterDeviceId_ == 0x46d4);
     }
 
     // FFmpeg and the renderer deliberately share this exact D3D11 device/context.

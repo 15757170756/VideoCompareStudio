@@ -12,7 +12,13 @@
 struct VcsPlaceboD3D11 {
     pl_d3d11 d3d;
     pl_renderer renderer;
+    bool vivid_viewport;
 };
+
+void vcs_placebo_d3d11_set_vivid_viewport(struct VcsPlaceboD3D11 *bridge, bool enabled)
+{
+    bridge->vivid_viewport = enabled;
+}
 
 struct VcsPlaceboPlanes {
     pl_tex y, uv;
@@ -203,6 +209,13 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
             colors.metadata = PL_HDR_METADATA_HDR10PLUS;
         }
         params.color_map_params = &colors;
+        // Direct bilinear plane sampling avoids full-raster intermediate
+        // passes. Keep the standard filters for native pixels and ROI.
+        if (bridge->vivid_viewport && metadata_used == VCS_HDR_METADATA_CUVA_STATISTICS &&
+            target->params.w < frame->width && target->params.h < frame->height) {
+            params.upscaler = NULL;
+            params.downscaler = NULL;
+        }
         // A renderer is shared across sources; do not carry peak history between them.
         params.peak_detect_params = NULL;
         ok = pl_render_image(bridge->renderer, &src, &out, &params);

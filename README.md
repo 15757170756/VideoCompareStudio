@@ -4,7 +4,9 @@ VideoCompare Studio 是一款 Windows 桌面视频对比工具。它可以在一
 
 [v0.3.1-preview.2 图解手册（Word）](docs/VideoCompareStudio-中文使用手册.docx) · [English documentation](README.en.md) · [开发状态](PROJECT_STATUS.md) · [场景导航细节](docs/scene_navigation.md)
 
-## 性能诊断分支
+## 播放性能与诊断
+
+直接打开程序即可使用自动策略。四路统一网格会在启动主时钟前短暂预缓冲。实测的 RTX 4060 Ti 使用三个交换链缓冲区。实测的 N150 在缩小显示 HDR Vivid 时使用 GPU 双线性采样，放大检查时恢复原始分辨率。缩小预览与默认滤镜的细节会有差别。做固定画质对比时可在启动前设置 `VCS_VIVID_VIEWPORT=0`。详见[两台机器的实测和回退方法](docs/playback_validation_zh.md)。
 
 [采集说明](docs/gpu_profile_usage_zh.md) · [四路 HDR 排查和复测数据](docs/gpu_profile_zh.md)。普通启动关闭统计，统一网格启用共享上下文调度和 DXGI 就绪检查。将 4K30 HDR Vivid 样片拖到诊断包内的 `Test-Vivid.cmd` 可以自动对照新旧调度。诊断包可用 `profile_gpu.cmd` 测四路 P8.4，或用 `Manual.cmd` 保留手动换组期间的记录。
 
