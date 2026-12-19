@@ -35,6 +35,17 @@ bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
                                      struct VcsPlaceboOutput **output, ID3D11Texture2D *target, bool use_authored_curve,
                                      bool use_vivid_statistics, int tone_map_mode, bool use_reference_sdr,
                                      bool *vivid_statistics_used, VcsHdrDecision *decision);
+// Variant of render_cached that renders only a normalized source rectangle.
+// crop_w <= 0 means the whole frame. The target still owns the output raster;
+// with a crop its pixels are sampled directly from the source ROI, so no
+// source-resolution intermediate has to be tone-mapped and downsampled again.
+bool vcs_placebo_d3d11_render_cached_roi(struct VcsPlaceboD3D11 *bridge,
+                                         struct VcsPlaceboInput **input, const struct AVFrame *frame,
+                                         struct VcsPlaceboOutput **output, ID3D11Texture2D *target,
+                                         bool use_authored_curve, bool use_vivid_statistics,
+                                         int tone_map_mode, bool use_reference_sdr,
+                                         bool *vivid_statistics_used, VcsHdrDecision *decision,
+                                         float crop_x, float crop_y, float crop_w, float crop_h);
 
 #ifdef __cplusplus
 }

@@ -39,6 +39,9 @@ struct DecodedFrame {
     // Optional GPU-only SDR preview for the native D3D11 tone mapper.
     std::shared_ptr<ID3D11ShaderResourceView> nativeSdrPreview;
     QSize nativeSdrPreviewSize;
+    // The preview holds only the normalized source ROI requested by the view
+    // transform. The compositor must show the whole texture, not crop it again.
+    bool nativeSdrPreviewCropped = false;
     bool vividStatisticsUsed = false;
     bool nativeDoviRpuUsed = false;
     QImage softwarePreview;

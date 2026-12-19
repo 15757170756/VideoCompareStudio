@@ -2,6 +2,10 @@
 
 > This file intentionally distinguishes confirmed defects from known incomplete features and unverified risks. Do not promote a suspected issue to a confirmed bug without reproduction steps and logs.
 
+## Fixed: zoomed Vivid preview collapsed to 3–7 fps (2026-12-20)
+
+On the Intel N150, zooming four 4K30 HDR Vivid tiles to 2.49× made the native preview target the full 3840×2160 source raster; the HUD dropped to 2.7–5.7 fps (logs in `out/n150/lab-1219-remote/zoom5`). Zoomed Vivid tiles now render the visible normalized source ROI directly into the 960×540 display target through libplacebo `pl_frame.crop`; the compositor shows that already-cropped texture with an identity view. The same 12-second steady window after zoom measures 30.09 mapped and 30.01 distinct presented PTS/s per tile, matching the 29.80 fps before zoom. `native_vivid_viewport` verifies the crop and its clearing; the explicit Full-resolution ROI option still requests source-sized targets. See [the validation notes](docs/playback_validation_zh.md).
+
 ## Independent review P0
 
 - Fixed: incorrect endianness in real-time SDR RGBA64 analysis; packed PQ is also no longer exposed as an SDR QImage.

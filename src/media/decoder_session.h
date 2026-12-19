@@ -62,6 +62,11 @@ public:
     // the source raster. Zoomed inspection always requests the source raster so
     // ROI sampling keeps full detail.
     void setNativePreviewTargetSize(QSize size);
+    // Normalized source rectangle for a zoomed Vivid preview. The native
+    // renderer samples this ROI directly into the normal display-sized target,
+    // so zooming does not require a source-sized intermediate texture.
+    // A non-positive width clears the rectangle. Returns true when it changed.
+    bool setNativePreviewCrop(float x, float y, float width, float height);
     // High-precision Difference input. Only generated for sources that already
     // need a software preview; adds a 16-bit conversion of the same pixels.
     void setAnalysisPreviewRequired(bool required);
@@ -141,6 +146,8 @@ private:
     std::atomic<bool> fullResolutionPreview_{false};
     std::atomic<int> nativePreviewTargetWidth_{0};
     std::atomic<int> nativePreviewTargetHeight_{0};
+    // Packed 16-bit normalized x, y, width, height; zero means the full frame.
+    std::atomic<quint64> nativePreviewCrop_{0};
     std::atomic<bool> analysisPreviewRequired_{false};
     std::atomic<int> toneMapAlgorithm_{1};
     std::atomic<int> hdrOutputTarget_{0};

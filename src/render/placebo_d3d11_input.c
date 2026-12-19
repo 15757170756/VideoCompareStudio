@@ -35,6 +35,22 @@ struct VcsPlaceboOutput {
     pl_tex wrapped;
 };
 
+struct VcsNormalizedCrop {
+    float x, y, width, height;
+};
+
+static void apply_crop(struct pl_frame *src, const AVFrame *frame, struct VcsNormalizedCrop crop)
+{
+    if (!(crop.width > 0.0f && crop.height > 0.0f)) return;
+    const float x0 = fminf(fmaxf(crop.x, 0.0f), 1.0f);
+    const float y0 = fminf(fmaxf(crop.y, 0.0f), 1.0f);
+    const float x1 = fminf(x0 + crop.width, 1.0f);
+    const float y1 = fminf(y0 + crop.height, 1.0f);
+    if (!(x1 > x0 && y1 > y0)) return;
+    src->crop = (pl_rect2df){x0 * frame->width, y0 * frame->height,
+                             x1 * frame->width, y1 * frame->height};
+}
+
 void vcs_placebo_d3d11_release_input(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput **input)
 {
     if (!input || !*input) return;
@@ -155,7 +171,7 @@ static bool render_mapped(struct VcsPlaceboD3D11 *bridge, const AVFrame *frame,
 static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput **cache, const AVFrame *frame,
                          pl_tex target, bool use_authored_curve, bool use_vivid_statistics,
                          int tone_map_mode, bool use_reference_sdr,
-                         VcsHdrDecision *decision)
+                         VcsHdrDecision *decision, struct VcsNormalizedCrop crop)
 {
     pl_gpu gpu = bridge->d3d->gpu;
     if (!target || !target->params.renderable || !frame ||
@@ -177,6 +193,7 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
                 .frame = frame, .tex = (*cache)->upload, .map_dovi = false,
             })) return false;
         if (decision->fixed_sdr) src.color.hdr = (struct pl_hdr_metadata) {0};
+        apply_crop(&src, frame, crop);
         bool ok = render_mapped(bridge, frame, src, target, use_authored_curve,
                                 use_vivid_statistics, tone_map_mode, use_reference_sdr, decision);
         pl_unmap_avframe(gpu, &src);
@@ -237,6 +254,7 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
         };
         // NV12/P010 have subsampled chroma; use the decoded sample siting.
         pl_frame_set_chroma_location(&src, pl_chroma_from_av(frame->chroma_location));
+        apply_crop(&src, frame, crop);
         // Keep the existing HDR defaults only for unspecified signal tags.
         if (frame->color_range != AVCOL_RANGE_UNSPECIFIED)
             src.repr.levels = pl_levels_from_av(frame->color_range);
@@ -261,11 +279,13 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
     return ok;
 }
 
-bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
-                                     struct VcsPlaceboInput **cache, const AVFrame *frame,
-                                     struct VcsPlaceboOutput **output, ID3D11Texture2D *target, bool use_authored_curve,
-                                     bool use_vivid_statistics, int tone_map_mode, bool use_reference_sdr,
-                                     bool *vivid_statistics_used, VcsHdrDecision *decision)
+bool vcs_placebo_d3d11_render_cached_roi(struct VcsPlaceboD3D11 *bridge,
+                                         struct VcsPlaceboInput **cache, const AVFrame *frame,
+                                         struct VcsPlaceboOutput **output, ID3D11Texture2D *target,
+                                         bool use_authored_curve, bool use_vivid_statistics,
+                                         int tone_map_mode, bool use_reference_sdr,
+                                         bool *vivid_statistics_used, VcsHdrDecision *decision,
+                                         float crop_x, float crop_y, float crop_w, float crop_h)
 {
     if (vivid_statistics_used) *vivid_statistics_used = false;
     VcsHdrDecision local = {0};
@@ -306,7 +326,8 @@ bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
         }
     }
     bool ok = out && render_frame(bridge, cache, frame, out, use_authored_curve,
-                                 use_vivid_statistics, tone_map_mode, use_reference_sdr, decision);
+                                 use_vivid_statistics, tone_map_mode, use_reference_sdr, decision,
+                                 (struct VcsNormalizedCrop){crop_x, crop_y, crop_w, crop_h});
     if (ok) {
         decision->path = VCS_HDR_NATIVE_SDR;
         if (use_reference_sdr) {
@@ -323,6 +344,20 @@ bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
     }
     pl_tex_destroy(gpu, &temporary);
     return ok;
+}
+
+bool vcs_placebo_d3d11_render_cached(struct VcsPlaceboD3D11 *bridge,
+                                     struct VcsPlaceboInput **cache, const AVFrame *frame,
+                                     struct VcsPlaceboOutput **output, ID3D11Texture2D *target,
+                                     bool use_authored_curve, bool use_vivid_statistics,
+                                     int tone_map_mode, bool use_reference_sdr,
+                                     bool *vivid_statistics_used, VcsHdrDecision *decision)
+{
+    return vcs_placebo_d3d11_render_cached_roi(bridge, cache, frame, output, target,
+                                              use_authored_curve, use_vivid_statistics,
+                                              tone_map_mode, use_reference_sdr,
+                                              vivid_statistics_used, decision,
+                                              0.0f, 0.0f, 0.0f, 0.0f);
 }
 
 bool vcs_placebo_d3d11_render(struct VcsPlaceboD3D11 *bridge,

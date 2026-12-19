@@ -296,6 +296,23 @@ if(BUILD_TESTING)
         set_property(TEST native_dovi_roi_decoder_surface_copy APPEND PROPERTY
             ENVIRONMENT "VCS_D3D11_SHADER_SURFACES=0")
     endif()
+    set(VCS_PLACEBO_PQ422_CLIP "" CACHE FILEPATH
+        "Optional 10-bit 4:2:2 HEVC PQ clip for native upload verification")
+    if(TARGET probe_placebo_d3d11 AND VCS_PLACEBO_PQ422_CLIP)
+        if(NOT IS_ABSOLUTE "${VCS_PLACEBO_PQ422_CLIP}" OR NOT EXISTS "${VCS_PLACEBO_PQ422_CLIP}")
+            message(FATAL_ERROR "The 4:2:2 PQ fixture must be an existing absolute path")
+        endif()
+        add_test(NAME native_pq422_upload COMMAND test_native_roi
+            --pq422-upload "${VCS_PLACEBO_PQ422_CLIP}")
+        set_tests_properties(native_pq422_upload PROPERTIES
+            ENVIRONMENT "VCS_NATIVE_PLACEBO_D3D11=1"
+            TIMEOUT 120 LABELS "d3d11;interop;hdr")
+        set_property(TEST native_pq422_upload PROPERTY ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+            "PATH=path_list_prepend:${VCS_PLACEBO_BUILD_DIR}/src"
+            "PATH=path_list_prepend:${VCS_PLACEBO_RUNTIME_DIR}"
+            "PATH=path_list_prepend:${FFMPEG_ROOT}/bin")
+    endif()
 
     add_executable(test_hdr10_present
         tests/test_hdr10_present.cpp

@@ -21,6 +21,28 @@
 
 所有优化轮稳态队列丢弃、软解、CPU 下载、额外 GPU 输入复制和回退均为 0。四路查询轮最大相邻提交间隔 65.3 ms。短片复测不能排除偶发长帧。仅关掉视口优化的单路对照为 3.42 fps，GPU 映射中位数 35.65 ms，超过每帧约 33.4 ms 的预算。两台机器实测 P010 BindFlags 都为 520，可直接采样。其他设备继续依据实际纹理标志决定是否复制。
 
-`src/render/d3d11_context.cpp:337–343` 默认只为 8086:46D4 启用快速视口。`src/render/placebo_d3d11_input.c:188–222` 的 `render_frame` 只在使用有效 CUVA 统计且宽高均缩小时直接双线性采样。保留同一色调映射、色域处理和 CUVA 亮度统计，未实现完整创作曲线。缩小时边缘与高频细节可能不同。设 `VCS_VIVID_VIEWPORT=0` 关闭，设为 `1` 可在其他设备对照。原始硬解尺寸不变。`src/app/main_window.cpp:1994–2030` 的 `updateFullResolutionRoi` 在放大时恢复原始分辨率，暂停时按当前 PTS 刷新一次。放大时不保证实时帧率。
+`src/render/d3d11_context.cpp:337–343` 默认只为 8086:46D4 启用快速视口。`src/render/placebo_d3d11_input.c` 的 `render_frame` 只在使用有效 CUVA 统计且输出宽高均小于源帧时直接双线性采样。保留同一色调映射、色域处理和 CUVA 亮度统计，未实现完整创作曲线。缩小时边缘与高频细节可能不同。设 `VCS_VIVID_VIEWPORT=0` 关闭，设为 `1` 可在其他设备对照。原始硬解尺寸不变。`src/app/main_window.cpp` 的 `updateFullResolutionRoi` 在放大时把 Vivid 的可见源 ROI 直接映射到显示尺寸目标（勾选 Full-resolution ROI 时仍保留源尺寸目标），并在目标或裁剪变化时于暂停状态下按当前 PTS 刷新一次。2.49× 的 N150 复测见下文。
 
 新增 `native_vivid_viewport` 检查发现首次解码和跳回 PTS 0 时 FFmpeg 元数据标志从 19 变为 3。`src/media/decoder_session.cpp:925–948` 的 `processDecodedFrame` 只保留首帧 CUVA 缓冲区，同源同起点且缺失时才补回。修复后两次均为 19。N150 的首帧 1080p 预览相对原缩放滤镜 RGB 平均绝对差为 2.04/255，恢复 4K 后逐像素一致。见 `out/n150/release1/roi.txt`。读回仅用于测试，不进入常规播放。
+
+## 最终回归与补充验证（2026-12-20）
+
+最终 Windows x64 Release 的 SHA-256 为 `E333ED4301DFA327157CD6DEEBEFB60F29EF77D9BAB15E2B5D69AF1A889E17F1`，`out/VideoCompareStudio-4K-HDR/VideoCompareStudio.exe` 与 `out/hdr-gpu/VideoCompareStudio.exe` 一致。记录在 `out/verify-1219/`。下面的 FPS 仍是应用成功提交的不同有效 PTS，不是显示面板的扫描结果。
+
+### 四路 4K60 Dolby Vision 与 36 项 CTest
+
+- `scripts/validate_portable_release.ps1` 核对便携目录与构建目录的可执行文件后，36/36 CTest 通过，其中包含新增的 `native_pq422_upload` 和扩展后的 `native_vivid_viewport`。四轮 30 秒测试依次为无选择、选中 1/3、无选择、选中 1/3；每路 59.60、59.96、59.99、59.67 个不同帧/s，P95 间隔 20.4、20.0、20.3、20.5 ms，最长间隔 37.1、33.1、30.1、35.0 ms，0 次回退提交。日志见 `out/verify-1219/dv-gate-final/` 与 `out/verify-1219/dv-gate-final-validation.txt`。
+- 这是 25 ms 静默帧延迟等待回退后的结果：先前同一台 RTX 4060 Ti 的四路原生 Dolby Vision 预览因每次孤立成功都重置等待计时，稳定在 19 fps 附近；关闭 waitable 或加入回退后才恢复到 58–60 fps。`b5960a1` 仅把这个回退条件改为 25 ms。
+
+### 高帧率 SDR 与 10-bit 4:2:2 PQ
+
+- `DJI_20260823151323_0041_D.MP4` 是 3840×2160、59.94 fps、10-bit BT.709 SDR。自动选路（不强制 `VCS_UNIFIED_GRID`）下，单路 20 秒为 59.88 个不同帧/s（P95 20.2 ms，最长 48.1 ms），四路 20 秒每路 59.95（P95 20.0 ms，最长 22.9 ms），回退 0。现在 `highRatePreview` 让单路高帧率 10-bit SDR / 4:2:2 PQ 也使用带节奏的统一网格。日志在 `out/verify-1219/sdr0041-1-final` 和 `sdr0041-4-final`。
+- `3E2A3729.MP4` 是 3840×2160、59.94 fps、HEVC Rext 10-bit 4:2:2 PQ，仍需软件解码。新的原生预览把 CPU 解出的原始 YUV422P10LE 平面上传一次到共享 D3D11 设备，再在 GPU 上做 BT.2390 和显示尺寸输出，保持完整 4K 源栅格（不因 960×540 视口提示缩小）。单路 12 秒默认路径为 46.05 个不同帧/s，`VCS_SOFTWARE_422_GPU=0` 的旧滤镜路径为 28.85；仍低于 60 fps，不能称为实时。`VCS_TRACE_HDR_DECISION=1` 的 616/616 帧均为 `path=d3d11-sdr ... operator=bt.2390 cpu_transfer=1 fallback=0`。见 `out/verify-1219/pq422-1-final` 与 `pq422-off-1-final`。
+- `native_pq422_upload` 用固定 BT.2390（`VCS_HDR_FIXED_SDR=1`，两边都关闭自适应峰值检测）对照旧软件 libplacebo 滤镜：完整 3840×2160 输出的 RGB MAE 0.108/255，最大单通道差 4；同时检查视口提示没有缩小源栅格、没有 CPU 预览，裁剪关闭后仍走原生路径。默认 PQ 自动路径与滤镜的差异包含滤镜开启、原生预览不保留的峰值检测历史，不属于上传路径差异。
+
+### N150：Vivid 缩放 ROI 直采样
+
+- 用 5 次滚轮把 4 路 4K30 `VID_20250101_095359.MP4` 的联动视图放大到 2.49×（可见区域 1543×868）。旧路径在放大后要求源尺寸的 3840×2160 原生预览，N150 掉到 HUD 的 2.7–5.7 fps；`b5960a1` 的 `zoom5` 仍为 3840×2160，最终 JSONL 的整段平均仅 12.37 fps（其中含启动空窗）。见 `out/n150/lab-1219-remote/zoom5/`。
+- 现在未勾选 Full-resolution ROI 时，缩放后的 Vivid 只把视图的归一化 ROI 直接渲染到正常的 960×540 目标，保留源采样细节且不再生成 4K 中间纹理。`MainWindow::updateFullResolutionRoi` 计算裁剪，`DecoderSession` 以 16 位原子量传到原生 D3D11 桥，写入 libplacebo `pl_frame.crop`；`DecodedFrame::nativeSdrPreviewCropped` 让统一网格对该帧使用单位视图，避免二次裁剪。勾选 Full-resolution ROI 时保留原来的源尺寸路径。
+- 最终构建的 N150 实测见 `out/n150/lab-1219-remote/zoom7/`：放大前 2 秒快照的映射增量为 29.80 fps；放大后 140.71→152.74 秒（12.03 秒）每路 `mapped` 30.09、`presented` 30.01 个不同 PTS/s，最终目标为 960×540。截图 HUD 的 >=500 ms 窗口受启动长停顿后的突发影响会显示 32–45，连续快照差分更能代表稳态。该次测试的 `zoom.txt` 记录窗口在启动约 26 秒后才可用、置前耗时约 90 秒；`summary.csv` 的 `fps` 字段包含启动空窗（27.92），因此这里使用原始 JSONL 的连续增量。
+- `native_vivid_viewport` 新增缩放裁剪检查：3840×2160 源的中心 50% 区域渲染到 1920×1080 目标，与源尺寸参考的同一中心区域相比 RGB MAE 0.54/255；清除裁剪后读回的图像与初始整幅视口逐像素一致。

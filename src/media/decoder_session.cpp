@@ -34,6 +34,22 @@ namespace {
 
 constexpr int ReferenceSdrToneMap = 5;
 
+quint64 packNativePreviewCrop(float x, float y, float width, float height)
+{
+    if (!(width > 0.0f && height > 0.0f)) return 0;
+    const float left = qBound(0.0f, x, 1.0f);
+    const float top = qBound(0.0f, y, 1.0f);
+    const float right = qBound(left, left + width, 1.0f);
+    const float bottom = qBound(top, top + height, 1.0f);
+    if (!(right > left && bottom > top)) return 0;
+    if (left <= 0.0f && top <= 0.0f && right >= 1.0f && bottom >= 1.0f) return 0;
+    const auto encode = [](float value) {
+        return static_cast<quint64>(qRound(qBound(0.0f, value, 1.0f) * 65535.0f));
+    };
+    return encode(left) | (encode(top) << 16) | (encode(right - left) << 32)
+        | (encode(bottom - top) << 48);
+}
+
 QString toneMapAlgorithmName(int algorithm)
 {
     switch (algorithm) {
@@ -230,6 +246,12 @@ void DecoderSession::setNativePreviewTargetSize(QSize size)
     const int h = qBound(0, size.height(), 8192);
     nativePreviewTargetWidth_.store(w < 2 || h < 2 ? 0 : w);
     nativePreviewTargetHeight_.store(w < 2 || h < 2 ? 0 : h);
+}
+
+bool DecoderSession::setNativePreviewCrop(float x, float y, float width, float height)
+{
+    const quint64 packed = packNativePreviewCrop(x, y, width, height);
+    return nativePreviewCrop_.exchange(packed) != packed;
 }
 
 bool DecoderSession::setHdrOutputTarget(int target)
@@ -1045,10 +1067,20 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             loggedWidth = targetWidth;
             qInfo("VCS_TARGET %dx%d", targetWidth, targetHeight);
         }
+        const quint64 cropBits = nativePreviewCrop_.load();
+        const auto cropChannel = [cropBits](int shift) {
+            return static_cast<float>((cropBits >> shift) & 0xffffu) / 65535.0f;
+        };
+        const bool cropped = cropBits != 0;
+        const float cropX = cropChannel(0);
+        const float cropY = cropChannel(16);
+        const float cropW = cropChannel(32);
+        const float cropH = cropChannel(48);
         bool vividStatisticsUsed = false;
         auto view = d3d11Context_->renderNativeHdrPreview(
             rawFrame, static_cast<unsigned>(targetWidth), static_cast<unsigned>(targetHeight),
-            vividStatisticsUsed, nativeHdrInput_, nativeHdrSampleableCopy_, nativeToneMap, referenceSdr, decision);
+            vividStatisticsUsed, nativeHdrInput_, nativeHdrSampleableCopy_, nativeToneMap, referenceSdr, decision,
+            cropX, cropY, cropW, cropH);
         if (view) {
             auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
             if (!decoded) return false;
@@ -1058,6 +1090,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             if (decision.metadata == VCS_HDR_METADATA_DOLBY_VISION) profile::count(profile::rpu);
             decoded->nativeSdrPreview = std::move(view);
             decoded->nativeSdrPreviewSize = QSize(targetWidth, targetHeight);
+            decoded->nativeSdrPreviewCropped = cropped;
             // The RGB target now owns the preview. Keeping the AVFrame here
             // would pin the decoder array slice until the presentation queue drains.
             decoded->nativeFrame.reset();

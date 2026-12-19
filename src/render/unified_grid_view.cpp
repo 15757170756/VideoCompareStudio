@@ -709,10 +709,13 @@ void UnifiedGridView::presentGrid()
         const auto& view = viewTransforms_[slot == abPreviewReference_ ? abPreviewCandidate_ : slot];
         if (gpuPreviews_[slot]) {
             const auto& preview = gpuPreviews_[slot];
+            // A zoomed Vivid preview already contains only the source ROI;
+            // showing the whole texture must not crop it a second time.
+            const bool alreadyCropped = preview->nativeSdrPreviewCropped;
             tiles.push_back({preview->nativeSdrPreview.get(), nullptr, false, preview->width, preview->height,
-                             static_cast<float>(view.scale),
-                             static_cast<float>(view.panX),
-                             static_cast<float>(view.panY)});
+                             alreadyCropped ? 1.0f : static_cast<float>(view.scale),
+                             alreadyCropped ? 0.0f : static_cast<float>(view.panX),
+                             alreadyCropped ? 0.0f : static_cast<float>(view.panY)});
             continue;
         }
         if (const auto& frame = hardwareFrames_[slot]) {

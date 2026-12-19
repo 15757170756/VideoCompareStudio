@@ -4,6 +4,12 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Vivid zoom ROI and final HDR regression · 2026-12-20
+
+Zoomed Vivid tiles now render the visible source ROI directly into the display-sized native target instead of creating a 3840×2160 intermediate. On Intel N150, four 4K30 Vivid streams at 2.49× zoom went from a source-sized target and 2.7–5.7 HUD fps to a 960×540 target with 30.09 mapped and 30.01 distinct presented PTS/s in a 12-second steady window; the crop matches the centre of the source-size preview at RGB MAE 0.54/255. An explicit Full-resolution ROI choice keeps the previous source-sized path. See [measurements and test scope](docs/playback_validation_zh.md#最终回归与补充验证2026-12-20).
+
+The same Windows Release binary passed 36/36 CTest and the four-run 4K60 Dolby Vision gate (59.60–59.99 fps per tile, zero fallback presents). The 10-bit 4:2:2 PQ software upload reaches 46.05 fps from 28.85 with the upload disabled and matches the fixed-BT.2390 filter reference at MAE 0.108/255; it is not real-time. High-rate 10-bit SDR reaches 59.88 fps single and 59.95 fps with four tiles.
+
 ## Grid startup, presentation and Vivid viewport · 2026-12-19
 
 Contiguous startup slots are probed together. The unified grid primes linked decoders before clock start. The tested RTX 4060 Ti uses three swap-chain buffers and up to two pending flips. The tested Intel N150 uses direct plane sampling only for downscaled Vivid SDR previews with valid scene statistics. A seek back to the first display frame can recover its missing CUVA side data. See [measurements, test scope and overrides](docs/playback_validation_zh.md). The same Release executable passed 35 functional tests and the four-run P8.4 gate. Startup latency remains measurable. UHD 770 and AMD remain unverified.

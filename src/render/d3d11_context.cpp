@@ -84,7 +84,8 @@ bool D3D11Context::nativeHdrPreviewEnabled() const
 std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed,
     VcsPlaceboInput*& input, Microsoft::WRL::ComPtr<ID3D11Texture2D>& sampleableCopy,
-    int toneMapMode, bool referenceSdr, VcsHdrDecision& decision)
+    int toneMapMode, bool referenceSdr, VcsHdrDecision& decision,
+    float cropX, float cropY, float cropW, float cropH)
 {
     vividStatisticsUsed = false;
 #ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
@@ -197,10 +198,11 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
             queries_.begin(immediateContext_.Get(), profile::hdrGpu, profile::worker);
         }
         const auto renderStart = profile::start();
-        ok = vcs_placebo_d3d11_render_cached(nativeHdrPreview_, cacheInput || upload422 ? &input : nullptr,
-                                               frame, cacheInput ? &target->nativeOutput : nullptr,
-                                               target->texture.Get(), authored, vivid, toneMapMode,
-                                               referenceSdr, &vividStatisticsUsed, &decision);
+        ok = vcs_placebo_d3d11_render_cached_roi(nativeHdrPreview_, cacheInput || upload422 ? &input : nullptr,
+                                                 frame, cacheInput ? &target->nativeOutput : nullptr,
+                                                 target->texture.Get(), authored, vivid, toneMapMode,
+                                                 referenceSdr, &vividStatisticsUsed, &decision,
+                                                 cropX, cropY, cropW, cropH);
         profile::elapsed(profile::hdrCpu, renderStart);
         queries_.end(immediateContext_.Get());
     }
@@ -221,6 +223,10 @@ std::shared_ptr<ID3D11ShaderResourceView> D3D11Context::renderNativeHdrPreview(
     Q_UNUSED(toneMapMode);
     Q_UNUSED(referenceSdr);
     Q_UNUSED(decision);
+    Q_UNUSED(cropX);
+    Q_UNUSED(cropY);
+    Q_UNUSED(cropW);
+    Q_UNUSED(cropH);
     return {};
 #endif
 }

@@ -2005,15 +2005,27 @@ void MainWindow::updateFullResolutionRoi()
     for (int slot = 0; slot < MaxSources; ++slot) {
         const bool active = slot < activeSlotCount_ && slotLoaded_[slot] && decoderStarted_[slot];
         const bool inPair = compare && (slot == referenceSlot_ || slot == targetSlot_);
+        const bool slotZoomed = inPair ? pairZoomed : zoomed(slot);
         const auto& frame = currentFrames_[slot];
         const bool nativePreview = frame && frame->nativeSdrPreview;
         const bool vividViewport = nativePreview && frame->vividStatisticsUsed
             && d3d11Context_ && d3d11Context_->vividViewportEnabled();
-        const bool wanted = (fullResolutionRoi_ || vividViewport) && active
-            && (inPair ? pairZoomed : zoomed(slot));
-        if (decoders_[slot].setFullResolutionPreview(wanted)) {
-            roiRefreshPending_[slot] = wanted;
-        } else if (!wanted) {
+        // The explicit option keeps a source-sized preview. Otherwise a zoomed
+        // Vivid tile renders its visible source ROI straight into the normal
+        // display-sized target. That preserves source sampling detail without
+        // forcing four full-size libplacebo passes (N150 zoom dropped to 3-7 fps).
+        const bool fullWanted = fullResolutionRoi_ && active && slotZoomed;
+        const bool cropWanted = !fullResolutionRoi_ && vividViewport && active && slotZoomed;
+        bool changed = decoders_[slot].setFullResolutionPreview(fullWanted);
+        if (cropWanted) {
+            const auto crop = activeViewTransform(slot).normalizedCrop();
+            changed |= decoders_[slot].setNativePreviewCrop(crop[0], crop[1], crop[2], crop[3]);
+        } else {
+            changed |= decoders_[slot].setNativePreviewCrop(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        if (changed) {
+            roiRefreshPending_[slot] = active;
+        } else if (!fullWanted && !cropWanted) {
             roiRefreshPending_[slot] = false;
         }
         if (!roiRefreshPending_[slot] || forceNextFrame_[slot] || sourceStartPending_[slot]) continue;
@@ -2024,7 +2036,7 @@ void MainWindow::updateFullResolutionRoi()
         const auto displayed = nativePreview ? frame->nativeSdrPreviewSize : frame->softwarePreview.size();
         if (displayed == QSize(frame->width, frame->height)) continue;
         // A paused viewer will not consume newer frames. Request one refresh
-        // at the current PTS when entering native ROI mode, not on every pan.
+        // at the current PTS whenever the native ROI target or crop changes.
         decoders_[slot].seek(frame->timelinePtsUs);
         forceNextFrame_[slot] = true;
     }

@@ -139,7 +139,126 @@ void checkVividViewport(const vcs::MediaMetadata& media)
         const double mae = double(error) / (3.0 * preview.width() * preview.height());
         std::cout << "Vivid viewport RGB MAE (8-bit): " << mae << ", native ROI identical\n";
         require(mae < 4.0, "unexpectedly large viewport difference on Vivid fixture");
+
+        // Zoomed Vivid previews sample the visible source ROI directly into the
+        // display-sized target. Verify it is the same pixels as the centre of
+        // the source-resolution preview, not the full downscaled frame.
+        decoder.setFullResolutionPreview(false);
+        require(decoder.setNativePreviewCrop(0.25f, 0.25f, 0.5f, 0.5f), "Vivid crop did not change");
+        require(!decoder.setNativePreviewCrop(0.25f, 0.25f, 0.5f, 0.5f), "Vivid crop changed on duplicate");
+        decoder.seek(initial->timelinePtsUs);
+        const auto cropped = takeFrame(decoder);
+        require(cropped->sourcePts == initial->sourcePts && cropped->nativeSdrPreviewCropped
+                    && cropped->nativeSdrPreview && cropped->nativeSdrPreviewSize == viewport
+                    && cropped->vividStatisticsUsed && cropped->softwarePreview.isNull(),
+                "zoomed Vivid crop lost its display-sized native preview");
+        const QImage cropPreview = readPixels(context, cropped);
+        const QImage expectedCrop = referenceFull.copy(
+            (referenceFull.width() - viewport.width()) / 2,
+            (referenceFull.height() - viewport.height()) / 2,
+            viewport.width(), viewport.height());
+        require(cropPreview.size() == expectedCrop.size()
+                    && cropPreview.format() == QImage::Format_RGBA8888
+                    && expectedCrop.format() == QImage::Format_RGBA8888,
+                "Vivid crop reference format mismatch");
+        qint64 cropError = 0;
+        int cropWorst = 0;
+        for (int y = 0; y < cropPreview.height(); ++y) {
+            const auto* a = cropPreview.constScanLine(y);
+            const auto* b = expectedCrop.constScanLine(y);
+            for (int x = 0; x < cropPreview.width(); ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const int difference = qAbs(int(a[4 * x + c]) - int(b[4 * x + c]));
+                    cropError += difference;
+                    cropWorst = qMax(cropWorst, difference);
+                }
+            }
+        }
+        const double cropMae = double(cropError) / (3.0 * cropPreview.width() * cropPreview.height());
+        std::cout << "Vivid zoom ROI RGB MAE (8-bit): " << cropMae << ", worst " << cropWorst
+                  << ", target " << cropped->nativeSdrPreviewSize.width() << 'x'
+                  << cropped->nativeSdrPreviewSize.height() << '\n';
+        require(cropMae < 4.0, "zoomed Vivid crop differs from the source ROI reference");
+        require(decoder.setNativePreviewCrop(0.0f, 0.0f, 0.0f, 0.0f), "Vivid crop did not clear");
+        decoder.seek(initial->timelinePtsUs);
+        const auto restored = takeFrame(decoder);
+        require(restored->sourcePts == initial->sourcePts && !restored->nativeSdrPreviewCropped
+                    && restored->nativeSdrPreviewSize == viewport,
+                "clearing the zoom crop did not restore the full Vivid viewport");
+        require(readPixels(context, restored) == preview, "clearing the zoom crop changed viewport pixels");
     }
+}
+
+void checkNativePq422Upload(const vcs::MediaMetadata& media)
+{
+    require(media.isHdr && media.isHevc422TenBit() && media.colorTransfer == AVCOL_TRC_SMPTE2084,
+            "expected a 10-bit 4:2:2 HEVC PQ source");
+    require(qgetenv("VCS_SOFTWARE_422_GPU") != QByteArrayLiteral("0"),
+            "the native 4:2:2 upload test cannot run with the upload disabled");
+    // The default PQ path lets the filter enable adaptive peak detection while
+    // the native renderer does not keep peak history. Fix both to the same
+    // deterministic BT.2390 curve so this test checks the upload and mapping,
+    // not that pre-existing tone-map policy difference.
+    qputenv("VCS_HDR_FIXED_SDR", "1");
+
+    // The existing software libplacebo filter is the colour reference. It
+    // keeps the source raster, so no resampling is hidden by this comparison.
+    QImage reference;
+    qint64 referencePts = 0;
+    {
+        vcs::DecoderSession software;
+        require(software.start(media, nullptr), "could not start the 4:2:2 filter reference decoder");
+        const auto filtered = takeFrame(software);
+        require(filtered->hdrDecision.path == VCS_HDR_FILTER_SDR && filtered->toneMapped
+                    && !filtered->nativeSdrPreview
+                    && filtered->softwarePreview.size() == QSize(media.width, media.height),
+                "4:2:2 PQ software reference path changed");
+        reference = filtered->softwarePreview.convertToFormat(QImage::Format_RGBA8888);
+        referencePts = filtered->sourcePts;
+    }
+
+    vcs::D3D11Context context;
+    require(context.initialize(), "could not create a D3D11 device for the 4:2:2 upload");
+    vcs::DecoderSession decoder;
+    // A viewport hint must not shrink the uploaded source raster.
+    decoder.setNativePreviewTargetSize(QSize(media.width / 2, media.height / 2));
+    require(decoder.start(media, &context), "could not start the native 4:2:2 upload decoder");
+    const auto frame = takeFrame(decoder);
+    require(decoder.activeMode() == vcs::DecodeMode::Software,
+            "4:2:2 upload test unexpectedly used hardware decoding");
+    require(frame->sourcePts == referencePts, "4:2:2 upload and reference reached different frames");
+    require(frame->nativeSdrPreview && frame->softwarePreview.isNull() && !frame->nativeFrame,
+            "4:2:2 PQ did not stay on the native GPU preview path");
+    require(frame->nativeSdrPreviewSize == QSize(media.width, media.height),
+            "4:2:2 upload path shrank the source raster");
+    require(frame->hdrDecision.path == VCS_HDR_NATIVE_SDR && !frame->hdrDecision.fallback
+                && frame->hdrDecision.cpu_pixel_transfer
+                && frame->hdrDecision.fixed_sdr
+                && frame->hdrDecision.metadata == VCS_HDR_METADATA_NONE,
+            "4:2:2 PQ frame was not uploaded for native tone mapping");
+
+    const QImage preview = readPixels(context, frame);
+    require(preview.size() == reference.size(), "4:2:2 upload preview and reference differ in size");
+    qint64 error = 0;
+    int worst = 0;
+    for (int y = 0; y < preview.height(); ++y) {
+        const auto* a = preview.constScanLine(y);
+        const auto* b = reference.constScanLine(y);
+        for (int x = 0; x < preview.width(); ++x) {
+            for (int c = 0; c < 3; ++c) {
+                const int difference = qAbs(int(a[4 * x + c]) - int(b[4 * x + c]));
+                error += difference;
+                worst = qMax(worst, difference);
+            }
+        }
+    }
+    const double mae = double(error) / (3.0 * preview.width() * preview.height());
+    std::cout << "4:2:2 PQ native upload RGB MAE (8-bit, fixed BT.2390): " << mae
+              << ", worst channel difference " << worst
+              << ", source " << frame->nativeSdrPreviewSize.width() << 'x'
+              << frame->nativeSdrPreviewSize.height() << '\n';
+    require(mae < 4.0, "4:2:2 upload differs from the libplacebo filter reference");
+    std::cout << "PASS: 4:2:2 PQ uploads its original planes once and matches the filter reference\n";
 }
 
 void checkNativeHdrRoi(const vcs::MediaMetadata& media)
@@ -414,6 +533,12 @@ int main(int argc, char** argv)
             require(source.ok && source.metadata.isHdr && source.metadata.width > 1920,
                     "expected a native HDR ROI fixture wider than 1920");
             checkNativeHdrRoi(source.metadata);
+            return 0;
+        }
+        if (args[1] == QStringLiteral("--pq422-upload") && args.size() == 3) {
+            const auto source = vcs::MediaProbe{}.probe(args[2]);
+            require(source.ok, "could not probe the 4:2:2 PQ fixture");
+            checkNativePq422Upload(source.metadata);
             return 0;
         }
         if (args[1] == QStringLiteral("--hdr-hardware") && args.size() == 4) {

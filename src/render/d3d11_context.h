@@ -47,7 +47,8 @@ public:
     std::shared_ptr<ID3D11ShaderResourceView> renderNativeHdrPreview(
         const AVFrame* frame, unsigned width, unsigned height, bool& vividStatisticsUsed,
         VcsPlaceboInput*& input, Microsoft::WRL::ComPtr<ID3D11Texture2D>& sampleableCopy,
-        int toneMapMode, bool referenceSdr, VcsHdrDecision& decision);
+        int toneMapMode, bool referenceSdr, VcsHdrDecision& decision,
+        float cropX = 0.0f, float cropY = 0.0f, float cropW = 0.0f, float cropH = 0.0f);
     void releaseNativeHdrInput(VcsPlaceboInput*& input);
 
 private:
