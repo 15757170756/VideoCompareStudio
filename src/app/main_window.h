@@ -88,7 +88,6 @@ private:
     void selectCompareTile(int slot);
     void updateCompareSelection();
     void refreshMediaViews();
-    void updateDefaultFill();
     int gridCadenceAnchor() const;
     void startDecoderForSlot(int slot);
     void openComparisonScene(const QStringList& paths, const QString& name);
@@ -154,8 +153,6 @@ private:
     QWidget* inspectorRail_ = nullptr;
     QToolButton* timelineToggle_ = nullptr;
     QToolButton* fullscreenToggle_ = nullptr;
-    QToolButton* fillToggle_ = nullptr;
-    bool fillChosen_ = false;
     QToolButton* infoToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
     QLabel* hdrStatusLabel_ = nullptr;

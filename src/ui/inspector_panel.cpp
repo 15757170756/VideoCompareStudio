@@ -163,7 +163,7 @@ InspectorPanel::InspectorPanel(QWidget* parent)
     viewHelp->setStyleSheet("color: #9aa5b5; font-size: 10px;");
     viewLayout->addWidget(viewHelp);
     auto* nativeRoi = new QCheckBox(uiText("Full-resolution ROI preview"), viewTab);
-    nativeRoi->setToolTip(uiText("Keep source pixels when zooming software previews and the selected comparison pair. Costs more memory and conversion time."));
+    nativeRoi->setToolTip(uiText("Use source-sized GPU previews when zoomed. Software previews always keep source dimensions."));
     viewLayout->addWidget(nativeRoi);
     connect(nativeRoi, &QCheckBox::toggled, this, &InspectorPanel::fullResolutionRoiChanged);
     auto* resetViews = new QPushButton(uiText("Reset all views"), viewTab);

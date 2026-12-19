@@ -228,12 +228,12 @@
             <translation>每组文件数</translation>
         </message>
         <message>
-            <source>Fill</source>
-            <translation>填满画面</translation>
+            <source>Crop to fill</source>
+            <translation>裁切填满</translation>
         </message>
         <message>
-            <source>Fill each tile by cropping instead of letterboxing</source>
-            <translation>裁切画面边缘来填满画格</translation>
+            <source>Off: fit the entire frame. On: keep aspect ratio and crop the edges to fill each tile.</source>
+            <translation>关闭时等比显示完整画面，可能留黑边。开启时等比放大并裁掉超出画格的边缘。</translation>
         </message>
         <message>
             <source>Folder or comparison JSON path</source>
@@ -304,8 +304,8 @@
             <translation>已保存到 video_cmp_json：%1</translation>
         </message>
         <message>
-            <source>Keep source pixels when zooming software previews and the selected comparison pair. Costs more memory and conversion time.</source>
-            <translation>放大时保留原始像素，适用于软件预览和选中的两路对比。会增加内存用量与转换耗时。</translation>
+            <source>Use source-sized GPU previews when zoomed. Software previews always keep source dimensions.</source>
+            <translation>放大时按源分辨率生成 GPU 预览。软解预览始终保留原始宽高。</translation>
         </message>
         <message>
             <source>Link zoom and pan across all sources</source>

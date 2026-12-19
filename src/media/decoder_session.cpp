@@ -71,9 +71,10 @@ DecoderSession::~DecoderSession()
 }
 
 bool DecoderSession::start(
-    const MediaMetadata& metadata, D3D11Context* d3d11Context, int activeHighResolutionStreams)
+    const MediaMetadata& metadata, D3D11Context* d3d11Context, int activeHighResolutionStreams, int profileSlot)
 {
     stop();
+    profileSlot_ = profileSlot;
     metadata_ = metadata;
     decodePath_ = metadata.filePath;
     activeHighResolutionStreams_ = qMax(1, activeHighResolutionStreams);
@@ -263,11 +264,14 @@ bool DecoderSession::tryTakeFrameForTime(qint64 targetPtsUs, DecodedFramePtr& fr
 
     while (frames_.size() >= 2 && frames_[1]->timelinePtsUs <= targetPtsUs) {
         static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") == 1;
+        profile::count(profile::queueDrops, profileSlot_);
+        if (frames_.front()->nativeSdrPreview) profile::count(profile::mappedDrops, profileSlot_);
         if (trace) qInfo("VCS_QUEUE_DROP %lld", static_cast<long long>(frames_.front()->timelinePtsUs));
         frames_.pop_front();
     }
 
     if (!frames_.empty() && frames_.front()->timelinePtsUs <= targetPtsUs) {
+        profile::count(profile::taken, profileSlot_);
         frame = frames_.front();
         frames_.pop_front();
         lastDisplayedPtsUs_.store(frame->timelinePtsUs);
@@ -716,6 +720,7 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
         AVFrame* transferredFrame = nullptr;
         const AVFrame* previewSource = frame;
         if (result->hardwareFrame) {
+            profile::count(profile::transferAttempts);
             transferredFrame = av_frame_alloc();
             if (!transferredFrame
                 || av_hwframe_transfer_data(transferredFrame, frame, 0) < 0) {
@@ -732,16 +737,9 @@ DecodedFramePtr DecoderSession::makeDecodedFrame(
 
         if (previewSource) {
             const auto sourceFormat = static_cast<AVPixelFormat>(previewSource->format);
-            // Tone-mapped HDR frames keep more detail: the libplacebo graph works
-            // at source resolution and a 720p preview visibly softens 4K HDR.
-            const int previewMaxWidth = toneMapped ? 1920 : 1280;
-            const int previewMaxHeight = toneMapped ? 1080 : 720;
-            const double previewScale = fullResolutionPreview_.load() ? 1.0 : qMin(
-                1.0,
-                qMin(static_cast<double>(previewMaxWidth) / previewSource->width,
-                     static_cast<double>(previewMaxHeight) / previewSource->height));
-            const int previewWidth = qMax(1, static_cast<int>(previewSource->width * previewScale));
-            const int previewHeight = qMax(1, static_cast<int>(previewSource->height * previewScale));
+            // Only the renderer fits pixels to a viewport.
+            const int previewWidth = previewSource->width;
+            const int previewHeight = previewSource->height;
             swsContext_ = sws_getCachedContext(
                 swsContext_, previewSource->width, previewSource->height, sourceFormat,
                 previewWidth, previewHeight, AV_PIX_FMT_BGRA,
@@ -930,6 +928,14 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         return true;
     }
     static const bool trace = qEnvironmentVariableIntValue("VCS_TRACE_PRESENT") != 0 || tracePlaybackStages();
+    if (profile::enabled) {
+        if (rawFrame->format == AV_PIX_FMT_D3D11 && rawFrame->data[0]) {
+            profile::count(profile::hwFrames);
+            D3D11_TEXTURE2D_DESC desc{};
+            reinterpret_cast<ID3D11Texture2D*>(rawFrame->data[0])->GetDesc(&desc);
+            profile::surface(profileSlot_, desc);
+        } else profile::count(profile::swFrames);
+    }
     if (trace && frameIndex_ == 0 && rawFrame->format == AV_PIX_FMT_D3D11 && rawFrame->data[0]) {
         D3D11_TEXTURE2D_DESC desc{};
         reinterpret_cast<ID3D11Texture2D*>(rawFrame->data[0])->GetDesc(&desc);
@@ -1023,6 +1029,9 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         if (view) {
             auto decoded = makeDecodedFrame(ownedFrame, error, true, true);
             if (!decoded) return false;
+            profile::count(profile::mapped);
+            if (vividStatisticsUsed) profile::count(profile::vividUsed);
+            if (decision.metadata == VCS_HDR_METADATA_DOLBY_VISION) profile::count(profile::rpu);
             decoded->nativeSdrPreview = std::move(view);
             decoded->nativeSdrPreviewSize = QSize(targetWidth, targetHeight);
             // The RGB target now owns the preview. Keeping the AVFrame here
@@ -1035,6 +1044,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             decodedPending_.push_back(std::move(decoded));
             return true;
         }
+        profile::count(profile::fallback);
         decision.fallback = true;
     }
 #endif
@@ -1045,6 +1055,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         decision.cpu_pixel_transfer = true;
         AVFrame* transferred = av_frame_alloc();
         // Hardware transfer copies pixels, not timing, color tags or RPU/HDR side data.
+        profile::count(profile::transferAttempts);
         if (!transferred || av_hwframe_transfer_data(transferred, rawFrame, 0) < 0
             || av_frame_copy_props(transferred, rawFrame) < 0) {
             if (transferred) {
@@ -1322,9 +1333,11 @@ void DecoderSession::pushFrame(const DecodedFramePtr& frame)
         ? decodeGap.nsecsElapsed() / 1000 : 0;
     if (tracePlaybackStages()) wait.start();
     std::unique_lock lock(frameMutex_);
+    const auto queueStart = profile::start();
     frameCondition_.wait(lock, [this]() {
         return frames_.size() < MaxQueuedFrames || stopRequested_.load();
     });
+    profile::elapsed(profile::queueWait, queueStart);
     if (stopRequested_.load()) {
         return;
     }
@@ -1392,6 +1405,7 @@ bool DecoderSession::consumeCommands(
 
 void DecoderSession::workerMain()
 {
+    profile::worker = profileSlot_;
     DecodePlanner planner;
     const QString proxyPath = metadata_.filePath + QStringLiteral(".vcsproxy.mp4");
     const bool proxyAvailable = QFileInfo::exists(proxyPath);

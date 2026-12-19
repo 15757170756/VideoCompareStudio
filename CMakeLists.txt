@@ -101,6 +101,8 @@ add_library(vcs_core STATIC
     src/media/hdr_tonemapper.cpp
     src/media/decoder_session.cpp
     src/render/d3d11_context.cpp
+    src/render/playback_profile.cpp
+    src/render/playback_queries.cpp
     src/render/d3d11_compositor.cpp
     src/render/unified_grid_view.cpp
     src/render/hardware_frame_converter.cpp
@@ -258,9 +260,14 @@ if(BUILD_TESTING)
     target_link_libraries(test_display_frame_index PRIVATE vcs_core)
     add_test(NAME display_frame_index COMMAND test_display_frame_index)
 
-    # Manual media test: fixtures and a D3D11VA adapter are not required by CTest.
+    # Optional real-media regression tests.
     add_executable(test_native_roi tests/test_native_roi.cpp)
     target_link_libraries(test_native_roi PRIVATE vcs_core)
+    set(VCS_SOFTWARE_ROI_CLIP "" CACHE FILEPATH "Optional source-size software playback fixture")
+    if(VCS_SOFTWARE_ROI_CLIP)
+        add_test(NAME software_roi COMMAND test_native_roi "${VCS_SOFTWARE_ROI_CLIP}")
+        set_tests_properties(software_roi PROPERTIES TIMEOUT 90 LABELS "media")
+    endif()
     if(TARGET probe_placebo_d3d11 AND VCS_PLACEBO_DOVI_CLIP)
         foreach(_case IN ITEMS native_dovi_roi_seek native_dovi_roi_decoder_surface_copy)
             add_test(NAME "${_case}" COMMAND test_native_roi
@@ -350,6 +357,15 @@ if(BUILD_TESTING)
         vcs_hdr_fixed_sdr_test(hdr_fixed_sdr_hdr10plus "${VCS_HDR10PLUS_DELIVERY_CLIP}" hdr10plus)
     endif()
 
+    add_executable(test_grid_handoff tests/test_grid_handoff.cpp)
+    target_include_directories(test_grid_handoff PRIVATE src)
+    add_test(NAME grid_handoff COMMAND test_grid_handoff)
+    set_tests_properties(grid_handoff PROPERTIES TIMEOUT 15)
+
+    add_executable(test_playback_profile tests/test_playback_profile.cpp)
+    target_link_libraries(test_playback_profile PRIVATE vcs_core)
+    add_test(NAME playback_profile COMMAND test_playback_profile)
+
     add_executable(test_compare_engine tests/test_compare_engine.cpp)
     target_link_libraries(test_compare_engine PRIVATE vcs_core)
     add_test(NAME compare_engine COMMAND test_compare_engine)
@@ -390,7 +406,7 @@ if(BUILD_TESTING)
     # These test bodies use assert, including expressions with side effects.
     # Keep assertions active for these targets in Release as well as Debug.
     foreach(_target IN ITEMS test_master_clock test_roi_mapper test_pts_mapper
-            test_decode_planner test_compare_engine test_view_transform test_video_tile_drop)
+            test_decode_planner test_compare_engine test_view_transform test_video_tile_drop test_playback_profile)
         if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
             target_compile_options(${_target} PRIVATE /UNDEBUG)
         else()

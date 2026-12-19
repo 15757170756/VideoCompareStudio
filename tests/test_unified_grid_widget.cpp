@@ -139,9 +139,10 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    int failures = 0;
+    int failures = 0, checks = 0;
     const auto check = [&](bool condition, const char* label) {
         std::printf("%s  %s\n", condition ? "PASS" : "FAIL", label);
+        ++checks;
         if (!condition) ++failures;
     };
     RECT client{};
@@ -493,7 +494,40 @@ int main(int argc, char** argv)
     check(grid.readBackBuffer(restored) && restored.pixelColor(240 * restored.width() / 320, 45 * restored.height() / 180) == QColor(Qt::cyan)
         && restored.pixelColor(80 * restored.width() / 320, 45 * restored.height() / 180) != QColor(Qt::cyan),
         "exiting single-source presentation restores the grid");
-    std::printf("\nUnified grid checks: %d/24 passed · %s\n", 24 - failures,
+    // A tall source and an ultrawide source in 16:9 cells. Color the
+    // endpoints so a stretched or cropped image cannot pass the fit check.
+    grid.resetView(0);
+    grid.resetView(1);
+    QImage tall(40, 80, QImage::Format_ARGB32);
+    QImage wide(120, 40, QImage::Format_ARGB32);
+    for (auto* image : {&tall, &wide}) {
+        for (int y = 0; y < image->height(); ++y) {
+            for (int x = 0; x < image->width(); ++x) {
+                const int pos = image == &tall ? y : x;
+                const int length = image == &tall ? image->height() : image->width();
+                image->setPixel(x, y, pos < length / 8 ? qRgb(255, 0, 0)
+                    : pos >= length * 7 / 8 ? qRgb(0, 0, 255) : qRgb(0, 255, 0));
+            }
+        }
+    }
+    grid.setTileImage(0, tall);
+    grid.setTileImage(1, wide);
+    const auto verifyFraming = [&](bool crop) {
+        for (int i = 0; i < 3; ++i) { grid.repaint(); QApplication::processEvents(); }
+        if (!grid.readBackBuffer(captured)) return false;
+        if (crop) {
+            return pixel(5, 5).green() > 240 && pixel(315, 85).green() > 240;
+        }
+        return pixel(5, 45).green() < 5 && pixel(240, 5).green() < 5
+            && pixel(80, 5).red() > 240 && pixel(80, 85).blue() > 240
+            && pixel(165, 45).red() > 240 && pixel(315, 45).blue() > 240;
+    };
+    check(verifyFraming(false), "default framing retains tall and wide image edges");
+    grid.setFillMode(true);
+    check(verifyFraming(true), "explicit crop covers the cells");
+    grid.setFillMode(false);
+    check(verifyFraming(false), "disabling crop restores both source edges");
+    std::printf("\nUnified grid checks: %d/%d passed · %s\n", checks - failures, checks,
                 grid.status().toUtf8().constData());
     grid.close();
     return failures == 0 ? 0 : 1;

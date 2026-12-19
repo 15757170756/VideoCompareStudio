@@ -20,7 +20,7 @@ struct AVFrame;
 #include <memory>
 #include <wrl/client.h>
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_3.h>
 
 namespace vcs {
 
@@ -43,6 +43,9 @@ public:
     void presentVideoFrames();
     QSize previewContentSize(int slot, const QSize& sourceSize) const;
     void clearTile(int slot);
+    void setProfilePts(int slot, qint64 pts, bool synthetic) {
+        if (slot >= 0 && slot < 8) profilePts_[slot] = {pts, synthetic};
+    }
     void setTileHud(int slot, VideoHudText text, QSize source, bool playing, qint64 pts);
     void setOverlayEnabled(bool enabled);
     void setCompareSelection(int first, int second);
@@ -86,6 +89,7 @@ private:
 
 private:
     bool ensureSwapChain(const QSize& physical);
+    bool canSubmitFrame();
     QSize swapChainClientSize_;
     bool createRenderTarget();
     bool ensureTexture(int slot, const QImage& image);
@@ -106,6 +110,11 @@ private:
     QByteArray bufferedPresentTrace_;
     unsigned dxgiBusyPresents_ = 0;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
+    struct CloseEvent { void operator()(HANDLE h) const { CloseHandle(h); } };
+    std::unique_ptr<void, CloseEvent> frameReady_;
+    UINT chainFlags_ = 0;
+    bool frameReserved_ = false;
+    QElapsedTimer frameWait_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> renderTargetView_;
     std::array<QImage, 8> images_;
     // A COM texture reference does not pin its decoder-pool slice.
@@ -154,6 +163,8 @@ private:
         double fps = 0;
         QElapsedTimer rate;
     };
+    struct ProfilePts { qint64 pts = -1; bool synthetic = false; };
+    std::array<ProfilePts, 8> profilePts_{};
     std::array<TileHud, 8> tileHud_;
     bool overlayEnabled_ = true;
     bool fillMode_ = false;

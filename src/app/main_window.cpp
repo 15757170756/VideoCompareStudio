@@ -172,6 +172,7 @@ MainWindow::MainWindow(
     setStyleSheet(QString::fromUtf8(workspaceStyle));
 
     buildUi();
+
     // Capture Shift press/release regardless of which child widget has focus.
     qApp->installEventFilter(this);
 
@@ -196,6 +197,13 @@ MainWindow::MainWindow(
     uiTimer_->setInterval(unifiedGridMode_ ? 4 : 8);
     connect(uiTimer_, &QTimer::timeout, this, &MainWindow::updateTimeline);
     uiTimer_->start();
+    if (profile::enabled) {
+        if (qgetenv("VCS_PROFILE_HUD") == "0") infoToggle_->setChecked(false);
+        const int count = qEnvironmentVariableIntValue("VCS_PROFILE_TILES");
+        if (count > 0 && count <= MaxSources) setComparisonCount(count);
+        if (qgetenv("VCS_PROFILE_FULLSCREEN") == "1")
+            QTimer::singleShot(0, this, &MainWindow::toggleFullscreen);
+    }
 }
 
 MainWindow::~MainWindow()
@@ -245,13 +253,13 @@ void MainWindow::buildUi()
     mediaToggle_ = makeToggle(uiText("Media"), true);
     inspectorToggle_ = makeToggle(uiText("Inspector"), inspectorEnabled_);
     timelineToggle_ = makeToggle(uiText("Timeline"), true);
-    fillToggle_ = new QToolButton(topBar_);
-    fillToggle_->setText(uiText("Fill"));
-    fillToggle_->setCheckable(true);
-    fillToggle_->setToolTip(uiText("Fill each tile by cropping instead of letterboxing"));
-    topLayout->addWidget(fillToggle_);
-    connect(fillToggle_, &QToolButton::clicked, this, [this] { fillChosen_ = true; });
-    connect(fillToggle_, &QToolButton::toggled, this, [this](bool on) {
+    // Never change framing when a probe completes or a comparison group changes.
+    auto* fillToggle = new QToolButton(topBar_);
+    fillToggle->setText(uiText("Crop to fill"));
+    fillToggle->setCheckable(true);
+    fillToggle->setToolTip(uiText("Off: fit the entire frame. On: keep aspect ratio and crop the edges to fill each tile."));
+    topLayout->addWidget(fillToggle);
+    connect(fillToggle, &QToolButton::toggled, this, [this](bool on) {
         if (videoGrid_) {
             videoGrid_->setFillMode(on);
         }
@@ -1730,7 +1738,7 @@ void MainWindow::startDecoderForSlot(int slot)
         ? unifiedGrid_->previewContentSize(slot, QSize(slotMedia_[slot].width, slotMedia_[slot].height))
         : videoGrid_->previewContentSize(slot));
     const bool started = decoders_[slot].start(
-        slotMedia_[slot], d3d11Context_, qMax(1, loadedSourceCount()));
+        slotMedia_[slot], d3d11Context_, qMax(1, loadedSourceCount()), slot);
     decoderStarted_[slot] = started;
     sourceStartPending_[slot] = started;
     forceNextFrame_[slot] = started;
@@ -1749,7 +1757,6 @@ void MainWindow::refreshMediaViews()
 {
     updateCompareSelection();
     videoGrid_->setActiveTileCount(activeSlotCount_);
-    updateDefaultFill();
 
     QVector<QPair<int, MediaMetadata>> sources;
     for (int slot = 0; slot < MaxSources; ++slot) {
@@ -1782,16 +1789,6 @@ void MainWindow::refreshMediaViews()
         }
     }
     updatePlaybackDuration();
-}
-
-void MainWindow::updateDefaultFill()
-{
-    if (fillChosen_) return;
-    int visibleSources = 0;
-    for (int slot = 0; slot < activeSlotCount_; ++slot) {
-        if (slotHasMedia(slot)) ++visibleSources;
-    }
-    fillToggle_->setChecked(visibleSources > 1 && compareMode_ == static_cast<int>(CompareMode::Grid));
 }
 
 int MainWindow::gridCadenceAnchor() const
@@ -1902,7 +1899,6 @@ void MainWindow::onCompareSettingsChanged(
         updateUnifiedTile(referenceSlot_, currentFrames_[referenceSlot_]);
     }
     compareMode_ = mode;
-    if (modeChanged) updateDefaultFill();
     referenceSlot_ = newReference;
     targetSlot_ = newTarget;
     if (pairChanged) {
@@ -2124,6 +2120,7 @@ void MainWindow::updateUnifiedTile(int slot, const DecodedFramePtr& frame, bool 
     }
     const auto present = [this, requestPaint](int target, const DecodedFramePtr& source) {
         if (!source) return;
+        if (profile::enabled) unifiedGrid_->setProfilePts(target, source->timelinePtsUs, source->synthesizedTimestamp);
         if (source->nativeSdrPreview) {
             unifiedGrid_->setTileGpuPreview(target, source, requestPaint);
         } else if (source->nativeFrame && source->nativeFrame->format == AV_PIX_FMT_D3D11) {
@@ -2288,6 +2285,8 @@ void MainWindow::flushHdrDecisions()
 void MainWindow::updateTimeline()
 {
     const GuiPlaybackStage stage("playback_tick");
+    profile::uiHeartbeat();
+    profile::Timer tickProfile{profile::uiTick};
     // The scene barrier stages one first frame per decoder. Normal playback
     // cannot consume or present them until the entire new group is resolved.
     if (sceneFirstFramesPending_) {
@@ -2545,6 +2544,7 @@ void MainWindow::updateTimeline()
     }
     if (tickReporter.active) tickReporter.controlsStageStart = uiTick.nsecsElapsed() / 1000;
 
+    profile::Timer controlsProfile{profile::controlsCpu};
     // Transport text and sliders do not need to redraw at the video frame rate.
     const bool updatePosition = !submitGrid || !masterClock_.isPlaying() || immediatePositionUpdate
         || !gridPositionUpdate_.isValid() || gridPositionUpdate_.hasExpired(80);

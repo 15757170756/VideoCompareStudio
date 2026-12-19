@@ -44,7 +44,7 @@ public:
     DecoderSession(const DecoderSession&) = delete;
     DecoderSession& operator=(const DecoderSession&) = delete;
 
-    bool start(const MediaMetadata& metadata, D3D11Context* d3d11Context, int activeHighResolutionStreams = 1);
+    bool start(const MediaMetadata& metadata, D3D11Context* d3d11Context, int activeHighResolutionStreams = 1, int profileSlot = -1);
     void requestStop();
     void stop();
     void setPlaying(bool playing);
@@ -54,8 +54,8 @@ public:
     void seekToFrameIndex(qint64 frameIndex);
     void step(int frameDelta, qint64 currentDisplayedPtsUs);
     void setPreviewRequired(bool required);
-    // Does not enable readback by itself. Only controls the size of a preview
-    // already needed for software presentation or CPU comparison.
+    // Controls the native GPU tone-map target only. CPU previews always
+    // use source dimensions. This does not enable readback.
     bool setFullResolutionPreview(bool enabled);
     // Native SDR preview target size in physical display pixels. Empty keeps
     // the source raster. Zoomed inspection always requests the source raster so
@@ -125,6 +125,7 @@ private:
     D3D11Context* d3d11Context_ = nullptr;
     VcsPlaceboInput* nativeHdrInput_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> nativeHdrSampleableCopy_;
+    int profileSlot_ = -1;
     std::thread worker_;
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> ready_{false};

@@ -4,6 +4,10 @@ VideoCompare Studio 是一款 Windows 桌面视频对比工具。它可以在一
 
 [v0.3.1-preview.2 图解手册（Word）](docs/VideoCompareStudio-中文使用手册.docx) · [English documentation](README.en.md) · [开发状态](PROJECT_STATUS.md) · [场景导航细节](docs/scene_navigation.md)
 
+## 性能诊断分支
+
+[采集说明](docs/gpu_profile_usage_zh.md) · [四路 HDR 排查和复测数据](docs/gpu_profile_zh.md)。普通启动关闭统计，统一网格启用共享上下文调度和 DXGI 就绪检查。将 4K30 HDR Vivid 样片拖到诊断包内的 `Test-Vivid.cmd` 可以自动对照新旧调度。诊断包可用 `profile_gpu.cmd` 测四路 P8.4，或用 `Manual.cmd` 保留手动换组期间的记录。
+
 ## 快速开始
 
 1. 解压完整便携目录，运行 `VideoCompareStudio.exe`。如需从源码获得可执行文件，见下面的构建步骤。
@@ -29,6 +33,8 @@ VideoCompare Studio 是一款 Windows 桌面视频对比工具。它可以在一
 
 ## 播放与色彩
 
+- 普通窗口和全屏默认等比显示完整画面。画格与视频比例不同时会留黑边。手动开启顶部的 **裁切填满** 才会等比放大并裁边，再点一次恢复。切换对比组保留选择。手动放大后，右击画面可重置视图。
+- CPU 软解预览按每帧原始宽高生成，放大前也保留原始尺寸。画面信息中的箭头表示源尺寸和显示尺寸。多路 4K 软解会占用更多内存和上传带宽。离线导出仍按导出设置处理。
 - 兼容的素材使用 FFmpeg D3D11VA 硬解。显卡按 DXGI 的性能顺序选择。原生 D3D11/libplacebo 构建可直接使用支持着色采样的解码表面，或在 GPU 内复制到可采样纹理后完成 HDR 转 SDR。显卡或素材不支持时会回退。实际帧率取决于编码、驱动、输出模式和磁盘。
 - **色彩 → 自动匹配显示器** 根据 Windows 的显示输出状态选择 HDR 或 SDR 预览。Dolby Vision、HDR10+ 和 HDR Vivid 的元数据使用范围见英文文档。
 - 差异预览可用于定位画面差异。HDR 预览的差异指标基于映射后的画面。

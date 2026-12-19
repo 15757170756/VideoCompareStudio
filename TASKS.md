@@ -70,9 +70,8 @@ Legend: `[ ]` not started · `[-]` in progress · `[x]` verified complete · `[!
 
 ## P2 — Render and comparison quality
 
-- [ ] **P2.1 — Full-resolution software ROI**
-  - Replace 1280×720-only inspection with on-demand full-resolution ROI upload or a GPU upload path.
-  - Keep memory bounded and avoid full-frame readback for all eight sources.
+- [x] **P2.1 — Full-resolution software ROI**
+  - Software previews retain the decoded raster even before zoom. Only CPU comparison operands request hardware readback. Test with `VCS_SOFTWARE_ROI_CLIP`.
 - [ ] **P2.2 — Comparison domain definitions**
   - Separate display-referred comparison from source/technical comparison.
   - Display comparison: same output transform and target display.
