@@ -633,7 +633,15 @@ bool UnifiedGridView::canSubmitFrame()
         return true;
     }
     if (!frameWait_.isValid()) frameWait_.start();
-    if (state != WAIT_TIMEOUT || frameWait_.hasExpired(250)) {
+    // A healthy waitable signals once per display frame. Observed on the
+    // 4060 Ti with native Dolby Vision previews: it signaled only once per
+    // ~52 ms while the SDR direct path still got one signal per frame, which
+    // capped DV playback at 19 fps (VCS_GRID_WAITABLE=0 reached 57.8 fps).
+    // Because each isolated success restarted frameWait_, the old 250 ms
+    // fallback never fired. Give up on a silent waitable well within one
+    // frame: fall back to the unpaced Present path (DO_NOT_WAIT still
+    // reports WAS_STILL_DRAWING when the queue is actually full).
+    if (state != WAIT_TIMEOUT || frameWait_.hasExpired(25)) {
         // A lost signal (e.g. display transition) must not freeze the grid.
         frameReady_.reset();
         profile::count(profile::pacingFallback);
