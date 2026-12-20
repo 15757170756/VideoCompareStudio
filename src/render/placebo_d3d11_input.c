@@ -151,26 +151,32 @@ static bool render_mapped(struct VcsPlaceboD3D11 *bridge, const AVFrame *frame,
         colors.metadata = PL_HDR_METADATA_HDR10PLUS;
     }
     params.color_map_params = &colors;
-    // The N150 fast viewport path uses direct GPU sampling instead of a
-    // full-raster intermediate. Default to bilinear for compatibility, with
-    // explicitly testable cubic alternatives (VCS_VIVID_SCALER) that keep the
-    // display-sized target while improving downscale detail.
+    // Use the mpv default direction: Lanczos for upsampling a smaller source
+    // region and Bicubic for downsampling to the visible tile. libplacebo's
+    // own default downscaler is Hermite, so both directions are explicit here.
+    // Anti-aliasing stays enabled (it widens the kernel when downscaling).
+    params.upscaler = &pl_filter_lanczos;
+    params.downscaler = &pl_filter_bicubic;
+
+    // The N150 Vivid viewport path still keeps its fast-profile default:
+    // measured 4x4K30 presented 5.84 fps with the quality default above versus
+    // 26.01 fps with built-in bilinear sampling. This matches mpv having a
+    // separate fast profile for weak GPUs. VCS_VIVID_SCALER=mpv forces the
+    // quality default; bilinear/hermite/bicubic select explicit fast presets
+    // (hermite/bicubic skip the widened anti-alias kernel).
     if (bridge->vivid_viewport && metadata_used == VCS_HDR_METADATA_CUVA_STATISTICS &&
         target->params.w < frame->width && target->params.h < frame->height) {
         const char *scaler = getenv("VCS_VIVID_SCALER");
-        if (scaler && strcmp(scaler, "hermite") == 0) {
-            // The default downscaler is Hermite; skip anti-aliasing lets
-            // libplacebo use its fast built-in sampler.
-            params.skip_anti_aliasing = true;
-        } else if (scaler && strcmp(scaler, "bicubic") == 0) {
-            params.upscaler = &pl_filter_bicubic;
-            params.downscaler = &pl_filter_bicubic;
-            params.skip_anti_aliasing = true;
-        } else if (scaler && (strcmp(scaler, "default") == 0 || strcmp(scaler, "quality") == 0)) {
-            // Keep the full anti-aliased default scalers for A/B comparison.
-        } else {
+        if (!scaler || !*scaler) scaler = "bilinear";
+        if (strcmp(scaler, "bilinear") == 0) {
             params.upscaler = NULL;
             params.downscaler = NULL;
+        } else if (strcmp(scaler, "hermite") == 0) {
+            params.downscaler = &pl_filter_hermite;
+            params.skip_anti_aliasing = true;
+        } else if (strcmp(scaler, "bicubic") == 0) {
+            params.downscaler = &pl_filter_bicubic;
+            params.skip_anti_aliasing = true;
         }
     }
     // A renderer is shared across sources; do not carry peak history between them.

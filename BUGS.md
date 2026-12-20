@@ -2,6 +2,10 @@
 
 > This file intentionally distinguishes confirmed defects from known incomplete features and unverified risks. Do not promote a suspected issue to a confirmed bug without reproduction steps and logs.
 
+## Pending 4K gate rerun for the final scaler build (2026-12-20)
+
+The final build `613D0DD5…` passes 37/37 CTest. Its quality-default predecessor `2DBDE37B…` passed the four-run 4K60 DV gate at 60.01/60.00/60.00/60.00 fps. The final build only adds the N150 Vivid fast-profile fallback (not taken on the RTX DV path), but the gate rerun could not be valid because the local 4K monitor became inactive and Windows kept only the 1920×1080 USB virtual display; that 1080p run reported 21 fps. Re-run `scripts/validate_portable_release.ps1` with the 4K display active before treating the final binary as gate-verified at 4K60.
+
 ## Fixed: zoomed Vivid preview collapsed to 3–7 fps (2026-12-20)
 
 On the Intel N150, zooming four 4K30 HDR Vivid tiles to 2.49× made the native preview target the full 3840×2160 source raster; the HUD dropped to 2.7–5.7 fps (logs in `out/n150/lab-1219-remote/zoom5`). Zoomed Vivid tiles now render the visible normalized source ROI directly into the 960×540 display target through libplacebo `pl_frame.crop`; the compositor shows that already-cropped texture with an identity view. The same 12-second steady window after zoom measures 30.09 mapped and 30.01 distinct presented PTS/s per tile, matching the 29.80 fps before zoom. `native_vivid_viewport` verifies the crop and its clearing; the explicit Full-resolution ROI option still requests source-sized targets. See [the validation notes](docs/playback_validation_zh.md).

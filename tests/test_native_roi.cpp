@@ -96,6 +96,12 @@ QImage readPixels(vcs::D3D11Context& context, const vcs::DecodedFramePtr& frame)
 
 void checkVividViewport(const vcs::MediaMetadata& media)
 {
+    // Compare the ROI viewport against the full-frame reference with the same
+    // quality filter. The N150 fast profile (bilinear) is intentionally
+    // different from the mpv-default Lanczos/Bicubic quality path; without
+    // this override that filter difference alone is ~4.2 MAE and would hide
+    // the geometry being checked here.
+    qputenv("VCS_VIVID_SCALER", "mpv");
     const QSize source(media.width, media.height);
     const QSize viewport = source / 2;
     QImage reference, referenceFull;

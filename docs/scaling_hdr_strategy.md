@@ -39,6 +39,6 @@ VLC 的本地源码这次没有（没有下载），没有核对它的默认 sca
    - 一个共享 D3D11 context + 一个统一网格 swapchain/呈现（已有）。每路独立解码，但按格子总像素预算；不逐格创建 4K RGB 中间层。
    - 质量/帧率自动分级：以 1–2 秒 GPU/呈现间隔为依据，先降低 scaler 核与内部目标，再考虑降帧；界面可显式选画质档。
    - 8 路 4K60 HDR 的解码/带宽本身对 13700 核显、8700 UHD 630 都很重；不能先承诺 4 路 4K60 HDR 实时。13700 与 8700 必须实测解码、内存带宽、tone-map 三者的瓶颈后再写门槛。
-5. **当前可验证结论：** N150 四路 4K30 HDR Vivid 关闭质量核时达到约 30 fps（1/2/4 路均有录像）；替代 `hermite/bicubic/quality` 在 4 路时只有 9.47/13.27/7.74 mapped fps。若要把 N150 的 HDR 质量档做到 30 fps 以下可接受，应继续找便宜的 area/双线性预处理或只在暂停时用高质量核；默认应继续保实时。N150 上 DV 的当前实测需要重新做（之前数字早于 waitable 回退修复）。
+5. **已采用的默认与 N150 例外：** libplacebo D3D11 HDR 预览显式使用上采样 Lanczos、下采样 Bicubic（anti-alias 保持开启，按倍率加宽卷积核）。这覆盖 RTX 等非 fast 路径；`pl_render_default_params` 原本的下采样是 Hermite。SDR VideoProcessor 和 D3D11Compositor 的最后一次整图绘制不走这组 filter，仍由驱动/线性采样完成。**N150 的 Vivid viewport 仍默认 bilinear 作为 fast profile**：`out/n150/scaler3/` 同一轮 presented/s 为：质量档 1 路 3.55、2 路 1.48、4 路每路 5.84；bilinear 1 路 29.95、4 路 26.01。设 `VCS_VIVID_SCALER=mpv` 可强制质量档；`bilinear`/`hermite`/`bicubic` 是快速测量档。N150 DV 仍需按当前 waitable 修复重新测，不把旧数字当结论。
 
 下一步实现优先：先把质量核做成可切换的单遍渲染档位（不改变现有 HDR path），在 N150/RTX 上量帧时；13700/8700 必须上机测，不以“支持硬解 API”代替 P010/422 的实测。
