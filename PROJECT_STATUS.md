@@ -10,6 +10,10 @@ Paused hover over a tile now shows the source pixel coordinate, format/bit depth
 
 The 960×540 preview target is derived from the current tile cell, display DPR and source aspect, not a constant. On the N150 4×4K30 Vivid test, alternative `VCS_VIVID_SCALER` values (`hermite`, `bicubic`, `quality`) measured 9.47/13.27/7.74 mapped fps versus 29.96 for the default bilinear path, so the default stays bilinear for 30 fps. The final Release binary passed 37/37 CTest and the four-run 4K60 Dolby Vision gate (60.00–59.94 fps per tile, zero fallback presents). See [the full notes](docs/playback_validation_zh.md).
 
+## Restore gapless multi-source grid · 2026-12-20
+
+The 3f7fb93 fit-by-default change left bars when a windowed Grid cell was not 16:9, although a 16:9 fullscreen 2×2 grid looked gapless. `updateDefaultFill` again selects Crop to fill for Grid with more than one loaded source; an explicit user choice stays for the session, while one-source and comparison modes keep the full frame. The 3840×2160 four-HDR screenshot is `out/verify-1219/fill-fixed-4vivid/screen.png`. Final Release `824EAE17E7261CCE2E6001D90F4C020A08154FBED18B09498B32EDA56ACC6ADC` passed 37/37 CTest and the four-run DV gate at 60.00/59.99/60.00/60.00 fps. See [the scaling and HDR strategy notes](docs/scaling_hdr_strategy.md) for the mpv-backed design analysis.
+
 ## Vivid zoom ROI and final HDR regression · 2026-12-20
 
 Zoomed Vivid tiles now render the visible source ROI directly into the display-sized native target instead of creating a 3840×2160 intermediate. On Intel N150, four 4K30 Vivid streams at 2.49× zoom went from a source-sized target and 2.7–5.7 HUD fps to a 960×540 target with 30.09 mapped and 30.01 distinct presented PTS/s in a 12-second steady window; the crop matches the centre of the source-size preview at RGB MAE 0.54/255. An explicit Full-resolution ROI choice keeps the previous source-sized path. See [measurements and test scope](docs/playback_validation_zh.md#最终回归与补充验证2026-12-20).

@@ -106,6 +106,7 @@ private:
     void updateComparisonPreview();
     void updatePreviewRequirements();
     void updateFullResolutionRoi();
+    void updateDefaultFill();
     void updatePixelProbe();
     void hidePixelProbe();
     void setPixelProbeHover(bool unified, int slot, const QPointF& position, bool inside);
@@ -170,6 +171,8 @@ private:
     QWidget* inspectorRail_ = nullptr;
     QToolButton* timelineToggle_ = nullptr;
     QToolButton* fullscreenToggle_ = nullptr;
+    QToolButton* fillToggle_ = nullptr;
+    bool fillChosen_ = false;
     QToolButton* infoToggle_ = nullptr;
     QLabel* readoutLabel_ = nullptr;
     QLabel* hdrStatusLabel_ = nullptr;
