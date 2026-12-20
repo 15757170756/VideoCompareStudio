@@ -254,6 +254,11 @@ bool DecoderSession::setNativePreviewCrop(float x, float y, float width, float h
     return nativePreviewCrop_.exchange(packed) != packed;
 }
 
+void DecoderSession::setSourceProbeHold(bool hold)
+{
+    sourceProbeHold_.store(hold);
+}
+
 bool DecoderSession::setHdrOutputTarget(int target)
 {
     target = qBound(0, target, 1);
@@ -1091,6 +1096,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
             decoded->nativeSdrPreview = std::move(view);
             decoded->nativeSdrPreviewSize = QSize(targetWidth, targetHeight);
             decoded->nativeSdrPreviewCropped = cropped;
+            if (sourceProbeHold_.load()) decoded->sourceProbeFrame = ownedFrame;
             // The RGB target now owns the preview. Keeping the AVFrame here
             // would pin the decoder array slice until the presentation queue drains.
             decoded->nativeFrame.reset();
@@ -1207,6 +1213,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         if (!decoded) return false;
         decoded->sourceColor = std::move(records[i].source);
         decoded->hdrDecision = records[i].decision;
+        if (sourceProbeHold_.load() && toneInput) decoded->sourceProbeFrame = toneInput;
         decodedPending_.push_back(std::move(decoded));
     }
     return true;

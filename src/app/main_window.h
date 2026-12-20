@@ -13,10 +13,12 @@
 #include <QEvent>
 #include <QElapsedTimer>
 #include <QFutureWatcher>
+#include <QPointF>
 #include <QVector>
 #include <QStringList>
 
 #include <array>
+#include <memory>
 #include <optional>
 
 class QTimer;
@@ -104,6 +106,10 @@ private:
     void updateComparisonPreview();
     void updatePreviewRequirements();
     void updateFullResolutionRoi();
+    void updatePixelProbe();
+    void hidePixelProbe();
+    void setPixelProbeHover(bool unified, int slot, const QPointF& position, bool inside);
+    void clearPixelProbeHold();
     void applyHdrOutputMode();
     void updateUnifiedTile(int slot, const DecodedFramePtr& frame, bool requestPaint = true);
     void restartPlaybackLoop();
@@ -140,6 +146,17 @@ private:
     qint64 lastFrameCount_ = 0;
     bool fullResolutionRoi_ = false;
     std::array<bool, MaxSources> roiRefreshPending_{};
+    // Paused hover pixel inspector. It reads raw decoded samples, never the
+    // display preview. CPU cache entries are keyed by the retained AVFrame.
+    QLabel* pixelProbeLabel_ = nullptr;
+    bool pixelProbeHovered_ = false;
+    bool pixelProbeUnified_ = false;
+    int pixelProbeSlot_ = -1;
+    QPointF pixelProbeLocalPosition_;
+    std::array<bool, MaxSources> pixelProbeRefreshPending_{};
+    std::array<std::weak_ptr<AVFrame>, MaxSources> pixelProbeCacheSource_;
+    std::array<std::shared_ptr<AVFrame>, MaxSources> pixelProbeCacheCpu_;
+    bool pixelProbeHoldActive_ = false;
 
     D3D11Context* d3d11Context_ = nullptr;
     MediaPanel* mediaPanel_ = nullptr;

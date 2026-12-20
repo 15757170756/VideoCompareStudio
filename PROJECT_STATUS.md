@@ -4,6 +4,12 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Paused raw-pixel inspector and scaling options · 2026-12-20
+
+Paused hover over a tile now shows the source pixel coordinate, format/bit depth/range/matrix, raw YUV codes and matrix/range-converted source RGB. Values come from the decoded source frame (NV12/P010 after an on-demand GPU readback for D3D11VA), not from the scaled or tone-mapped preview. YUV422P shares horizontal chroma, YUV444P does not, and 10-bit codes stay in 0–1023. HDR rows are explicitly labelled as source codes only; tone-mapped RGB is not presented as original data. The new `source_pixel` CTest covers 420/422/444, NV12, P010LE, RGB24, bit-depth and matrix/range cases and pointer mapping.
+
+The 960×540 preview target is derived from the current tile cell, display DPR and source aspect, not a constant. On the N150 4×4K30 Vivid test, alternative `VCS_VIVID_SCALER` values (`hermite`, `bicubic`, `quality`) measured 9.47/13.27/7.74 mapped fps versus 29.96 for the default bilinear path, so the default stays bilinear for 30 fps. The final Release binary passed 37/37 CTest and the four-run 4K60 Dolby Vision gate (60.00–59.94 fps per tile, zero fallback presents). See [the full notes](docs/playback_validation_zh.md).
+
 ## Vivid zoom ROI and final HDR regression · 2026-12-20
 
 Zoomed Vivid tiles now render the visible source ROI directly into the display-sized native target instead of creating a 3840×2160 intermediate. On Intel N150, four 4K30 Vivid streams at 2.49× zoom went from a source-sized target and 2.7–5.7 HUD fps to a 960×540 target with 30.09 mapped and 30.01 distinct presented PTS/s in a 12-second steady window; the crop matches the centre of the source-size preview at RGB MAE 0.54/255. An explicit Full-resolution ROI choice keeps the previous source-sized path. See [measurements and test scope](docs/playback_validation_zh.md#最终回归与补充验证2026-12-20).

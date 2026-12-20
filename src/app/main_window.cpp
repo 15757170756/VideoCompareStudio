@@ -4,6 +4,7 @@
 
 #include "render/d3d11_context.h"
 #include "render/playback_trace.h"
+#include "media/source_pixel.h"
 #include "ui/frame_step_button.h"
 #include "ui/inspector_panel.h"
 #include "ui/media_panel.h"
@@ -16,6 +17,7 @@
 
 extern "C" {
 #include <libavutil/frame.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/pixfmt.h>
 }
 
@@ -526,6 +528,23 @@ void MainWindow::buildUi()
             this, &MainWindow::loadFileIntoTile);
     connect(videoGrid_, &VideoGrid::tileClicked, this, &MainWindow::selectCompareTile);
     unifiedGrid_->setClickHandler([this](int slot) { selectCompareTile(slot); });
+    videoGrid_->setPointerHoverCallback([this](int slot, const QPointF& position, bool inside) {
+        setPixelProbeHover(false, slot, position, inside);
+    });
+    unifiedGrid_->setPointerHoverCallback([this](int slot, const QPointF& position) {
+        setPixelProbeHover(true, slot, position, slot >= 0);
+    });
+    pixelProbeLabel_ = new QLabel(this, Qt::ToolTip | Qt::FramelessWindowHint
+                                        | Qt::WindowStaysOnTopHint | Qt::WindowTransparentForInput
+                                        | Qt::WindowDoesNotAcceptFocus);
+    pixelProbeLabel_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    pixelProbeLabel_->setAttribute(Qt::WA_ShowWithoutActivating);
+    pixelProbeLabel_->setTextFormat(Qt::PlainText);
+    pixelProbeLabel_->setStyleSheet(QStringLiteral(
+        "QLabel { background: rgba(18, 22, 29, 238); color: #f2f5f8; "
+        "border: 1px solid #556273; border-radius: 8px; padding: 9px 11px; "
+        "font-family: 'Segoe UI', 'Microsoft YaHei UI'; font-size: 12px; }"));
+    pixelProbeLabel_->hide();
     const auto setLinkedViews = [this](bool linked) {
         videoGrid_->setLinkedViews(linked);
         unifiedGrid_->setLinkedViews(linked);
@@ -1177,6 +1196,7 @@ void MainWindow::pausePlayback()
 void MainWindow::resumePlayback()
 {
     if (sceneFirstFramesPending_) return;
+    clearPixelProbeHold();
     deferredGlobalStep_ = 0;
     if (anyStartSeekPending()) {
         playWhenReady_ = true;
@@ -2042,6 +2062,205 @@ void MainWindow::updateFullResolutionRoi()
     }
 }
 
+void MainWindow::setPixelProbeHover(bool unified, int slot, const QPointF& position, bool inside)
+{
+    if (!inside || slot < 0) {
+        pixelProbeHovered_ = false;
+        pixelProbeSlot_ = -1;
+        hidePixelProbe();
+        return;
+    }
+    pixelProbeHovered_ = true;
+    pixelProbeUnified_ = unified;
+    pixelProbeSlot_ = slot;
+    pixelProbeLocalPosition_ = position;
+    updatePixelProbe();
+}
+
+void MainWindow::hidePixelProbe()
+{
+    if (pixelProbeLabel_) pixelProbeLabel_->hide();
+}
+
+void MainWindow::clearPixelProbeHold()
+{
+    if (pixelProbeHoldActive_) {
+        for (auto& decoder : decoders_) decoder.setSourceProbeHold(false);
+        pixelProbeHoldActive_ = false;
+    }
+    for (int i = 0; i < MaxSources; ++i) {
+        pixelProbeRefreshPending_[i] = false;
+        pixelProbeCacheCpu_[i].reset();
+        pixelProbeCacheSource_[i].reset();
+        if (currentFrames_[i]) currentFrames_[i]->sourceProbeFrame.reset();
+    }
+    hidePixelProbe();
+}
+
+void MainWindow::updatePixelProbe()
+{
+    if (!pixelProbeLabel_ || !pixelProbeHovered_ || pixelProbeSlot_ < 0) {
+        hidePixelProbe();
+        return;
+    }
+    if (!isActiveWindow() || !isVisible() || sceneSwitchBusy()
+        || compareMode_ != static_cast<int>(CompareMode::Grid)
+        || videoGrid_->abSwapActive() || abSwapUnified_) {
+        hidePixelProbe();
+        return;
+    }
+    bool playing = masterClock_.isPlaying() || playWhenReady_;
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (slotLoaded_[i] && sourceLocal_[i] && sourceClocks_[i].isPlaying()) playing = true;
+    }
+    if (playing) {
+        if (pixelProbeHoldActive_) clearPixelProbeHold();
+        hidePixelProbe();
+        return;
+    }
+
+    int slot = pixelProbeSlot_;
+    int sourceX = 0;
+    int sourceY = 0;
+    if (pixelProbeUnified_) {
+        if (!unifiedGridMode_ || !unifiedGrid_) {
+            hidePixelProbe();
+            return;
+        }
+        int hitSlot = -1;
+        if (!unifiedGrid_->sourcePixelAt(pixelProbeLocalPosition_, &hitSlot, &sourceX, &sourceY)) {
+            hidePixelProbe();
+            return;
+        }
+        slot = hitSlot;
+        pixelProbeSlot_ = hitSlot;
+    } else {
+        if (unifiedGridMode_ || !videoGrid_
+            || !videoGrid_->sourcePixelAt(slot, pixelProbeLocalPosition_, &sourceX, &sourceY)) {
+            hidePixelProbe();
+            return;
+        }
+    }
+    if (slot < 0 || slot >= activeSlotCount_ || !slotLoaded_[slot] || !decoderStarted_[slot]) {
+        hidePixelProbe();
+        return;
+    }
+    const auto frame = currentFrames_[slot];
+    if (!frame) {
+        hidePixelProbe();
+        return;
+    }
+
+    std::shared_ptr<AVFrame> raw;
+    if (frame->sourceProbeFrame) {
+        raw = frame->sourceProbeFrame;
+    } else if (!frame->toneMapped && !frame->toneMappedHdr10 && frame->nativeFrame) {
+        raw = frame->nativeFrame;
+    }
+    if (!raw) {
+        // HDR native/filter previews release their decoder surface after tone
+        // mapping. Ask the decoder for one raw frame at the same paused PTS.
+        if (!pixelProbeRefreshPending_[slot]) {
+            pixelProbeRefreshPending_[slot] = true;
+            decoders_[slot].setSourceProbeHold(true);
+            pixelProbeHoldActive_ = true;
+            decoders_[slot].seek(frame->timelinePtsUs);
+            forceNextFrame_[slot] = true;
+        }
+        hidePixelProbe();
+        return;
+    }
+    pixelProbeRefreshPending_[slot] = false;
+
+    std::shared_ptr<AVFrame> cpu = raw;
+    if (raw->format == AV_PIX_FMT_D3D11) {
+        const auto cached = pixelProbeCacheSource_[slot].lock();
+        if (cached.get() == raw.get() && pixelProbeCacheCpu_[slot]) {
+            cpu = pixelProbeCacheCpu_[slot];
+        } else {
+            // hwframe_transfer_data copies the decoded NV12/P010 planes; it
+            // does not scale, tone-map or change the coded bit depth.
+            auto transferred = std::shared_ptr<AVFrame>(
+                av_frame_alloc(), [](AVFrame* value) { if (value) av_frame_free(&value); });
+            if (!transferred || av_hwframe_transfer_data(transferred.get(), raw.get(), 0) < 0) {
+                hidePixelProbe();
+                return;
+            }
+            av_frame_copy_props(transferred.get(), raw.get());
+            pixelProbeCacheSource_[slot] = raw;
+            pixelProbeCacheCpu_[slot] = transferred;
+            cpu = std::move(transferred);
+        }
+    }
+
+    const SourcePixelTags frameTags{
+        frame->sourceColor.matrix, frame->sourceColor.range,
+        frame->sourceColor.primaries, frame->sourceColor.transfer};
+    const SourcePixelTags containerTags{
+        slotMedia_[slot].colorSpace, slotMedia_[slot].colorRange,
+        slotMedia_[slot].colorPrimaries, slotMedia_[slot].colorTransfer};
+    const SourcePixelTags tags = resolveSourcePixelTags(
+        frameTags, containerTags, cpu->format, frame->width, frame->height);
+    const SourcePixelSample sample = sampleSourcePixel(*cpu, sourceX, sourceY, tags);
+    if (!sample.valid) {
+        hidePixelProbe();
+        return;
+    }
+
+    QString text = QStringLiteral("Pixel (%1, %2)\n").arg(sourceX).arg(sourceY);
+    if (sample.yuv) {
+        QString meta = raw->format == AV_PIX_FMT_D3D11
+            ? QStringLiteral("D3D11VA %1").arg(sample.formatName) : sample.formatName;
+        meta += QStringLiteral(" · %1-bit · %2 · %3")
+                    .arg(sample.bitDepth)
+                    .arg(sourcePixelRangeName(tags.range), sourcePixelMatrixName(tags.matrix));
+        if (sample.hdr) meta += QStringLiteral(" · ") + sourcePixelTransferName(tags.transfer);
+        text += meta + QLatin1Char('\n');
+        text += QStringLiteral("Y %1   U %2   V %3\n")
+                    .arg(sample.rawY).arg(sample.rawU).arg(sample.rawV);
+        if (sample.hasRgb) {
+            if (sample.hdr) {
+                text += QStringLiteral("RGB (source %1/%2, %3-bit)  %4, %5, %6\n")
+                            .arg(sourcePixelMatrixName(tags.matrix))
+                            .arg(sourcePixelTransferName(tags.transfer))
+                            .arg(sample.bitDepth).arg(sample.r).arg(sample.g).arg(sample.b);
+            } else {
+                text += QStringLiteral("RGB (%1)  %2, %3, %4\n")
+                            .arg(sourcePixelMatrixName(tags.matrix))
+                            .arg(sample.r).arg(sample.g).arg(sample.b);
+            }
+        } else {
+            text += QStringLiteral("RGB: unsupported source matrix\n");
+        }
+        if (sample.hdr) text += uiText("Source codes only; not tone-mapped");
+    } else {
+        text += QStringLiteral("%1 · %2-bit").arg(sample.formatName).arg(sample.bitDepth);
+        if (sample.hdr) text += QStringLiteral(" · ") + sourcePixelTransferName(tags.transfer);
+        text += QLatin1Char('\n');
+        text += QStringLiteral("RGB  %1, %2, %3").arg(sample.r).arg(sample.g).arg(sample.b);
+    }
+
+    pixelProbeLabel_->setText(text);
+    pixelProbeLabel_->adjustSize();
+    const QPoint cursor = QCursor::pos();
+    QRect available = screen() ? screen()->availableGeometry() : QRect(cursor - QPoint(100, 100), QSize(800, 600));
+    if (const QScreen* cursorScreen = QGuiApplication::screenAt(cursor)) {
+        available = cursorScreen->availableGeometry();
+    }
+    QPoint at = cursor + QPoint(18, 20);
+    if (at.x() + pixelProbeLabel_->width() > available.right()) {
+        at.setX(cursor.x() - 18 - pixelProbeLabel_->width());
+    }
+    if (at.y() + pixelProbeLabel_->height() > available.bottom()) {
+        at.setY(cursor.y() - 18 - pixelProbeLabel_->height());
+    }
+    at.setX(qMax(available.left(), at.x()));
+    at.setY(qMax(available.top(), at.y()));
+    pixelProbeLabel_->move(at);
+    pixelProbeLabel_->show();
+    pixelProbeLabel_->raise();
+}
+
 void MainWindow::onHdrSettingsChanged(int outputMode, int targetPeakNits, int toneMapMode)
 {
     const bool outputChanged = hdrOutputMode_ != outputMode;
@@ -2686,6 +2905,7 @@ void MainWindow::updateTimeline()
     }
 
     updateFullResolutionRoi();
+    updatePixelProbe();
     updateComparisonPreview();
     if (updatePosition || !masterClock_.isPlaying()) {
         timeline_->setCurrentTime(masterClock_.currentTime());

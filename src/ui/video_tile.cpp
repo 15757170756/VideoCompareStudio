@@ -78,6 +78,16 @@ void VideoTile::setClickCallback(std::function<void()> callback)
     previewWidget_->setClickCallback(std::move(callback));
 }
 
+void VideoTile::setPointerHoverCallback(std::function<void(const QPointF&, bool)> callback)
+{
+    previewWidget_->setPointerHoverCallback(std::move(callback));
+}
+
+bool VideoTile::sourcePixelAt(const QPointF& position, int* sourceX, int* sourceY) const
+{
+    return previewWidget_->sourcePixelAt(position, sourceX, sourceY);
+}
+
 void VideoTile::setCompareSelected(bool selected)
 {
     previewWidget_->setCompareSelected(selected);

@@ -42,6 +42,9 @@ struct DecodedFrame {
     // The preview holds only the normalized source ROI requested by the view
     // transform. The compositor must show the whole texture, not crop it again.
     bool nativeSdrPreviewCropped = false;
+    // Raw decoded source frame retained only while paused for exact pixel
+    // inspection. Never use the scaled/tone-mapped preview for those values.
+    std::shared_ptr<AVFrame> sourceProbeFrame;
     bool vividStatisticsUsed = false;
     bool nativeDoviRpuUsed = false;
     QImage softwarePreview;

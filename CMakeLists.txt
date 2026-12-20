@@ -100,6 +100,7 @@ add_library(vcs_core STATIC
     src/media/decode_planner.cpp
     src/media/hdr_tonemapper.cpp
     src/media/decoder_session.cpp
+    src/media/source_pixel.cpp
     src/render/d3d11_context.cpp
     src/render/playback_profile.cpp
     src/render/playback_queries.cpp
@@ -243,6 +244,10 @@ if(BUILD_TESTING)
     )
     target_include_directories(test_roi_mapper PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     add_test(NAME roi_mapper COMMAND test_roi_mapper)
+
+    add_executable(test_source_pixel tests/test_source_pixel.cpp)
+    target_link_libraries(test_source_pixel PRIVATE vcs_core)
+    add_test(NAME source_pixel COMMAND test_source_pixel)
 
     add_executable(test_pts_mapper
         tests/test_pts_mapper.cpp
@@ -445,4 +450,8 @@ if(BUILD_TESTING)
     set_tests_properties(hdr10_present d3d11_compositor gpu_wipe_widget
         unified_grid_widget hardware_converter composition_view PROPERTIES
         SKIP_REGULAR_EXPRESSION "^SKIP:" SKIP_RETURN_CODE 77)
+    # Golden-image checks read the swap-chain back buffer right after repaint.
+    # Pin the two-buffer layout they were written against; the production
+    # three-buffer RTX pacing is validated by the 4K60 playback gate instead.
+    set_property(TEST unified_grid_widget APPEND PROPERTY ENVIRONMENT "VCS_GRID_BUFFERS=2")
 endif()

@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <libplacebo/renderer.h>
 #include "hdr/metadata/ffmpeg_metadata_view.h"
 #include "hdr/pipeline/placebo_metadata.h"
@@ -150,12 +151,27 @@ static bool render_mapped(struct VcsPlaceboD3D11 *bridge, const AVFrame *frame,
         colors.metadata = PL_HDR_METADATA_HDR10PLUS;
     }
     params.color_map_params = &colors;
-    // Direct bilinear plane sampling avoids full-raster intermediate
-    // passes. Keep the standard filters for native pixels and ROI.
+    // The N150 fast viewport path uses direct GPU sampling instead of a
+    // full-raster intermediate. Default to bilinear for compatibility, with
+    // explicitly testable cubic alternatives (VCS_VIVID_SCALER) that keep the
+    // display-sized target while improving downscale detail.
     if (bridge->vivid_viewport && metadata_used == VCS_HDR_METADATA_CUVA_STATISTICS &&
         target->params.w < frame->width && target->params.h < frame->height) {
-        params.upscaler = NULL;
-        params.downscaler = NULL;
+        const char *scaler = getenv("VCS_VIVID_SCALER");
+        if (scaler && strcmp(scaler, "hermite") == 0) {
+            // The default downscaler is Hermite; skip anti-aliasing lets
+            // libplacebo use its fast built-in sampler.
+            params.skip_anti_aliasing = true;
+        } else if (scaler && strcmp(scaler, "bicubic") == 0) {
+            params.upscaler = &pl_filter_bicubic;
+            params.downscaler = &pl_filter_bicubic;
+            params.skip_anti_aliasing = true;
+        } else if (scaler && (strcmp(scaler, "default") == 0 || strcmp(scaler, "quality") == 0)) {
+            // Keep the full anti-aliased default scalers for A/B comparison.
+        } else {
+            params.upscaler = NULL;
+            params.downscaler = NULL;
+        }
     }
     // A renderer is shared across sources; do not carry peak history between them.
     params.peak_detect_params = NULL;

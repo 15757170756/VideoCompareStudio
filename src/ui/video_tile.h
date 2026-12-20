@@ -9,6 +9,7 @@
 #include <QFrame>
 
 class QLabel;
+class QPointF;
 class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
@@ -52,6 +53,8 @@ public:
     // onto this tile. Empty tiles show a drop hint and accept drag & drop.
     void setFileDropCallback(std::function<void(int, const QString&)> callback);
     void setClickCallback(std::function<void()> callback);
+    void setPointerHoverCallback(std::function<void(const QPointF&, bool)> callback);
+    bool sourcePixelAt(const QPointF& position, int* sourceX, int* sourceY) const;
     void setCompareSelected(bool selected);
 
 protected:

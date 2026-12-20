@@ -206,6 +206,22 @@ int main(int argc, char** argv)
         check(bl.blue() > 180 && bl.red() < 80, "bottom-left tile is blue");
         check(br.red() > 180 && br.green() > 180 && br.blue() < 80, "bottom-right tile is yellow");
     }
+    // Each tile can hold a different source size. Pointer mapping must use
+    // that tile's own HUD source size and its own cell rectangle.
+    for (int slot = 0; slot < 4; ++slot) {
+        grid.setTileHud(slot, {}, QSize(1280 + 64 * slot, 720 + 36 * slot), false, 0);
+    }
+    for (int slot = 0; slot < 4; ++slot) {
+        const QSize source(1280 + 64 * slot, 720 + 36 * slot);
+        int hitSlot = -1;
+        int sourceX = -1;
+        int sourceY = -1;
+        const bool mapped = grid.sourcePixelAt(
+            QRectF(grid.tileRect(slot)).center(), &hitSlot, &sourceX, &sourceY);
+        check(mapped && hitSlot == slot && sourceX == source.width() / 2
+                  && sourceY == source.height() / 2,
+              "source pixel mapping follows each tile's own source size");
+    }
     check(grid.viewTransform(0).scale == 1.0 && grid.viewTransform(0).panX == 0.0,
           "right-click resets the tile view");
     QMouseEvent selectPress(QEvent::MouseButtonPress, bottomRight, grid.mapToGlobal(bottomRight),

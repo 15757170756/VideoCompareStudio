@@ -56,6 +56,11 @@ public:
     void setOverlayEnabled(bool enabled);
     void setCompareSelected(bool selected);
     void setClickCallback(std::function<void()> callback) { clickCallback_ = std::move(callback); }
+    void setPointerHoverCallback(std::function<void(const QPointF&, bool)> callback) {
+        pointerHoverCallback_ = std::move(callback);
+        setMouseTracking(static_cast<bool>(pointerHoverCallback_));
+    }
+    bool sourcePixelAt(const QPointF& position, int* sourceX, int* sourceY) const;
     void setPlaybackActive(bool active);
     // Used only to estimate a frame number after a plain time seek; exact
     // display-order numbers always win when the decoder knows them.
@@ -87,6 +92,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
 
 private:
     ViewTransform comparisonReferenceTransform_;
@@ -210,6 +216,7 @@ private:
     QPointF lastMousePosition_;
     QPointF clickPosition_;
     std::function<void()> clickCallback_;
+    std::function<void(const QPointF&, bool)> pointerHoverCallback_;
     bool compareSelected_ = false;
     bool clickPending_ = false;
 };

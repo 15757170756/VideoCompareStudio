@@ -17,6 +17,9 @@ VideoGrid::VideoGrid(D3D11Context* context, QWidget* parent)
     for (int index = 0; index < 8; ++index) {
         auto* tile = new VideoTile(index, context, this);
         tile->setClickCallback([this, index] { emit tileClicked(index); });
+        tile->setPointerHoverCallback([this, index](const QPointF& position, bool inside) {
+            if (pointerHoverCallback_) pointerHoverCallback_(inside ? index : -1, position, inside);
+        });
         tile->setViewTransformCallback([this](int slotIndex, const ViewTransform& transform) {
             onTileViewTransformChanged(slotIndex, transform);
         });
@@ -26,6 +29,17 @@ VideoGrid::VideoGrid(D3D11Context* context, QWidget* parent)
         tiles_.append(tile);
     }
     setActiveTileCount(2);
+}
+
+void VideoGrid::setPointerHoverCallback(std::function<void(int, const QPointF&, bool)> callback)
+{
+    pointerHoverCallback_ = std::move(callback);
+}
+
+bool VideoGrid::sourcePixelAt(int slotIndex, const QPointF& position, int* sourceX, int* sourceY) const
+{
+    if (slotIndex < 0 || slotIndex >= tiles_.size()) return false;
+    return tiles_[slotIndex]->sourcePixelAt(position, sourceX, sourceY);
 }
 
 void VideoGrid::setCompareSelection(int first, int second)

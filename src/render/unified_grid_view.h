@@ -51,6 +51,13 @@ public:
     void setCompareSelection(int first, int second);
     void setABPreview(int reference, int candidate);
     void setClickHandler(std::function<void(int)> handler) { clickHandler_ = std::move(handler); }
+    void setPointerHoverCallback(std::function<void(int, const QPointF&)> callback) {
+        pointerHoverCallback_ = std::move(callback);
+        setMouseTracking(static_cast<bool>(pointerHoverCallback_));
+    }
+    // Converts a widget-local point to the decoded source pixel under it.
+    // Returns false over letterbox bars, empty tiles or a missing source.
+    bool sourcePixelAt(const QPointF& position, int* slot, int* sourceX, int* sourceY) const;
     void setFillMode(bool fill);
     void setFullResolutionRoi(bool enabled);
     void setLinkedViews(bool linked);
@@ -78,6 +85,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
 
@@ -195,6 +203,7 @@ private:
     int clickSlot_ = -1;
     QPointF clickPosition_;
     std::function<void(int)> clickHandler_;
+    std::function<void(int, const QPointF&)> pointerHoverCallback_;
     std::array<int, 2> compareSelection_{-1, -1};
     int abPreviewReference_ = -1;
     int abPreviewCandidate_ = -1;

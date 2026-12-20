@@ -9,6 +9,7 @@ extern "C" {
 
 #include "render/d3d11_context.h"
 #include "render/playback_trace.h"
+#include "render/view_geometry.h"
 
 #include <QColor>
 #include <QDragEnterEvent>
@@ -78,6 +79,39 @@ QRect UnifiedGridView::tileRect(int slot) const
     int columns, rows;
     layoutForCount(tileCount_, columns, rows);
     return D3D11Compositor::gridCellRect(size(), columns, rows, slot);
+}
+
+bool UnifiedGridView::sourcePixelAt(const QPointF& position, int* slot, int* sourceX, int* sourceY) const
+{
+    if (!slot || !sourceX || !sourceY || swapChainClientSize_.isEmpty()) return false;
+    const int hit = tileAt(position.toPoint());
+    if (hit < 0) return false;
+    const QSize source = tileHud_[hit].source;
+    if (source.isEmpty()) return false;
+    const double scaleX = double(swapChainClientSize_.width()) / qMax(1, width());
+    const double scaleY = double(swapChainClientSize_.height()) / qMax(1, height());
+    const QPointF physical(position.x() * scaleX, position.y() * scaleY);
+    QPointF origin;
+    QSizeF cell(swapChainClientSize_);
+    if (soloTile_ >= 0) {
+        if (hit != soloTile_) return false;
+    } else {
+        int columns = 1, rows = 1;
+        layoutForCount(tileCount_, columns, rows);
+        const QRect cellRect = D3D11Compositor::gridCellRect(
+            swapChainClientSize_, columns, rows, hit);
+        origin = QPointF(cellRect.topLeft());
+        cell = QSizeF(cellRect.size());
+    }
+    int x = 0, y = 0;
+    if (!mapViewPointToSourcePixel(physical - origin, cell, source, viewTransforms_[hit],
+                                   fillMode_, &x, &y)) {
+        return false;
+    }
+    *slot = hit;
+    *sourceX = x;
+    *sourceY = y;
+    return true;
 }
 
 void UnifiedGridView::setTileCount(int count)
@@ -419,6 +453,9 @@ void UnifiedGridView::mousePressEvent(QMouseEvent* event)
 
 void UnifiedGridView::mouseMoveEvent(QMouseEvent* event)
 {
+    if (pointerHoverCallback_) {
+        pointerHoverCallback_(tileAt(event->position().toPoint()), event->position());
+    }
     if ((event->position() - clickPosition_).manhattanLength() >= QApplication::startDragDistance()) {
         clickSlot_ = -1;
     }
@@ -445,6 +482,12 @@ void UnifiedGridView::mouseMoveEvent(QMouseEvent* event)
     }
     lastDragPosition_ = event->position();
     event->accept();
+}
+
+void UnifiedGridView::leaveEvent(QEvent* event)
+{
+    if (pointerHoverCallback_) pointerHoverCallback_(-1, QPointF());
+    QWidget::leaveEvent(event);
 }
 
 void UnifiedGridView::mouseReleaseEvent(QMouseEvent* event)

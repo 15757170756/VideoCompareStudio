@@ -27,7 +27,7 @@
 
 ## 最终回归与补充验证（2026-12-20）
 
-最终 Windows x64 Release 的 SHA-256 为 `E333ED4301DFA327157CD6DEEBEFB60F29EF77D9BAB15E2B5D69AF1A889E17F1`，`out/VideoCompareStudio-4K-HDR/VideoCompareStudio.exe` 与 `out/hdr-gpu/VideoCompareStudio.exe` 一致。记录在 `out/verify-1219/`。下面的 FPS 仍是应用成功提交的不同有效 PTS，不是显示面板的扫描结果。
+缩放修复轮的 Windows x64 Release 的 SHA-256 为 `E333ED4301DFA327157CD6DEEBEFB60F29EF77D9BAB15E2B5D69AF1A889E17F1`。加入暂停像素探针后的最终 Release 为 `1E4531EE8530017BEE90F162E1456A5A32640DB3ADF7194CFE27741DE31B6F69`：37/37 CTest 通过，四轮 4K60 Dolby Vision 每路 60.00、59.98、59.94、60.01 fps，P95 20.0、19.9、19.9、19.1 ms，最长间隔 25.0、35.1、36.2、26.2 ms，回退 0；日志在 `out/verify-1219/dv-gate-pixel/`。`out/VideoCompareStudio-4K-HDR/VideoCompareStudio.exe` 与 `out/hdr-gpu/VideoCompareStudio.exe` 一致。记录在 `out/verify-1219/`。下面的 FPS 仍是应用成功提交的不同有效 PTS，不是显示面板的扫描结果。
 
 ### 四路 4K60 Dolby Vision 与 36 项 CTest
 
@@ -46,3 +46,10 @@
 - 现在未勾选 Full-resolution ROI 时，缩放后的 Vivid 只把视图的归一化 ROI 直接渲染到正常的 960×540 目标，保留源采样细节且不再生成 4K 中间纹理。`MainWindow::updateFullResolutionRoi` 计算裁剪，`DecoderSession` 以 16 位原子量传到原生 D3D11 桥，写入 libplacebo `pl_frame.crop`；`DecodedFrame::nativeSdrPreviewCropped` 让统一网格对该帧使用单位视图，避免二次裁剪。勾选 Full-resolution ROI 时保留原来的源尺寸路径。
 - 最终构建的 N150 实测见 `out/n150/lab-1219-remote/zoom7/`：放大前 2 秒快照的映射增量为 29.80 fps；放大后 140.71→152.74 秒（12.03 秒）每路 `mapped` 30.09、`presented` 30.01 个不同 PTS/s，最终目标为 960×540。截图 HUD 的 >=500 ms 窗口受启动长停顿后的突发影响会显示 32–45，连续快照差分更能代表稳态。该次测试的 `zoom.txt` 记录窗口在启动约 26 秒后才可用、置前耗时约 90 秒；`summary.csv` 的 `fps` 字段包含启动空窗（27.92），因此这里使用原始 JSONL 的连续增量。
 - `native_vivid_viewport` 新增缩放裁剪检查：3840×2160 源的中心 50% 区域渲染到 1920×1080 目标，与源尺寸参考的同一中心区域相比 RGB MAE 0.54/255；清除裁剪后读回的图像与初始整幅视口逐像素一致。
+
+### 暂停源像素读数（像素探针）与缩放目标
+
+- 暂停时把鼠标移到视频上会显示一个靠近指针的读数框：`Pixel (x, y)`，源格式/位深/范围/矩阵，原始 `Y U V` 码值，以及由源码值按矩阵和范围换算的 `RGB`。8-bit 显示 0–255，10-bit 的 YUV 和 RGB 都保持 0–1023 的源编码尺度。多路、统一网格、逐格布局、缩放/平移、裁剪填满下都使用同一份指针到源像素的映射；指针落在黑边、正在播放、离开视频或非 Grid 对比模式时隐藏。
+- 读数来自原始解码帧：SDR 使用 `DecodedFrame::nativeFrame` 的原始平面；HDR 的 tone-mapped 路径在暂停首次命中时通过 `DecoderSession::setSourceProbeHold(true)` 保留同 PTS 的原始帧（必要时一次同 PTS seek）。D3D11VA 的原始 NV12/P010 用 `av_hwframe_transfer_data` 复制到 CPU 后按 FFmpeg 像素描述符取码值，不经过 swscale、软件预览、`nativeSdrPreview` 或屏幕截图。HDR 行只报告源编码的 YUV 和源编码 RGB（如 `source BT.2020 NCL/HLG`），并明确标注 `Source codes only; not tone-mapped`，不把 Tone Mapping 或显示色彩转换后的预览值当成原始值。
+- 已用 `source_pixel` CTest 覆盖 YUV420P、YUV422P（水平两像素共享色度）、YUV444P、10-bit YUV420P、NV12、P010LE 和 RGB24，含 10-bit 原码不缩放为 8-bit、BT.601/709/2020 与 Limited/Full 转换、RGB 分量顺序及指针映射的 letterbox/fill/缩放。`unified_grid_widget` 另检查了四个格子各自使用不同源尺寸时的槽位与中心坐标映射。RTX 4060 Ti 上对 2 格逐格布局和强制统一网格（`VCS_UNIFIED_GRID=1`）做过暂停后悬停、滚轮缩放再悬停的截图验证；截图和日志在 `out/verify-1219/probe-vivid-*`。N150 上的暂停悬停和不同宽高比源的同时读数尚未人工复核。这轮没有把 Tone Mapping 后的 RGB 数值加入读数框。
+- 960×540 不是固定目标：`previewContentSize` 按当前网格格子（窗口物理像素宽/高 ÷ 列/行）、源宽高比与 Fill/Fit 计算，例如 1920×1200 桌面的 2×2、16:9 适配格得到 960×540；换成 4K 屏、全屏或单路时目标随实际显示尺寸和 DPR 变化。缩放图像质量方面，N150 4 路 4K30 Vivid、4 秒差分窗口（约 8 秒）的 `VCS_VIVID_SCALER` 对照为：bilinear 29.96 mapped/s、hermite 9.47、bicubic 13.27、quality 7.74（GPU profile 开；每路 presented 29.96/8.72/12.28/6.36）。后三者明显跌破 30 fps，因此 N150 默认仍保留最快的 bilinear；需要更高质量的对照可设 `VCS_VIVID_SCALER=bicubic|hermite|quality`（仅 Vivid viewport 路径），但这不是 30 fps 实时模式，也不是与 PotPlayer 的逐像素认证。原始数据见 `out/n150/scaler2/`。

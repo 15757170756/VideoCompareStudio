@@ -67,6 +67,10 @@ public:
     // so zooming does not require a source-sized intermediate texture.
     // A non-positive width clears the rectangle. Returns true when it changed.
     bool setNativePreviewCrop(float x, float y, float width, float height);
+    // While paused, retain the raw source frame on produced DecodedFrames so
+    // the pixel inspector reads original coded samples, including HDR inputs
+    // whose native preview normally releases the decoder surface.
+    void setSourceProbeHold(bool hold);
     // High-precision Difference input. Only generated for sources that already
     // need a software preview; adds a 16-bit conversion of the same pixels.
     void setAnalysisPreviewRequired(bool required);
@@ -148,6 +152,7 @@ private:
     std::atomic<int> nativePreviewTargetHeight_{0};
     // Packed 16-bit normalized x, y, width, height; zero means the full frame.
     std::atomic<quint64> nativePreviewCrop_{0};
+    std::atomic<bool> sourceProbeHold_{false};
     std::atomic<bool> analysisPreviewRequired_{false};
     std::atomic<int> toneMapAlgorithm_{1};
     std::atomic<int> hdrOutputTarget_{0};

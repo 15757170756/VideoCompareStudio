@@ -7,6 +7,7 @@
 
 #include "render/d3d11_context.h"
 #include "render/playback_trace.h"
+#include "render/view_geometry.h"
 
 #include <QPaintEvent>
 #include <QPainter>
@@ -16,6 +17,7 @@
 #include <QWheelEvent>
 
 #include <d3dcompiler.h>
+#include <algorithm>
 #include <cstdint>
 #include <cmath>
 #include <cstring>
@@ -540,6 +542,7 @@ void D3D11VideoWidget::mousePressEvent(QMouseEvent* event)
 
 void D3D11VideoWidget::mouseMoveEvent(QMouseEvent* event)
 {
+    if (pointerHoverCallback_) pointerHoverCallback_(event->position(), true);
     if ((event->position() - clickPosition_).manhattanLength() >= QApplication::startDragDistance()) {
         clickPending_ = false;
     }
@@ -558,6 +561,38 @@ void D3D11VideoWidget::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     QWidget::mouseMoveEvent(event);
+}
+
+void D3D11VideoWidget::leaveEvent(QEvent* event)
+{
+    if (pointerHoverCallback_) pointerHoverCallback_(QPointF(), false);
+    QWidget::leaveEvent(event);
+}
+
+bool D3D11VideoWidget::sourcePixelAt(const QPointF& position, int* sourceX, int* sourceY) const
+{
+    if (!sourceX || !sourceY || !currentFrame_ || currentFrame_->width <= 0
+        || currentFrame_->height <= 0 || surfaceSize_.isEmpty()
+        || !comparisonImage_.isNull() || comparisonPairActive_) {
+        return false;
+    }
+    const double scaleX = double(surfaceSize_.width()) / qMax(1, width());
+    const double scaleY = double(surfaceSize_.height()) / qMax(1, height());
+    const QPointF physical(position.x() * scaleX, position.y() * scaleY);
+    QRectF source, destination;
+    videoGeometry(currentFrame_->width, currentFrame_->height, true, source, destination);
+    if (destination.width() <= 0.0 || destination.height() <= 0.0
+        || physical.x() < destination.left() || physical.x() >= destination.right()
+        || physical.y() < destination.top() || physical.y() >= destination.bottom()) {
+        return false;
+    }
+    const double nx = source.x() + (physical.x() - destination.x()) / destination.width() * source.width();
+    const double ny = source.y() + (physical.y() - destination.y()) / destination.height() * source.height();
+    *sourceX = std::clamp(static_cast<int>(std::floor(nx * currentFrame_->width)),
+                          0, currentFrame_->width - 1);
+    *sourceY = std::clamp(static_cast<int>(std::floor(ny * currentFrame_->height)),
+                          0, currentFrame_->height - 1);
+    return true;
 }
 
 void D3D11VideoWidget::mouseReleaseEvent(QMouseEvent* event)

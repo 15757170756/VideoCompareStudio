@@ -6,6 +6,7 @@
 #include "render/video_hud.h"
 
 #include <QWidget>
+#include <QPointF>
 #include <QVector>
 #include <array>
 
@@ -49,6 +50,8 @@ public:
     void setFillMode(bool fill);
     void setOverlayEnabled(bool enabled);
     void setPlaybackActive(int slotIndex, bool active);
+    void setPointerHoverCallback(std::function<void(int, const QPointF&, bool)> callback);
+    bool sourcePixelAt(int slotIndex, const QPointF& position, int* sourceX, int* sourceY) const;
     void setTileHdrOutputPreference(int slotIndex, int mode);
     int hdrActiveCount() const;
     bool anyHdrOutputRejected() const;
@@ -91,6 +94,7 @@ private:
     int abReferenceSlot_ = 0;
     int abCandidateSlot_ = 1;
     bool abSwapActive_ = false;
+    std::function<void(int, const QPointF&, bool)> pointerHoverCallback_;
     bool abSavedReferenceViewValid_ = false;
     ViewTransform abSavedReferenceView_;
 };
