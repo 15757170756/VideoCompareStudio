@@ -200,7 +200,7 @@ QSize UnifiedGridView::previewContentSize(int slot, const QSize& sourceSize) con
         content.size(), columns, rows, soloTile_ >= 0 ? 0 : slot);
     const QSize cell = cellRect.size();
     const auto aspectMode = fillMode_ ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio;
-    return sourceSize.scaled(cell, aspectMode).boundedTo(sourceSize);
+    return sourceSize.scaled(cell, aspectMode);
 }
 
 void UnifiedGridView::setTileImage(int slot, const QImage& image, bool requestPaint)

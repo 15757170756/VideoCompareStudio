@@ -27,7 +27,7 @@ VLC 的本地源码这次没有（没有下载），没有核对它的默认 sca
 ## 本项目的渲染策略
 
 1. **始终按实际显示尺寸渲染。** 每个 tile 的目标 = 当前格子物理宽高按 Fit/Fill 和 DPR 得到的视频区域，而不是源分辨率。1920×1080 全屏单路 16:9 的目标就是 1920×1080；四路 2×2 就是每格 960×540；8 路时更小。总着色像素约等于整屏可见像素（约 2.1 M @1080p、3.7 M @1440p、8.3 M @4K，减去 UI 占用），不随源是 4K 而乘 source 像素数。
-2. **一次 GPU pass 完成 YUV→RGB、矩阵/范围、tone map/gamut、缩放、dither。** 解码器保持 D3D11VA P010/NV12，libplacebo 直接采样原始平面，不生成源尺寸 RGB 中间帧、不下载到 CPU。当前 HDR native 路径已经是这条结构；Vivid viewport 的 `upscaler/downscaler=NULL`（bilinear）是 N150 性能妥协，不是质量目标。
+2. **一次 GPU pass 完成 YUV→RGB、矩阵/范围、tone map/gamut、缩放、dither。** 解码器保持 D3D11VA P010/NV12，libplacebo 直接采样原始平面，不生成源尺寸 RGB 中间帧、不下载到 CPU。D3D11VA 的 SDR 与 HDR 在 Grid 的 native preview 现在都走这条结构（前提是没有 comparison preview 请求、输出为 SDR、target hint 与源尺寸不同）；N150 的 bilinear 是 low-power 性能妥协，不是质量目标。
 3. **缩放分级：**
    - 高画质：mpv 默认同类的 Lanczos/EWA-Lanczos 上采样 + 正确加宽卷积核的下采样、linear-light 下采样与 anti-ringing；仅在有 GPU 预算/静止放大查看时使用。
    - 平衡：Catmull-Rom/Bicubic 或 Hermite，`correct_downscaling` 仍应有；4 路 4K60 HDR 这类场景优先保留 30/60 帧而不是最高核。
@@ -39,6 +39,6 @@ VLC 的本地源码这次没有（没有下载），没有核对它的默认 sca
    - 一个共享 D3D11 context + 一个统一网格 swapchain/呈现（已有）。每路独立解码，但按格子总像素预算；不逐格创建 4K RGB 中间层。
    - 质量/帧率自动分级：以 1–2 秒 GPU/呈现间隔为依据，先降低 scaler 核与内部目标，再考虑降帧；界面可显式选画质档。
    - 8 路 4K60 HDR 的解码/带宽本身对 13700 核显、8700 UHD 630 都很重；不能先承诺 4 路 4K60 HDR 实时。13700 与 8700 必须实测解码、内存带宽、tone-map 三者的瓶颈后再写门槛。
-5. **已采用的默认与 N150 例外：** libplacebo D3D11 HDR 预览显式使用上采样 Lanczos、下采样 Bicubic（anti-alias 保持开启，按倍率加宽卷积核）。这覆盖 RTX 等非 fast 路径；`pl_render_default_params` 原本的下采样是 Hermite。SDR VideoProcessor 和 D3D11Compositor 的最后一次整图绘制不走这组 filter，仍由驱动/线性采样完成。**N150 的 Vivid viewport 仍默认 bilinear 作为 fast profile**：`out/n150/scaler3/` 同一轮 presented/s 为：质量档 1 路 3.55、2 路 1.48、4 路每路 5.84；bilinear 1 路 29.95、4 路 26.01。设 `VCS_VIVID_SCALER=mpv` 可强制质量档；`bilinear`/`hermite`/`bicubic` 是快速测量档。N150 DV 仍需按当前 waitable 修复重新测，不把旧数字当结论。
+5. **已采用的默认与 N150 例外：** libplacebo D3D11 预览显式使用上采样 Lanczos、下采样 Hermite（mpv 默认，anti-alias 保持开启，按倍率加宽卷积核）；Hermite 是 B=0、半径 1 的快速 cubic，B=1、半径 2 的 Bicubic 作为可选但更慢。这个默认现在同时覆盖 D3D11VA 的 SDR 与 HDR、HLG/PQ/DV/4:2:2；source target 不再封顶在源尺寸，放大时也用 libplacebo Lanczos。`UnifiedGridView::previewContentSize` 与 `D3D11VideoWidget::contentSizeHint` 都按显示 target 返回；`D3D11Compositor` 的最终整图绘制和无法走 native path 的 Software/VideoProcessor fallback 仍是各自路径。**N150 的 low-power fast profile 默认 bilinear**（所有 native preview，target≠source）：bicubic 质量档的 scaler3 presented/s 为 1 路 3.55、2 路 1.48、4 路每路 5.84；bilinear 1 路 29.95、4 路 26.01；早先 scaler2 的 `quality`（=Hermite 下采样）四路 presented 6.36。设 `VCS_VIVID_SCALER=mpv` 可强制质量档；`bilinear`/`hermite`/`bicubic` 是快速测量档。RTX 四路 4K60 SDR 实拍 60.2 fps/格；RTX 四路 4K60 DV gate 60.00 fps。
 
-下一步实现优先：先把质量核做成可切换的单遍渲染档位（不改变现有 HDR path），在 N150/RTX 上量帧时；13700/8700 必须上机测，不以“支持硬解 API”代替 P010/422 的实测。
+下一步实现优先：把 software decode / comparison preview 的 swscale 路径也接到同一缩放策略；13700/8700 必须上机测，不以“支持硬解 API”代替 P010/422 的实测。

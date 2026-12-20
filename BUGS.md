@@ -2,9 +2,9 @@
 
 > This file intentionally distinguishes confirmed defects from known incomplete features and unverified risks. Do not promote a suspected issue to a confirmed bug without reproduction steps and logs.
 
-## Pending 4K gate rerun for the final scaler build (2026-12-20)
+## Known gap: software and comparison previews do not use the shared scaler (2026-12-21)
 
-The final build `613D0DD5…` passes 37/37 CTest. Its quality-default predecessor `2DBDE37B…` passed the four-run 4K60 DV gate at 60.01/60.00/60.00/60.00 fps. The final build only adds the N150 Vivid fast-profile fallback (not taken on the RTX DV path), but the gate rerun could not be valid because the local 4K monitor became inactive and Windows kept only the 1920×1080 USB virtual display; that 1080p run reported 21 fps. Re-run `scripts/validate_portable_release.ps1` with the 4K display active before treating the final binary as gate-verified at 4K60.
+D3D11VA SDR and HDR native previews now share the same libplacebo Lanczos-upscale/Hermite-downscale path and display-sized target. The software-decode preview path still uses swscale (`SWS_BICUBIC`) and the comparison preview path has its own image pipeline; they do not therefore match the native scaler. The D3D11 VideoProcessor fallback also uses driver filtering. Unify those paths or document the quality difference before claiming SDR/HDR consistency for every decode mode.
 
 ## Fixed: zoomed Vivid preview collapsed to 3–7 fps (2026-12-20)
 

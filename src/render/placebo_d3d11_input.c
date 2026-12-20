@@ -158,14 +158,16 @@ static bool render_mapped(struct VcsPlaceboD3D11 *bridge, const AVFrame *frame,
     params.upscaler = &pl_filter_lanczos;
     params.downscaler = &pl_filter_hermite;
 
-    // The N150 Vivid viewport path still keeps its fast-profile default:
+    // The N150 low-power path (including SDR and all HDR previews) keeps its
+    // fast-profile default:
     // measured single-digit fps presented with the quality downscaler versus
     // about 26-30 fps with built-in bilinear sampling. This matches mpv having
     // a separate fast profile for weak GPUs. VCS_VIVID_SCALER=mpv forces the
     // quality default; bilinear/hermite/bicubic select explicit fast presets
     // (hermite/bicubic skip the widened anti-alias kernel).
-    if (bridge->vivid_viewport && metadata_used == VCS_HDR_METADATA_CUVA_STATISTICS &&
-        target->params.w < frame->width && target->params.h < frame->height) {
+    if (bridge->vivid_viewport
+        && (target->params.w != (unsigned) frame->width
+            || target->params.h != (unsigned) frame->height)) {
         const char *scaler = getenv("VCS_VIVID_SCALER");
         if (!scaler || !*scaler) scaler = "bilinear";
         if (strcmp(scaler, "bilinear") == 0) {
@@ -196,11 +198,17 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
                          VcsHdrDecision *decision, struct VcsNormalizedCrop crop)
 {
     pl_gpu gpu = bridge->d3d->gpu;
-    if (!target || !target->params.renderable || !frame ||
-        !frame->data[0] ||
-        frame->color_primaries != AVCOL_PRI_BT2020 || frame->colorspace != AVCOL_SPC_BT2020_NCL ||
-        (frame->color_range != AVCOL_RANGE_MPEG && frame->color_range != AVCOL_RANGE_JPEG) ||
-        (frame->color_trc != AVCOL_TRC_ARIB_STD_B67 && frame->color_trc != AVCOL_TRC_SMPTE2084))
+    if (!target || !target->params.renderable || !frame || !frame->data[0])
+        return false;
+    const bool hdrInput = frame->color_trc == AVCOL_TRC_ARIB_STD_B67
+        || frame->color_trc == AVCOL_TRC_SMPTE2084;
+    const enum pl_color_transfer inputTransfer = pl_transfer_from_av(frame->color_trc);
+    if ((frame->color_range != AVCOL_RANGE_MPEG
+            && frame->color_range != AVCOL_RANGE_JPEG
+            && frame->color_range != AVCOL_RANGE_UNSPECIFIED)
+        || (hdrInput && (frame->color_primaries != AVCOL_PRI_BT2020
+                         || frame->colorspace != AVCOL_SPC_BT2020_NCL))
+        || (!hdrInput && inputTransfer == PL_COLOR_TRC_UNKNOWN))
         return false;
 
     if (frame->format == AV_PIX_FMT_YUV422P10LE) {
@@ -263,15 +271,27 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
     pl_tex uv = planes->uv;
     bool ok = false;
     if (y && uv && y->params.sampleable && uv->params.sampleable) {
+        const enum pl_color_system inputMatrix = pl_system_from_av(frame->colorspace);
+        const enum pl_color_primaries inputPrimaries = pl_primaries_from_av(frame->color_primaries);
+        const enum pl_color_levels inputLevels = pl_levels_from_av(frame->color_range);
         struct pl_frame src = {
             .num_planes = 2,
             .planes = {{.texture = y, .components = 1, .component_mapping = {0}},
                        {.texture = uv, .components = 2, .component_mapping = {1, 2}}},
-            .repr = {.sys = PL_COLOR_SYSTEM_BT_2020_NC, .levels = PL_COLOR_LEVELS_LIMITED,
+            .repr = {.sys = inputMatrix != PL_COLOR_SYSTEM_UNKNOWN ? inputMatrix
+                         : (hdrInput ? PL_COLOR_SYSTEM_BT_2020_NC
+                                     : (frame->height >= 720 ? PL_COLOR_SYSTEM_BT_709
+                                                             : PL_COLOR_SYSTEM_BT_601)),
+                     .levels = inputLevels != PL_COLOR_LEVELS_UNKNOWN ? inputLevels
+                                                                            : PL_COLOR_LEVELS_LIMITED,
                      .bits = {p010 ? 16 : 8, p010 ? 10 : 8, p010 ? 6 : 0}},
-            .color = {.primaries = PL_COLOR_PRIM_BT_2020,
-                      .transfer = frame->color_trc == AVCOL_TRC_ARIB_STD_B67 || tone_map_mode == VCS_HDR_TONE_HLG_SDR
-                          ? PL_COLOR_TRC_HLG : PL_COLOR_TRC_PQ},
+            .color = {.primaries = inputPrimaries != PL_COLOR_PRIM_UNKNOWN ? inputPrimaries
+                         : (hdrInput ? PL_COLOR_PRIM_BT_2020 : PL_COLOR_PRIM_BT_709),
+                      .transfer = hdrInput
+                          ? (frame->color_trc == AVCOL_TRC_ARIB_STD_B67
+                                     || tone_map_mode == VCS_HDR_TONE_HLG_SDR
+                                 ? PL_COLOR_TRC_HLG : PL_COLOR_TRC_PQ)
+                          : inputTransfer},
             .crop = {0, 0, frame->width, frame->height},
         };
         // NV12/P010 have subsampled chroma; use the decoded sample siting.

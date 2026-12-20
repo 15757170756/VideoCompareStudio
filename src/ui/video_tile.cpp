@@ -282,7 +282,6 @@ QSize VideoTile::previewContentSize() const
     const QSize source(sourceWidth_, sourceHeight_);
     const auto fit = previewWidget_->fillMode() ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio;
     const QSize scaled = source.scaled(viewport, fit);
-    if (scaled.width() >= sourceWidth_ || scaled.height() >= sourceHeight_) return {};
     return {scaled.width() & ~1, scaled.height() & ~1};
 }
 

@@ -642,7 +642,6 @@ QSize D3D11VideoWidget::contentSizeHint() const
     videoGeometry(currentFrame_->width, currentFrame_->height, true, source, destination);
     const int width = qMax(2, qRound(destination.width()) & ~1);
     const int height = qMax(2, qRound(destination.height()) & ~1);
-    if (width >= currentFrame_->width && height >= currentFrame_->height) return {};
     return QSize(width, height);
 }
 

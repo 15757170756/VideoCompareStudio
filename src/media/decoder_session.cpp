@@ -1005,6 +1005,46 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
     }
 
     if (toneMapDisabled_ || !frameNeedsToneMapping(rawFrame)) {
+#ifdef VCS_HAVE_NATIVE_PLACEBO_D3D11
+        // Use the same libplacebo scaler for hardware SDR previews as for HDR.
+        // The grid's linear sampler otherwise downsamples a 4K SDR source
+        // differently from the tone-mapped HDR tile next to it.
+        if (!toneMapDisabled_ && d3d11Context_ && d3d11Context_->nativeHdrPreviewEnabled()
+            && !previewRequired_.load() && !analysisPreviewRequired_.load()
+            && hdrOutputTarget_.load() == 0 && !selectedProxy_
+            && rawFrame->format == AV_PIX_FMT_D3D11 && rawFrame->data[0]
+            && rawFrame->width > 0 && rawFrame->height > 0) {
+            const int hintedWidth = nativePreviewTargetWidth_.load();
+            const int hintedHeight = nativePreviewTargetHeight_.load();
+            if (hintedWidth >= 2 && hintedHeight >= 2
+                && (hintedWidth != rawFrame->width || hintedHeight != rawFrame->height)) {
+                const quint64 cropBits = nativePreviewCrop_.load();
+                const auto cropChannel = [cropBits](int shift) {
+                    return static_cast<float>((cropBits >> shift) & 0xffffu) / 65535.0f;
+                };
+                const bool cropped = cropBits != 0;
+                VcsHdrDecision decision{};
+                bool vividStatisticsUsed = false;
+                auto view = d3d11Context_->renderNativeHdrPreview(
+                    rawFrame, static_cast<unsigned>(hintedWidth), static_cast<unsigned>(hintedHeight),
+                    vividStatisticsUsed, nativeHdrInput_, nativeHdrSampleableCopy_,
+                    VCS_HDR_TONE_NONE, false, decision,
+                    cropChannel(0), cropChannel(16), cropChannel(32), cropChannel(48));
+                if (view) {
+                    auto decoded = makeDecodedFrame(ownedFrame, error, false, true);
+                    if (!decoded) return false;
+                    decoded->nativeSdrPreview = std::move(view);
+                    decoded->nativeSdrPreviewSize = QSize(hintedWidth, hintedHeight);
+                    decoded->nativeSdrPreviewCropped = cropped;
+                    if (sourceProbeHold_.load()) decoded->sourceProbeFrame = ownedFrame;
+                    decoded->vividStatisticsUsed = vividStatisticsUsed;
+                    decoded->hdrDecision = decision;
+                    decodedPending_.push_back(std::move(decoded));
+                    return true;
+                }
+            }
+        }
+#endif
         auto decoded = makeDecodedFrame(std::move(ownedFrame), error, false);
         if (!decoded) {
             return false;
@@ -1060,8 +1100,7 @@ bool DecoderSession::processDecodedFrame(AVFrame* rawFrame, QString& error)
         if (!upload422 && !fullResolutionPreview_.load()) {
             const int hintedWidth = nativePreviewTargetWidth_.load();
             const int hintedHeight = nativePreviewTargetHeight_.load();
-            if (hintedWidth >= 2 && hintedHeight >= 2
-                && hintedWidth < rawFrame->width && hintedHeight < rawFrame->height) {
+            if (hintedWidth >= 2 && hintedHeight >= 2) {
                 targetWidth = hintedWidth;
                 targetHeight = hintedHeight;
             }
@@ -1573,7 +1612,7 @@ void DecoderSession::workerMain()
     // The tone-map graph is configured on the first HDR frame. Report what is
     // true: an SDR tone map is applied and Dolby Vision RPUs are consumed when
     // the decoder attaches them.
-    if (firstFrame->nativeSdrPreview) {
+    if (firstFrame->nativeSdrPreview && firstFrame->toneMapped) {
         activeText += QStringLiteral(" · HDR→SDR tone map (native libplacebo D3D11)");
         if (firstFrame->nativeDoviRpuUsed) {
             activeText += QStringLiteral(" · DV RPU applied on GPU");
@@ -1588,6 +1627,8 @@ void DecoderSession::workerMain()
                 ? QStringLiteral(" | HDR10+ detected; authored curve when valid")
                 : QStringLiteral(" | HDR10+ detected; scene luminance only when valid");
         }
+    } else if (firstFrame->nativeSdrPreview) {
+        activeText += QStringLiteral(" · native libplacebo D3D11 preview");
     } else if (toneMapper_ && toneMapper_->isConfigured()) {
         activeText += QStringLiteral(" · HDR→SDR BT.709 tone map (libplacebo)");
         if (doviMetadataFrameCount_ > 0) {
