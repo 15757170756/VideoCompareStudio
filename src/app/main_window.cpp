@@ -2030,14 +2030,13 @@ void MainWindow::updateFullResolutionRoi()
         const bool slotZoomed = inPair ? pairZoomed : zoomed(slot);
         const auto& frame = currentFrames_[slot];
         const bool nativePreview = frame && frame->nativeSdrPreview;
-        const bool vividViewport = nativePreview && frame->vividStatisticsUsed
-            && d3d11Context_ && d3d11Context_->vividViewportEnabled();
         // The explicit option keeps a source-sized preview. Otherwise a zoomed
-        // Vivid tile renders its visible source ROI straight into the normal
-        // display-sized target. That preserves source sampling detail without
-        // forcing four full-size libplacebo passes (N150 zoom dropped to 3-7 fps).
+        // native HDR preview (Vivid, HLG/PQ, DV) renders its visible source ROI
+        // straight into the normal display-sized target. That preserves source
+        // sampling detail without forcing four full-size libplacebo passes
+        // (N150 Vivid zoom dropped to 3-7 fps).
         const bool fullWanted = fullResolutionRoi_ && active && slotZoomed;
-        const bool cropWanted = !fullResolutionRoi_ && vividViewport && active && slotZoomed;
+        const bool cropWanted = !fullResolutionRoi_ && nativePreview && active && slotZoomed;
         bool changed = decoders_[slot].setFullResolutionPreview(fullWanted);
         if (cropWanted) {
             const auto crop = activeViewTransform(slot).normalizedCrop();

@@ -151,17 +151,17 @@ static bool render_mapped(struct VcsPlaceboD3D11 *bridge, const AVFrame *frame,
         colors.metadata = PL_HDR_METADATA_HDR10PLUS;
     }
     params.color_map_params = &colors;
-    // Use the mpv default direction: Lanczos for upsampling a smaller source
-    // region and Bicubic for downsampling to the visible tile. libplacebo's
-    // own default downscaler is Hermite, so both directions are explicit here.
-    // Anti-aliasing stays enabled (it widens the kernel when downscaling).
+    // Use the mpv defaults: Lanczos for upsampling a smaller source region and
+    // Hermite for downsampling to the visible tile. Anti-aliasing stays
+    // enabled (it widens the kernel when downscaling). Bicubic is an optional
+    // sharper/slower override, selected for measurement via the fast profiles.
     params.upscaler = &pl_filter_lanczos;
-    params.downscaler = &pl_filter_bicubic;
+    params.downscaler = &pl_filter_hermite;
 
     // The N150 Vivid viewport path still keeps its fast-profile default:
-    // measured 4x4K30 presented 5.84 fps with the quality default above versus
-    // 26.01 fps with built-in bilinear sampling. This matches mpv having a
-    // separate fast profile for weak GPUs. VCS_VIVID_SCALER=mpv forces the
+    // measured single-digit fps presented with the quality downscaler versus
+    // about 26-30 fps with built-in bilinear sampling. This matches mpv having
+    // a separate fast profile for weak GPUs. VCS_VIVID_SCALER=mpv forces the
     // quality default; bilinear/hermite/bicubic select explicit fast presets
     // (hermite/bicubic skip the widened anti-alias kernel).
     if (bridge->vivid_viewport && metadata_used == VCS_HDR_METADATA_CUVA_STATISTICS &&
