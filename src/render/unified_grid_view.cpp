@@ -72,13 +72,49 @@ void UnifiedGridView::setSoloTile(int slot)
     update();
 }
 
+QRect UnifiedGridView::gridContentRect(
+    const QSize& target, int columns, int rows, const QSize& fallbackSource) const
+{
+    const QRect full(QPoint(0, 0), target);
+    if (fillMode_ || soloTile_ >= 0 || columns <= 0 || rows <= 0 || target.isEmpty()) return full;
+    QSize anchor;
+    for (int slot = 0; slot < tileCount_; ++slot) {
+        if (!tileHud_[slot].source.isEmpty()) {
+            anchor = tileHud_[slot].source;
+            break;
+        }
+    }
+    if (anchor.isEmpty()) anchor = fallbackSource;
+    if (anchor.isEmpty() || anchor.height() <= 0) return full;
+    const double aspect = static_cast<double>(anchor.width()) / anchor.height();
+    const int maxCellW = qMax(1, target.width() / columns);
+    const int maxCellH = qMax(1, target.height() / rows);
+    int cellW = maxCellW;
+    int cellH = qRound(cellW / aspect);
+    if (cellH > maxCellH) {
+        cellH = maxCellH;
+        cellW = qRound(cellH * aspect);
+    }
+    cellW = qMax(1, cellW);
+    cellH = qMax(1, cellH);
+    // Use exact multiples so the per-cell rounding in gridCellRect cannot
+    // leave a hairline between adjacent pictures.
+    const int contentW = qMin(target.width(), cellW * columns);
+    const int contentH = qMin(target.height(), cellH * rows);
+    return QRect((target.width() - contentW) / 2, (target.height() - contentH) / 2,
+                 contentW, contentH);
+}
+
 QRect UnifiedGridView::tileRect(int slot) const
 {
     if (slot < 0 || slot >= tileCount_) return {};
     if (soloTile_ >= 0) return slot == soloTile_ ? rect() : QRect();
     int columns, rows;
     layoutForCount(tileCount_, columns, rows);
-    return D3D11Compositor::gridCellRect(size(), columns, rows, slot);
+    const QRect content = gridContentRect(size(), columns, rows);
+    QRect cell = D3D11Compositor::gridCellRect(content.size(), columns, rows, slot);
+    cell.translate(content.topLeft());
+    return cell;
 }
 
 bool UnifiedGridView::sourcePixelAt(const QPointF& position, int* slot, int* sourceX, int* sourceY) const
@@ -91,18 +127,14 @@ bool UnifiedGridView::sourcePixelAt(const QPointF& position, int* slot, int* sou
     const double scaleX = double(swapChainClientSize_.width()) / qMax(1, width());
     const double scaleY = double(swapChainClientSize_.height()) / qMax(1, height());
     const QPointF physical(position.x() * scaleX, position.y() * scaleY);
-    QPointF origin;
-    QSizeF cell(swapChainClientSize_);
-    if (soloTile_ >= 0) {
-        if (hit != soloTile_) return false;
-    } else {
-        int columns = 1, rows = 1;
-        layoutForCount(tileCount_, columns, rows);
-        const QRect cellRect = D3D11Compositor::gridCellRect(
-            swapChainClientSize_, columns, rows, hit);
-        origin = QPointF(cellRect.topLeft());
-        cell = QSizeF(cellRect.size());
-    }
+    if (soloTile_ >= 0 && hit != soloTile_) return false;
+    int columns = 1, rows = 1;
+    if (soloTile_ < 0) layoutForCount(tileCount_, columns, rows);
+    const QRect content = gridContentRect(swapChainClientSize_, columns, rows);
+    const QRect cellRect = D3D11Compositor::gridCellRect(
+        content.size(), columns, rows, soloTile_ >= 0 ? 0 : hit).translated(content.topLeft());
+    const QPointF origin(cellRect.topLeft());
+    const QSizeF cell(cellRect.size());
     int x = 0, y = 0;
     if (!mapViewPointToSourcePixel(physical - origin, cell, source, viewTransforms_[hit],
                                    fillMode_, &x, &y)) {
@@ -162,7 +194,11 @@ QSize UnifiedGridView::previewContentSize(int slot, const QSize& sourceSize) con
     int columns = 1, rows = 1;
     if (soloTile_ < 0) layoutForCount(tileCount_, columns, rows);
     const qreal dpr = devicePixelRatioF();
-    const QSize cell(qRound(width() * dpr) / columns, qRound(height() * dpr) / rows);
+    const QSize target(qRound(width() * dpr), qRound(height() * dpr));
+    const QRect content = gridContentRect(target, columns, rows, sourceSize);
+    const QRect cellRect = D3D11Compositor::gridCellRect(
+        content.size(), columns, rows, soloTile_ >= 0 ? 0 : slot);
+    const QSize cell = cellRect.size();
     const auto aspectMode = fillMode_ ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio;
     return sourceSize.scaled(cell, aspectMode).boundedTo(sourceSize);
 }
@@ -708,6 +744,7 @@ void UnifiedGridView::presentGrid()
     int columns = 1;
     int rows = 1;
     if (soloTile_ < 0) layoutForCount(tileCount_, columns, rows);
+    const QRect gridContent = gridContentRect(physical, columns, rows);
     prepareHudLabels(physical, columns, rows);
 
     std::unique_lock<std::recursive_mutex> lock(context_->immediateContextMutex(), std::try_to_lock);
@@ -819,7 +856,8 @@ void UnifiedGridView::presentGrid()
     const float clear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), clear);
     compositor_.composeGrid(context_->immediateContext(), tiles, columns, rows,
-                            renderTargetView_.Get(), swapChainClientSize_.width(), swapChainClientSize_.height(), fillMode_);
+                            renderTargetView_.Get(), gridContent.width(), gridContent.height(),
+                            fillMode_, gridContent.x(), gridContent.y());
 
     // Optional comparison override for one cell (Wipe/Overlay/Difference/...).
     if (soloTile_ < 0 && comparisonSlot_ >= 0 && comparisonSlot_ < tileCount_
@@ -868,7 +906,8 @@ void UnifiedGridView::presentGrid()
             };
             uploadIfChanged(comparisonReferenceTexture_.Get(), comparisonReference_, comparisonReferenceUploadKey_);
             uploadIfChanged(comparisonCandidateTexture_.Get(), comparisonCandidate_, comparisonCandidateUploadKey_);
-            const QRect cell = D3D11Compositor::gridCellRect(swapChainClientSize_, columns, rows, comparisonSlot_);
+            const QRect cell = D3D11Compositor::gridCellRect(
+                gridContent.size(), columns, rows, comparisonSlot_).translated(gridContent.topLeft());
             const int cellWidth = qMax(1, cell.width());
             const int cellHeight = qMax(1, cell.height());
             int viewX = cell.x();
@@ -906,8 +945,8 @@ void UnifiedGridView::presentGrid()
     std::size_t borderCount = 0;
     for (const int slot : compareSelection_) {
         if (slot < 0 || slot >= tileCount_ || (soloTile_ >= 0 && soloTile_ != slot)) continue;
-        borderAreas[borderCount++] = D3D11Compositor::gridCellRect(swapChainClientSize_, columns, rows,
-                                                                 soloTile_ >= 0 ? 0 : slot);
+        borderAreas[borderCount++] = D3D11Compositor::gridCellRect(
+            gridContent.size(), columns, rows, soloTile_ >= 0 ? 0 : slot).translated(gridContent.topLeft());
     }
     if (borderCount != 0) {
         const auto edges = comparisonBorderEdges(std::span(borderAreas).first(borderCount),
@@ -1062,9 +1101,11 @@ bool UnifiedGridView::setP010Planes(int slot, const AVFrame& frame, D3D11Composi
 void UnifiedGridView::prepareHudLabels(const QSize& physical, int columns, int rows)
 {
     const qreal dpr = devicePixelRatioF();
+    const QRect content = gridContentRect(physical, columns, rows);
     for (int slot = 0; overlayEnabled_ && slot < tileCount_; ++slot) {
         if (soloTile_ >= 0 && slot != soloTile_) continue;
-        const QRect cell = D3D11Compositor::gridCellRect(physical, columns, rows, soloTile_ >= 0 ? 0 : slot);
+        const QRect cell = D3D11Compositor::gridCellRect(
+            content.size(), columns, rows, soloTile_ >= 0 ? 0 : slot).translated(content.topLeft());
         if (cell.isEmpty()) continue;
         const int cellWidth = cell.width();
         const int cellHeight = cell.height();
@@ -1118,9 +1159,11 @@ void UnifiedGridView::requestHudImage(int slot, QSize size, qreal dpr)
 
 void UnifiedGridView::drawHudLabels(int columns, int rows)
 {
+    const QRect content = gridContentRect(swapChainClientSize_, columns, rows);
     for (int slot = 0; overlayEnabled_ && slot < tileCount_; ++slot) {
         if ((soloTile_ >= 0 && slot != soloTile_) || labels_[slot].fileName.isEmpty()) continue;
-        const QRect cell = D3D11Compositor::gridCellRect(swapChainClientSize_, columns, rows, soloTile_ >= 0 ? 0 : slot);
+        const QRect cell = D3D11Compositor::gridCellRect(
+            content.size(), columns, rows, soloTile_ >= 0 ? 0 : slot).translated(content.topLeft());
         if (cell.isEmpty()) continue;
         const auto& image = labelImages_[slot];
         if (image.isNull() || rasterizedLabelSizes_[slot] != hudImageSizes_[slot]) continue;

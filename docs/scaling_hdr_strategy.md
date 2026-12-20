@@ -1,10 +1,15 @@
 # 缩放与多路 HDR 渲染策略（2026-12-20）
 
-## 当前 Gaps（窗口有间隙，全屏没有）
+## 零间隙的 Fit 布局（2026-12-20）
 
-间隙不是新缩放裁剪代码造成的。commit `3f7fb93`（12 月 18 日）移除了多路 Grid 的自动 Fill：视频比例与窗口格子比例不同时，Fit 模式会留下黑边。全屏 2×2 时如果整屏是 16:9，每个格子也恰好是 16:9，所以看起来没问题；窗口最大化或带侧栏时格子不是 16:9，就会露出上/下或左/右黑边。
+间隙来自 `3f7fb93` 默认改成 Fit 后仍把整个可用区域直接切成 cells：当窗口/带侧栏区域的宽高比和视频不同，每个格子也变了比例，画面在各自格子内留黑边，于是相邻画面之间出现缝隙。全屏 2×2 在整屏恰为 16:9 时格子也是 16:9，所以没有缝隙。Crop to fill 能盖掉缝隙，但它会裁掉内容，不适合作为默认。
 
-现在恢复为：Grid 中可见源超过 1 个时默认 **Crop to fill**（保留比例，裁掉伸出格子的边，四路边到边无间隙）；用户点击 **裁切填满** 后的选择在本次会话中保留；单路或非 Grid 对比模式默认完整画面。`unified_grid_widget` 和覆盖率测试仍使用显式 `setFillMode()`，不依赖主窗口默认值。验证截图 `out/verify-1219/fill-fixed-4vivid/screen.png` 为 3840×2160 桌面上四路 HDR 的窗口最大化画面。
+现在的做法是 **完整画面、不裁切、内部零间隙**：
+
+- `UnifiedGridView::gridContentRect` 用源宽高比（多路时以首个有 HUD 的源为基准）求整块网格的目标矩形：先用 `cellW = target.width / columns` 求 `cellH = round(cellW / aspect)`，若超过行高则用 `cellH = target.height / rows` 反求 `cellW`，整块按 `columns × rows` 精确居中。多出的空间留在整块网格的外侧，不再出现在画与画之间。
+- `D3D11Compositor::composeGrid` 增加 origin 参数，所有 cell viewport 加同一个 origin；HUD、对比覆盖层、边框、`tileRect` 命中测试和 `sourcePixelAt` 的坐标映射都用同一个 content rect，避免画面与鼠标/像素面板错位。`previewContentSize` 也改用实际 content cell 大小而不是整块 widget / columns。
+- 默认 `Crop to fill` 关闭并保持原样可用：开启后仍按格子等比裁边铺满。宽高比不同的源无法同时满足“不裁切”和“全部边到边”：其他格子仍按自身比例在 cell 内留边（基准按首个源），这是几何约束。
+- 新 `unified_grid_widget` 检查：四张 2.4:1 图在 16:9 目标中 Fit 后，两行在 y 接缝处相邻颜色连续，top/bottom 的黑边只出现在 grid 外侧。3840×2160 桌面上四路 HDR 的窗口最大化实拍在 `out/verify-1219/fit-gapless-4vivid/screen.png`。最终 Release SHA-256 和 gate 数字见 [playback_validation_zh.md](playback_validation_zh.md)。
 
 ## mpv 的做法（本地源码 F:\GitHub_Repository\video_cmp\mpv）
 

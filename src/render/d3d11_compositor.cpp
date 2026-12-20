@@ -440,7 +440,9 @@ bool D3D11Compositor::composeGrid(
     ID3D11RenderTargetView* target,
     int targetWidth,
     int targetHeight,
-    bool fill)
+    bool fill,
+    int targetOffsetX,
+    int targetOffsetY)
 {
     if (!context || !target || !gridShader_ || columns <= 0 || rows <= 0
         || targetWidth <= 0 || targetHeight <= 0) {
@@ -462,8 +464,8 @@ bool D3D11Compositor::composeGrid(
         }
         const QRect cell = gridCellRect(QSize(targetWidth, targetHeight), columns, rows, static_cast<int>(index));
         if (cell.isEmpty()) continue;
-        int cellX = cell.x();
-        int cellY = cell.y();
+        int cellX = cell.x() + targetOffsetX;
+        int cellY = cell.y() + targetOffsetY;
         const int cellWidth = cell.width();
         const int cellHeight = cell.height();
         int viewportWidth = cellWidth;

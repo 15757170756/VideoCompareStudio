@@ -543,6 +543,36 @@ int main(int argc, char** argv)
     check(verifyFraming(true), "explicit crop covers the cells");
     grid.setFillMode(false);
     check(verifyFraming(false), "disabling crop restores both source edges");
+    // A wide source in a 16:9 window does not match the cell aspect. Fit mode
+    // must move the leftover bars outside the grid, not leave gaps between
+    // the two rows of pictures.
+    grid.resetView(0);
+    grid.resetView(1);
+    grid.resetView(2);
+    grid.resetView(3);
+    for (int i = 0; i < 4; ++i) {
+        QImage image(24, 10, QImage::Format_ARGB32);
+        image.fill(colors[i]);
+        grid.setTileImage(i, image);
+        grid.setTileHud(i, {}, QSize(2400, 1000), false, 0);
+    }
+    for (int i = 0; i < 3; ++i) { grid.repaint(); QApplication::processEvents(); }
+    QImage fitCapture;
+    const bool fitWasCaptured = grid.readBackBuffer(fitCapture) && !fitCapture.isNull()
+        && fitCapture.size() == captured.size();
+    const auto fitPixel = [&](int x, int y) {
+        return fitCapture.pixelColor(x * fitCapture.width() / 320,
+                                     y * fitCapture.height() / 180);
+    };
+    check(fitWasCaptured
+              && fitPixel(80, 88).red() > 180 && fitPixel(240, 88).green() > 180
+              && fitPixel(80, 92).blue() > 180 && fitPixel(240, 92).red() > 180
+              && fitPixel(240, 92).green() > 180,
+          "fit layout removes gaps between same-aspect tiles");
+    check(fitWasCaptured && fitPixel(80, 5).red() < 10 && fitPixel(80, 5).green() < 10
+              && fitPixel(80, 5).blue() < 10 && fitPixel(80, 175).red() < 10
+              && fitPixel(80, 175).green() < 10 && fitPixel(80, 175).blue() < 10,
+          "fit layout places aspect bars outside the tile grid");
     std::printf("\nUnified grid checks: %d/%d passed · %s\n", checks - failures, checks,
                 grid.status().toUtf8().constData());
     grid.close();

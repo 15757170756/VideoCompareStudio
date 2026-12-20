@@ -93,6 +93,11 @@ private:
     ViewTransform comparisonReferenceTransform_;
     ViewTransform comparisonCandidateTransform_;
     int tileAt(const QPoint& position) const;
+    // The rectangle occupied by all cells. In fit mode this is the largest
+    // rectangle whose cells match the source aspect, centered in the widget;
+    // leftover space stays outside the grid instead of between pictures.
+    QRect gridContentRect(const QSize& target, int columns, int rows,
+                          const QSize& fallbackSource = QSize()) const;
     void clampPan(ViewTransform& view) const;
 
 private:
