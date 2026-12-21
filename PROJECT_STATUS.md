@@ -10,7 +10,13 @@ An 8K30 HDR sample (7680×4320 HEVC Main10, `yuv420p10le`, PQ limited, primaries
 
 The supplied `VCS-SDR-YUV-Grid-013619f6.patch` was applied and built (38/38 CTest) but does not apply to the Canon 4:2:2 clips: those are HEVC Rext `yuv422p10le` 4K59.94. Its `describeGridYuv` only accepts 8-bit `AV_PIX_FMT_YUV420P`/`YUV444P` and rejects PQ/HLG (swYuvUploads=0). Four-way Canon 3E2A3729 fps was ~10.2–11.1 with the switch off and 9.85 with it on (slot 1), no improvement; Canon HDR 422 already used libplacebo three-plane upload (`mapped=352`, target 3840×2160). The patch was reverted after evaluation. Details and logs are in [the validation notes](docs/playback_validation_zh.md).
 
-Environment: the 4K monitor is inactive; this entire run used the 1920×1080 USB virtual display. The 4K60 DV gate failed there (21 fps), so the final binary still needs the 4K-display gate rerun. CTest is 37/37 on build 1821170BD0E0D9CC6B4C3D3934569304E3B8157C38EC104C763E9AEAAF66BACB.
+Environment at the time of that run: the 4K monitor was inactive; the 1920×1080 USB virtual display gave only 21 fps on the four-source DV gate. The 4K display was restored on 2026-12-22 and the gate then passed (below); CTest 37/37.
+
+## 4K display restored; hardware vs software zoom consistency · 2026-12-22
+
+On the restored 3840×2160 display the four-source 4K60 DV gate passed: all four tiles 59.93–60.01 distinct frames/s, P95 gap 20.0–21.5 ms, longest gap 24.0–28.7 ms, fallback 0 (`out/verify-1219/dv-gate-4k-restored/`). The 8K30 HDR per-tile path was rechecked at the 4K-desktop target 3044×1712: 59–61 frames in every complete 2 s window, busy=0, hdrGpu p50 5.24 ms (`out/verify-1219/profile-8k-29-4kdisplay/`). CTest 37/37.
+
+Added `VCS_FORCE_DECODE` (1-based slot, e.g. `1=hardware,2=software`) as a test-only override. With the same 3840×2160 HEVC Main10 clip in both slots, local zoom (2.01×) and clicking the two tiles then holding Shift exposed a real per-tile bug: after zoom the hardware tile was cropped a second time by `renderNativeSdrPreview()` because its native preview texture already contained the zoom ROI (`nativeSdrPreviewCropped`). Hardware and software showed different ROIs (mean abs difference 41.43/255). The per-tile path now skips the view transform for pre-cropped native previews and maps the pixel probe through the crop; after the fix both show the same ROI at 2.01×, the probe returns the same source pixel and YUV/RGB values, and Shift A/B equality is exact (0). A residual difference remains at 1.00× (mean abs 3.88/255) and 2.01× (1.90/255) because hardware uses libplacebo Hermite+AA while software uses swscale→BGRA→GPU linear sampling; details and logs are in [the validation notes](docs/playback_validation_zh.md), `out/verify-1219/hard-soft-{1,3}/`.
 
 ## Paused raw-pixel inspector and scaling options · 2026-12-20
 

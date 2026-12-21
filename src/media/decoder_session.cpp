@@ -1512,12 +1512,40 @@ void DecoderSession::workerMain()
     DecodePlanner planner;
     const QString proxyPath = metadata_.filePath + QStringLiteral(".vcsproxy.mp4");
     const bool proxyAvailable = QFileInfo::exists(proxyPath);
-    const DecodePlan plan = planner.makePlan(
+    DecodePlan plan = planner.makePlan(
         metadata_, activeHighResolutionStreams_,
         d3d11Context_ && d3d11Context_->isHardwareDecodeAvailable(),
         proxyAvailable,
         d3d11Context_ ? d3d11Context_->adapterVendorId() : 0,
         d3d11Context_ ? d3d11Context_->adapterDeviceId() : 0);
+    // Test hook for comparing decode paths with the same source: e.g.
+    // VCS_FORCE_DECODE="1=hardware,2=software" (slots are one-based; a bare
+    // "software" forces every slot). Normal playback leaves this unset.
+    if (const QByteArray forcedDecode = qgetenv("VCS_FORCE_DECODE"); !forcedDecode.isEmpty()) {
+        for (const QByteArray& token : forcedDecode.split(',')) {
+            const QByteArray entry = token.trimmed();
+            if (entry.isEmpty()) continue;
+            int slot = 0;
+            QByteArray mode = entry;
+            if (const qsizetype equal = entry.indexOf('='); equal >= 0) {
+                slot = entry.left(equal).toInt();
+                mode = entry.mid(equal + 1).trimmed();
+            }
+            if (slot != 0 && slot != profileSlot_ + 1) continue;
+            mode = mode.toLower();
+            if (mode == "software") {
+                plan.mode = DecodeMode::Software;
+                plan.proxyRecommended = false;
+                plan.hardwareRejectedForFormat = false;
+                plan.reason = QStringLiteral("Software decode forced by VCS_FORCE_DECODE.");
+            } else if (mode == "hardware" || mode == "d3d11va") {
+                plan.mode = DecodeMode::HardwareD3D11VA;
+                plan.proxyRecommended = false;
+                plan.hdrToneMapRequiresSoftware = false;
+                plan.reason = QStringLiteral("D3D11VA decode forced by VCS_FORCE_DECODE.");
+            }
+        }
+    }
     proxyRecommended_.store(plan.proxyRecommended);
     selectedProxy_ = plan.mode == DecodeMode::Proxy;
     if (selectedProxy_) {

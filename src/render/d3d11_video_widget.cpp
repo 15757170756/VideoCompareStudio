@@ -580,7 +580,8 @@ bool D3D11VideoWidget::sourcePixelAt(const QPointF& position, int* sourceX, int*
     const double scaleY = double(surfaceSize_.height()) / qMax(1, height());
     const QPointF physical(position.x() * scaleX, position.y() * scaleY);
     QRectF source, destination;
-    videoGeometry(currentFrame_->width, currentFrame_->height, true, source, destination);
+    const bool alreadyCropped = currentFrame_->nativeSdrPreviewCropped;
+    videoGeometry(currentFrame_->width, currentFrame_->height, !alreadyCropped, source, destination);
     if (destination.width() <= 0.0 || destination.height() <= 0.0
         || physical.x() < destination.left() || physical.x() >= destination.right()
         || physical.y() < destination.top() || physical.y() >= destination.bottom()) {
@@ -588,9 +589,15 @@ bool D3D11VideoWidget::sourcePixelAt(const QPointF& position, int* sourceX, int*
     }
     const double nx = source.x() + (physical.x() - destination.x()) / destination.width() * source.width();
     const double ny = source.y() + (physical.y() - destination.y()) / destination.height() * source.height();
-    *sourceX = std::clamp(static_cast<int>(std::floor(nx * currentFrame_->width)),
+    // The texture contains only the zoomed ROI. Map its normalized coordinate
+    // back into the original source before reporting the probed pixel.
+    const auto crop = alreadyCropped ? viewTransform_.normalizedCrop()
+                                     : std::array<float, 4>{0.0f, 0.0f, 1.0f, 1.0f};
+    const double originalX = crop[0] + nx * crop[2];
+    const double originalY = crop[1] + ny * crop[3];
+    *sourceX = std::clamp(static_cast<int>(std::floor(originalX * currentFrame_->width)),
                           0, currentFrame_->width - 1);
-    *sourceY = std::clamp(static_cast<int>(std::floor(ny * currentFrame_->height)),
+    *sourceY = std::clamp(static_cast<int>(std::floor(originalY * currentFrame_->height)),
                           0, currentFrame_->height - 1);
     return true;
 }
@@ -1300,8 +1307,13 @@ bool D3D11VideoWidget::renderCompositionView()
 bool D3D11VideoWidget::renderNativeSdrPreview()
 {
     QRectF source, destination;
-    // Native previews may be downscaled, but still represent the whole source.
-    videoGeometry(currentFrame_->width, currentFrame_->height, true, source, destination);
+    // A zoomed SDR/HDR native preview is rendered by libplacebo directly from
+    // the visible source ROI, so its texture is already cropped. Applying the
+    // view transform again would crop it a second time (2x zoom showed a ~4x
+    // view on hardware decode while the software tile showed the correct ROI).
+    // Only full-frame native previews still need the view transform here.
+    const bool alreadyCropped = currentFrame_->nativeSdrPreviewCropped;
+    videoGeometry(currentFrame_->width, currentFrame_->height, !alreadyCropped, source, destination);
     const float black[] = {0, 0, 0, 1};
     context_->immediateContext()->ClearRenderTargetView(renderTargetView_.Get(), black);
     if (!drawTextureRegion(currentFrame_->nativeSdrPreview.get(), source, destination,
