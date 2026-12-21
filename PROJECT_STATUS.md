@@ -4,6 +4,14 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## 8K HDR tag gate and Canon 4:2:2 evaluation · 2026-12-21
+
+An 8K30 HDR sample (7680×4320 HEVC Main10, `yuv420p10le`, PQ limited, primaries SMPTE432/Display P3, matrix BT.709) was rejected by the native libplacebo HDR gate because it required BT.2020 primaries and BT.2020_NCL matrix. It fell back to CPU transfer + FFmpeg libplacebo filter (`path=filter-sdr fallback=1 cpu_transfer=1`) and presented ~7 fps. The gate now accepts any primaries/matrix libplacebo can map, still defaulting untagged input; the sample now renders native `d3d11-sdr` from the P010 decoder surface at display target 1522×856. `D3D11VideoWidget` per-tile swap-chain buffers changed 2→5: default per-tile playback rose from 12.5 to 25.3 presented fps; hwFrames ≈30/s and hdrGpu p50 15.7 ms show decode and tone map are not the limit. Still short of 30 fps: `presentBusy=73` (Present DO_NOT_WAIT returns WAS_STILL_DRAWING and drops the frame). Unified-grid variants measured 20.6 fps (waitable on) / 25 fps (off); buffer/max-latency/retry/queue-depth experiments topped at 27–28 and hurt single-source 4K60, so were reverted.
+
+The supplied `VCS-SDR-YUV-Grid-013619f6.patch` was applied and built (38/38 CTest) but does not apply to the Canon 4:2:2 clips: those are HEVC Rext `yuv422p10le` 4K59.94. Its `describeGridYuv` only accepts 8-bit `AV_PIX_FMT_YUV420P`/`YUV444P` and rejects PQ/HLG (swYuvUploads=0). Four-way Canon 3E2A3729 fps was ~10.2–11.1 with the switch off and 9.85 with it on (slot 1), no improvement; Canon HDR 422 already used libplacebo three-plane upload (`mapped=352`, target 3840×2160). The patch was reverted after evaluation. Details and logs are in [the validation notes](docs/playback_validation_zh.md).
+
+Environment: the 4K monitor is inactive; this entire run used the 1920×1080 USB virtual display. The 4K60 DV gate failed there (21 fps), so the final binary still needs the 4K-display gate rerun. CTest is 37/37.
+
 ## Paused raw-pixel inspector and scaling options · 2026-12-20
 
 Paused hover over a tile now shows the source pixel coordinate, format/bit depth/range/matrix, raw YUV codes and matrix/range-converted source RGB. Values come from the decoded source frame (NV12/P010 after an on-demand GPU readback for D3D11VA), not from the scaled or tone-mapped preview. YUV422P shares horizontal chroma, YUV444P does not, and 10-bit codes stay in 0–1023. HDR rows are explicitly labelled as source codes only; tone-mapped RGB is not presented as original data. The new `source_pixel` CTest covers 420/422/444, NV12, P010LE, RGB24, bit-depth and matrix/range cases and pointer mapping.

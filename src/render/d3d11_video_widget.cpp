@@ -737,7 +737,12 @@ bool D3D11VideoWidget::ensureSwapChain(DisplayOutput mode)
     description.Format = swapChainFormat;
     description.SampleDesc.Count = 1;
     description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    description.BufferCount = 2;
+    // Two flip-model buffers leave the per-tile path able to present only
+    // every other attempt on the measured RTX 4060 Ti (4K60 single: ~30 fps,
+    // 8K30 HDR: ~12.5 fps, half of Present calls return WAS_STILL_DRAWING and
+    // drop the frame). The extra buffers keep presentation fed without
+    // changing the decoded frame rate.
+    description.BufferCount = 5;
     description.Scaling = DXGI_SCALING_STRETCH;
     description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     description.AlphaMode = DXGI_ALPHA_MODE_IGNORE;

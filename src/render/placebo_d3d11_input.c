@@ -203,12 +203,20 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
     const bool hdrInput = frame->color_trc == AVCOL_TRC_ARIB_STD_B67
         || frame->color_trc == AVCOL_TRC_SMPTE2084;
     const enum pl_color_transfer inputTransfer = pl_transfer_from_av(frame->color_trc);
+    const enum pl_color_system inputMatrix = pl_system_from_av(frame->colorspace);
+    const enum pl_color_primaries inputPrimaries = pl_primaries_from_av(frame->color_primaries);
     if ((frame->color_range != AVCOL_RANGE_MPEG
             && frame->color_range != AVCOL_RANGE_JPEG
             && frame->color_range != AVCOL_RANGE_UNSPECIFIED)
-        || (hdrInput && (frame->color_primaries != AVCOL_PRI_BT2020
-                         || frame->colorspace != AVCOL_SPC_BT2020_NCL))
         || (!hdrInput && inputTransfer == PL_COLOR_TRC_UNKNOWN))
+        return false;
+    // HDR cameras are not all BT.2020/BT.2020-NCL. The 8K HDR sample uses
+    // Display P3 primaries (SMPTE432) with a BT.709 matrix and PQ. Accept any
+    // tags libplacebo can map instead of falling back to CPU frame transfer and
+    // the FFmpeg filter just because the pair is not BT.2020.
+    if (inputMatrix == PL_COLOR_SYSTEM_UNKNOWN && frame->colorspace != AVCOL_SPC_UNSPECIFIED)
+        return false;
+    if (inputPrimaries == PL_COLOR_PRIM_UNKNOWN && frame->color_primaries != AVCOL_PRI_UNSPECIFIED)
         return false;
 
     if (frame->format == AV_PIX_FMT_YUV422P10LE) {
@@ -271,8 +279,6 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
     pl_tex uv = planes->uv;
     bool ok = false;
     if (y && uv && y->params.sampleable && uv->params.sampleable) {
-        const enum pl_color_system inputMatrix = pl_system_from_av(frame->colorspace);
-        const enum pl_color_primaries inputPrimaries = pl_primaries_from_av(frame->color_primaries);
         const enum pl_color_levels inputLevels = pl_levels_from_av(frame->color_range);
         struct pl_frame src = {
             .num_planes = 2,
@@ -300,11 +306,6 @@ static bool render_frame(struct VcsPlaceboD3D11 *bridge, struct VcsPlaceboInput 
         // Keep the existing HDR defaults only for unspecified signal tags.
         if (frame->color_range != AVCOL_RANGE_UNSPECIFIED)
             src.repr.levels = pl_levels_from_av(frame->color_range);
-        const enum pl_color_system matrix = pl_system_from_av(frame->colorspace);
-        if (matrix != PL_COLOR_SYSTEM_UNKNOWN && matrix != PL_COLOR_SYSTEM_RGB)
-            src.repr.sys = matrix;
-        const enum pl_color_primaries primaries = pl_primaries_from_av(frame->color_primaries);
-        if (primaries != PL_COLOR_PRIM_UNKNOWN) src.color.primaries = primaries;
         const AVFrameSideData *mastering = decision->fixed_sdr ? NULL : vcs_hdr_side_data(
             frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, sizeof(AVMasteringDisplayMetadata));
         const AVFrameSideData *light = decision->fixed_sdr ? NULL : vcs_hdr_side_data(
