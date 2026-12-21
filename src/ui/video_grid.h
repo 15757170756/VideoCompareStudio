@@ -32,6 +32,7 @@ public:
     void setTileDisplayName(int slotIndex, const QString& name);
     void clearTile(int slotIndex);
     void setFrame(int slotIndex, const DecodedFramePtr& frame);
+    void presentImmediately(int slotIndex);
     void setPlaybackStatus(int slotIndex, const QString& status);
     void setComparisonImage(int slotIndex, const QImage& image);
     void setComparisonPair(int slotIndex, const QImage& reference,

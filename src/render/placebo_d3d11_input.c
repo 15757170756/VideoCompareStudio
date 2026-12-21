@@ -181,6 +181,22 @@ static bool render_mapped(struct VcsPlaceboD3D11 *bridge, const AVFrame *frame,
             params.skip_anti_aliasing = true;
         }
     }
+    // 8K HDR on a 1080p preview is a 5x downscale. Hermite with anti-aliasing
+    // measured ~16 ms per frame on the RTX 4060 Ti (at its ~450 MHz P3 clock),
+    // which occasionally exceeds a 30 Hz frame budget and makes Present return
+    // WAS_STILL_DRAWING. The built-in bilinear sampler costs ~6 ms and keeps
+    // 8K30 at 30 presented/s. Limit the trade-off to >=8K sources so 4K/DV
+    // previews keep the shared Hermite path; VCS_8K_SCALER=hermite restores
+    // the quality downscaler for 8K.
+    const char *eightKScaler = getenv("VCS_8K_SCALER");
+    const uint64_t sourcePixels = (uint64_t) frame->width * (uint64_t) frame->height;
+    if (sourcePixels >= 7680ull * 4320ull
+        && (target->params.w < (unsigned) frame->width || target->params.h < (unsigned) frame->height)
+        && (!eightKScaler || (strcmp(eightKScaler, "hermite") != 0
+                             && strcmp(eightKScaler, "quality") != 0))) {
+        params.upscaler = NULL;
+        params.downscaler = NULL;
+    }
     // A renderer is shared across sources; do not carry peak history between them.
     params.peak_detect_params = NULL;
     bool ok = pl_render_image(bridge->renderer, &src, &out, &params);

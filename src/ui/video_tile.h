@@ -26,6 +26,7 @@ public:
     void setMedia(const MediaMetadata& metadata);
     void setDisplayName(const QString& name);
     void setFrame(const DecodedFramePtr& frame);
+    void presentImmediately();
     void releasePresentation();
     void setPlaybackStatus(const QString& status);
     void setComparisonImage(const QImage& image);

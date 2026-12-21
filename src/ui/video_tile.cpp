@@ -285,6 +285,11 @@ QSize VideoTile::previewContentSize() const
     return {scaled.width() & ~1, scaled.height() & ~1};
 }
 
+void VideoTile::presentImmediately()
+{
+    if (previewWidget_) previewWidget_->presentImmediately();
+}
+
 void VideoTile::setPlaybackStatus(const QString& status)
 {
     if (status.isEmpty() || status == lastPlaybackStatus_) {

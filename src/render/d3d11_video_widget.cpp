@@ -1381,11 +1381,17 @@ HRESULT D3D11VideoWidget::present(UINT interval, bool clearOnly)
         }
     }
     if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
-        if (!playbackActive_ && !presentRetryPending_) {
+        // A 30 Hz source presents every other vblank; DO_NOT_WAIT often reports
+        // the previous flip as still in flight on those attempts. Retrying a
+        // few ms later recovers the frame. Do not retry for 50/60 Hz content:
+        // that steals vblanks from the next frame (measured 4K60: 30 -> 24 fps).
+        const bool lowCadence = mediaFrameRate_ > 0.0 && mediaFrameRate_ < 45.0;
+        if (!presentRetryPending_ && (lowCadence || !playbackActive_)) {
             presentRetryPending_ = true;
-            QTimer::singleShot(16, this, [this] {
+            QTimer::singleShot(lowCadence ? 2 : 16, this, [this] {
                 presentRetryPending_ = false;
-                if (!playbackActive_ && isVisible()) update();
+                const bool retryLowCadence = mediaFrameRate_ > 0.0 && mediaFrameRate_ < 45.0;
+                if ((retryLowCadence || !playbackActive_) && isVisible()) update();
             });
         }
         result = S_FALSE;

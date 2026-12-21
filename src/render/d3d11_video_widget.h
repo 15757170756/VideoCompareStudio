@@ -51,6 +51,9 @@ public:
     void setViewTransform(const ViewTransform& transform, bool notify = false);
     ViewTransform viewTransform() const;
     qint64 frameCount() const { return frameCount_; }
+    // Paint/present synchronously (used before waking a decoder that would
+    // otherwise queue the next GPU render ahead of this tile's Present).
+    void presentImmediately() { if (isVisible()) repaint(); }
     void setFillMode(bool fill);
     void setHudText(QChar slot, const VideoHudText& text);
     void setOverlayEnabled(bool enabled);

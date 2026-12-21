@@ -2696,6 +2696,7 @@ void MainWindow::updateTimeline()
     const int cadenceAnchor = submitGrid && masterClock_.isPlaying() ? gridCadenceAnchor() : -1;
     qint64 cadencePtsUs = -1;
     std::array<bool, MaxSources> refillSlots{};
+    std::array<bool, MaxSources> perTileFramesChanged{};
     bool unifiedFramesChanged = false;
     bool immediatePositionUpdate = false;
 
@@ -2775,15 +2776,16 @@ void MainWindow::updateTimeline()
                     + cadencePtsUs + qRound64(500000.0 / slotMedia_[i].frameRate);
             }
             DecodedFramePtr frame;
-            if (decoders_[i].tryTakeFrameForTime(targetSourcePtsUs, frame, submitGrid)) {
+            if (decoders_[i].tryTakeFrameForTime(targetSourcePtsUs, frame, true)) {
                 if (traceHdr) recordHdrDecision(i, *frame);
-                refillSlots[i] = submitGrid;
+                refillSlots[i] = true;
                 currentFrames_[i] = frame;
                 if (unifiedGridMode_) {
                     updateUnifiedTile(i, frame, !submitGrid);
                     unifiedFramesChanged = true;
                 } else {
                     videoGrid_->setFrame(i, frame);
+                    perTileFramesChanged[i] = true;
                 }
             }
             if (i == cadenceAnchor && currentFrames_[i]) {
@@ -2805,6 +2807,13 @@ void MainWindow::updateTimeline()
         (hdrTraceBatch_.size() >= 8192 || hdrTraceAge_.elapsed() >= 250)) flushHdrDecisions();
     if (tickReporter.active) tickReporter.presentStageStart = uiTick.nsecsElapsed() / 1000;
     if (unifiedFramesChanged && submitGrid) unifiedGrid_->presentVideoFrames();
+    // A per-tile widget normally paints from the event loop. If the decoder
+    // worker is woken first it queues the next tone map on the shared GPU
+    // context, so the tile's Present sees that work ahead of its own draw and
+    // returns WAS_STILL_DRAWING. Present the tile synchronously, then refill.
+    for (int i = 0; i < activeSlotCount_; ++i) {
+        if (perTileFramesChanged[i]) videoGrid_->presentImmediately(i);
+    }
     for (int i = 0; i < activeSlotCount_; ++i) {
         if (refillSlots[i]) decoders_[i].notifyFrameConsumed();
     }
