@@ -286,6 +286,11 @@ void MainWindow::buildUi()
     exportButton_->setToolTip(uiText("Export the selected reference/candidate pair as an MP4 video"));
     topLayout->addWidget(exportButton_);
     connect(exportButton_, &QToolButton::clicked, this, &MainWindow::chooseAndStartExport);
+    screenshotButton_ = new QToolButton(topBar_);
+    screenshotButton_->setText(uiText("Screenshot (F12)"));
+    screenshotButton_->setToolTip(uiText("Save the current video area as a PNG (F12)"));
+    topLayout->addWidget(screenshotButton_);
+    connect(screenshotButton_, &QToolButton::clicked, this, &MainWindow::captureScreenshot);
     topLayout->addStretch(1);
     fullscreenToggle_ = new QToolButton(topBar_);
     fullscreenToggle_->setText(uiText("Fullscreen (F11)"));
@@ -656,9 +661,9 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
             if (!keyEvent->isAutoRepeat()) toggleFullscreen();
             return true;
         }
-        if (keyEvent->key() == Qt::Key_F12 && fullscreenMode_ && isActiveWindow()
+        if (keyEvent->key() == Qt::Key_F12 && isActiveWindow()
             && keyEvent->modifiers() == Qt::NoModifier) {
-            if (!keyEvent->isAutoRepeat()) captureFullscreen();
+            if (!keyEvent->isAutoRepeat()) captureScreenshot();
             return true;
         }
         if (keyEvent->key() == Qt::Key_Escape && fullscreenMode_) {
@@ -906,10 +911,34 @@ void MainWindow::toggleFullscreen()
         2000);
 }
 
-void MainWindow::captureFullscreen()
+void MainWindow::captureScreenshot()
 {
     auto* display = screen();
-    const QImage image = display ? display->grabWindow(0).toImage() : QImage();
+    QImage image;
+    if (display) {
+        if (fullscreenMode_) {
+            image = display->grabWindow(0).toImage();
+        } else {
+            // Windowed mode: save only the current video grid (all tiles plus
+            // their HUD), not the surrounding toolbar, panels or desktop.
+            // Grab the screen and crop in physical pixels because Qt widget
+            // geometry is device-independent while the screen grab is not.
+            QWidget* area = unifiedGridMode_ ? static_cast<QWidget*>(unifiedGrid_)
+                                             : static_cast<QWidget*>(videoGrid_);
+            const QImage desktop = display->grabWindow(0).toImage();
+            image = desktop;
+            if (area && area->isVisible() && area->width() > 0 && area->height() > 0
+                && !desktop.isNull()) {
+                const QPoint origin = display->geometry().topLeft();
+                const QPoint topLeft = area->mapToGlobal(QPoint(0, 0)) - origin;
+                const qreal dpr = area->devicePixelRatioF() > 0.0 ? area->devicePixelRatioF() : 1.0;
+                const QRect crop(qRound(topLeft.x() * dpr), qRound(topLeft.y() * dpr),
+                                 qRound(area->width() * dpr), qRound(area->height() * dpr));
+                const QRect available = crop.intersected(desktop.rect());
+                if (!available.isEmpty()) image = desktop.copy(available);
+            }
+        }
+    }
     if (image.isNull()) {
         QToolTip::showText(mapToGlobal(QPoint(16, 16)), uiText("Screen capture failed."), this);
         return;

@@ -860,6 +860,14 @@
             <translation>截图已保存至 %1</translation>
         </message>
         <message>
+            <source>Screenshot (F12)</source>
+            <translation>截图 (F12)</translation>
+        </message>
+        <message>
+            <source>Save the current video area as a PNG (F12)</source>
+            <translation>将当前视频画面保存为 PNG（F12）</translation>
+        </message>
+        <message>
             <source>The selected sources have no known overlapping range at their current alignment.</source>
             <translation>当前对齐设置下找不到两路重叠的时间范围。</translation>
         </message>

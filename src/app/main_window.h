@@ -120,7 +120,7 @@ private:
     int loadedSourceCount() const;
     void updatePanelVisibility();
     void toggleFullscreen();
-    void captureFullscreen();
+    void captureScreenshot();
     void updateSourceOffsetBar();
     void updateFullscreenTransport(bool revealFromClick = false);
     void toggleSourcePlayback(int slot);
@@ -247,6 +247,7 @@ private:
     SceneMediaProbe sceneMediaProbe_;
     QFutureWatcher<VideoExportResult>* exportWatcher_ = nullptr;
     QToolButton* exportButton_ = nullptr;
+    QToolButton* screenshotButton_ = nullptr;
     bool exportRunning_ = false;
 
     bool playWhenReady_ = false;
