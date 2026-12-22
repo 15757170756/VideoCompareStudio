@@ -230,6 +230,10 @@ void D3D11VideoWidget::setViewTransform(const ViewTransform& transform, bool not
 {
     viewTransform_ = transform;
     viewTransform_.normalize();
+    if (qEnvironmentVariableIntValue("VCS_TRACE_VIEW") == 1) {
+        qInfo("VCS_VIEW %c %.6f %.6f %.6f", labelSlot_.toLatin1(),
+              viewTransform_.scale, viewTransform_.panX, viewTransform_.panY);
+    }
     update();
     if (notify && viewTransformCallback_) {
         viewTransformCallback_(viewTransform_);
