@@ -100,6 +100,7 @@ private:
     bool active_ = false;
     bool busy_ = false;
     bool autoSaveNeeded_ = false;
+    bool suppressAutoLoad_ = false;
 };
 
 } // namespace vcs

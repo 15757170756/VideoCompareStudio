@@ -73,5 +73,40 @@ int main()
     require(!makeStrideScenes(files, {}, 5).error.empty(), "empty selection rejected");
     require(makeStrideScenes(files, {0, 1, 2, 3, 4, 5, 6, 7}, 8).scenes[0].paths.size() == 8, "up to eight models");
     require(!makeStrideScenes(files, {0, 1, 2, 3, 4, 5, 6, 7, 8}, 10).error.empty(), "more than eight rejected");
+
+    auto single = matchSingleFolderScenes({
+        file("00_Pocket4P_clip", "00_Pocket4P_clip.mp4"),
+        file("00_Pocket4_clip", "00_Pocket4_clip.mp4"),
+        file("00_Pocket3_clip", "00_Pocket3_clip.mp4"),
+        file("00_Luna_clip", "00_Luna_clip.mp4"),
+        file("01_Pocket4P_clip", "01_Pocket4P_clip.mp4"),
+        file("01_Luna_clip", "01_Luna_clip.mp4"),
+        file("10_Pocket4_clip", "10_Pocket4_clip.mp4"),
+        file("10_Luna_clip", "10_Luna_clip.mp4"),
+        file("02_A_clip", "02_A_clip.mp4"),
+        file("02_B_clip", "02_B_clip.mp4"),
+        file("02_C_clip", "02_C_clip.mp4"),
+        file("02_D_clip", "02_D_clip.mp4")});
+    require(single.error.empty() && single.initialIndex == 0 && single.scenes.size() == 4,
+            "single folder auto groups by numeric prefix");
+    require(single.scenes[0].name == "00" && single.scenes[1].name == "01"
+        && single.scenes[2].name == "02" && single.scenes[3].name == "10", "numeric group order");
+    require(single.scenes[0].paths == std::vector<std::string>{
+                "00_Luna_clip.mp4", "00_Pocket3_clip.mp4", "00_Pocket4_clip.mp4", "00_Pocket4P_clip.mp4"},
+            "model token natural order and equal slot width");
+    require(single.scenes[1].paths.size() == 2 && single.scenes[2].paths.size() == 4,
+            "single-folder scenes may have different participant counts");
+    require(single.nextComplete(0, 1) == 1 && single.nextComplete(2, 1) == 3,
+            "single-folder complete scenes navigate forwards");
+    require(single.nextComplete(3, 1) == -1 && single.nextComplete(3, -1) == 2,
+            "single-folder navigation stops at the end and steps backwards");
+    auto unnumbered = matchSingleFolderScenes({file("B_take", "b.mp4"), file("A_take", "a.mp4")});
+    require(unnumbered.scenes.size() == 1 && unnumbered.scenes[0].name == "All videos"
+        && unnumbered.initialIndex == 0 && unnumbered.scenes[0].paths[0] == "a.mp4",
+        "un-numbered folder becomes one naturally ordered comparison");
+    std::vector<SceneFile> tooMany;
+    for (int i = 0; i < 9; ++i) tooMany.push_back(file("03_model" + std::to_string(i), "m" + std::to_string(i) + ".mp4"));
+    require(matchSingleFolderScenes(tooMany).initialIndex == -1, "single-folder group over eight slots is not loaded");
+    require(!matchSingleFolderScenes({}).error.empty(), "empty single folder rejected");
     std::cout << "PASS: natural order, 4-folder matching, missing/duplicate handling, 5-stride/4-model selection, boundary and invalid cases\n";
 }

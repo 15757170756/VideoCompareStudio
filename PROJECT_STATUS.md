@@ -4,6 +4,16 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Scene browser: two automatic folder modes and real-data workflow · 2026-12-22
+
+The folder browser now has only **Single folder** (default) and **Compare folders**. The third `Single folder / by name`, the manual file list selection, `Files per scene` and `Open selected together` are hidden/removed from the UI. Single-folder mode groups every file by the leading number before the first underscore (`00_`, `01_`, ...) and includes every file of that number; model slots are sorted by the model token (Luna, Pocket3, Pocket4, Pocket4P) and scene sizes may vary. Compare-folders mode auto-adds every entered/browsed/dropped folder and auto-loads the first complete scene (exact relative names first, numeric prefix fallback); the `−` button removes a model and the new configuration auto-loads, so ModelA/ModelB → ModelA/ModelC only needs remove then add. Changing modes clears the previous folder layout. First successful comparison and every changed folder configuration auto-save a `.vcset.json`; reopening restores the saved start scene. Legacy mode 2 manifests still load as single-folder.
+
+`scripts/validate_scene_workflow.ps1` runs the real windowed UI end to end (UIA + Win32 input). It passed **280 checks, 0 failures**: single folder 20 scenes (00↔19, both boundary buttons disabled), multi folder complete scenes 00/02/03/07 (00↔07), remove/add model, playback + 2-notch wheel zoom to 1.44× while playing + pause + right-click reset, playback resuming after Next, both JSON reloads, and repeated full forward/backward cycles. Output: `out/verify-1219/scene-workflow-run.txt`, `out/verify-1219/scene-workflow/`. The reusable checklist is `docs/scene_workflow_checklist_zh.md`.
+
+Also in this pass: the bottom-left timeline playback controls are bottom-aligned to the timeline's bottom edge (no 4 px bottom gap), and the in-picture HUD font sizes are smaller: filename 15→13 px, details 12→10 px, red note 18→15 px. `VCS_TRACE_VIEW=1` now logs unified-grid wheel/reset transforms as well.
+
+CTest is **37/37**. The 4K60 four-source gate attempt on this build did not pass because the active display had changed to the 1920×1080 `USB Mobile Monitor Virtual Display` (the VX2478-4K-HD monitor is not attached): the four-tile target halved (762×429 versus 1525×858) and frame rate fell to about 21 fps. Log: `out/verify-1219/dv-gate-scene-workflow-validation.txt`. The gate remains a release blocker and must be rerun once the 4K display is connected again.
+
 ## Windowed screenshot and hard-vs-soft sharpness check · 2026-12-22
 
 The normal (non-fullscreen) toolbar now has a **Screenshot (F12)** button; F12 also works in windowed mode. It saves only the current video-grid rectangle (tiles + in-picture HUD, without toolbar, side panels, timeline or desktop) as a PNG. The screen grab is cropped using the grid's device-pixel ratio; fullscreen F12 keeps saving the whole screen. `scripts/validate_windowed_screenshot.ps1` verified the windowed capture is pixel-for-pixel equal to the current screen crop (2780×1540) and that windowed and fullscreen F12 both save new PNGs (fullscreen 3840×2160). Output: `out/verify-1219/windowed-screenshot/`.

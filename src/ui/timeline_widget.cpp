@@ -30,7 +30,10 @@ TimelineWidget::TimelineWidget(QWidget* parent)
     : QWidget(parent)
 {
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 2, 8, 4);
+    // Keep the playback rows at the bottom edge of the window. The time label
+    // is taller than the buttons, so without bottom alignment the buttons sit
+    // visibly above that edge.
+    root->setContentsMargins(8, 2, 8, 0);
     root->setSpacing(3);
 
     slider_ = new QSlider(Qt::Horizontal, this);
@@ -62,9 +65,9 @@ TimelineWidget::TimelineWidget(QWidget* parent)
     timeLabel_ = new QLabel("00:00:00.000 / 00:00:00.000", this);
     timeLabel_->setStyleSheet("color: #9aa5b5; font-size: 11px;");
 
-    controls->addWidget(stepBack);
-    controls->addWidget(playButton_);
-    controls->addWidget(stepForward);
+    controls->addWidget(stepBack, 0, Qt::AlignBottom);
+    controls->addWidget(playButton_, 0, Qt::AlignBottom);
+    controls->addWidget(stepForward, 0, Qt::AlignBottom);
     controls->addStretch(1);
     controls->addWidget(timeLabel_);
     root->addLayout(controls);

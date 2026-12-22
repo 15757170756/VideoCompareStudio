@@ -417,6 +417,13 @@ void UnifiedGridView::resetView(int slot)
         }
     }
     update();
+    if (qEnvironmentVariableIntValue("VCS_TRACE_VIEW") == 1) {
+        for (int i = 0; i < tileCount_; ++i) {
+            const auto& shown = viewTransforms_[i];
+            qInfo("VCS_VIEW %c %.6f %.6f %.6f", static_cast<char>('A' + i),
+                  shown.scale, shown.panX, shown.panY);
+        }
+    }
 }
 
 int UnifiedGridView::tileAt(const QPoint& position) const
@@ -458,6 +465,13 @@ void UnifiedGridView::wheelEvent(QWheelEvent* event)
         }
     }
     update();
+    if (qEnvironmentVariableIntValue("VCS_TRACE_VIEW") == 1) {
+        for (int i = 0; i < tileCount_; ++i) {
+            const auto& shown = viewTransforms_[i];
+            qInfo("VCS_VIEW %c %.6f %.6f %.6f", static_cast<char>('A' + i),
+                  shown.scale, shown.panX, shown.panY);
+        }
+    }
     event->accept();
 }
 

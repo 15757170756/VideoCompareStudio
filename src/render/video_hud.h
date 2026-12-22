@@ -27,9 +27,9 @@ inline QImage rasterizeVideoHud(const VideoHudText& text, const QSize& size, qre
         value.setWeight(weight);
         return value;
     };
-    const QFont fileFont = font(15, QFont::DemiBold);
-    const QFont noteFont = font(18, QFont::Bold);
-    const QFont detailFont = font(12, QFont::Normal);
+    const QFont fileFont = font(13, QFont::DemiBold);
+    const QFont noteFont = font(15, QFont::Bold);
+    const QFont detailFont = font(10, QFont::Normal);
     const QFontMetrics detailMetrics(detailFont);
     QTextLayout title(text.fileName, fileFont);
     if (!text.note.isEmpty()) {

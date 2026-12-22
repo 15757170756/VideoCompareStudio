@@ -895,6 +895,50 @@
             <source>no decoded frame</source>
             <translation>无已解码帧</translation>
         </message>
+        <message>
+            <source>Enter or browse 2-8 model folders to compare.</source>
+            <translation>输入或浏览 2–8 个机型文件夹进行对比。</translation>
+        </message>
+        <message>
+            <source>Add another model folder to compare.</source>
+            <translation>再添加一个机型文件夹进行对比。</translation>
+        </message>
+        <message>
+            <source>Enter a folder path to auto-group its videos.</source>
+            <translation>输入文件夹路径，按视频名称自动分组。</translation>
+        </message>
+        <message>
+            <source>No videos directly in this folder. Open a subfolder to add it to the comparison.</source>
+            <translation>这个文件夹里没有直接可用的视频。请打开子文件夹以加入对比。</translation>
+        </message>
+        <message>
+            <source>Add 2-8 model folders; scenes load automatically.</source>
+            <translation>添加 2–8 个机型文件夹，场景会自动加载并对比。</translation>
+        </message>
+        <message>
+            <source>Enter a single folder; scenes are grouped by the leading number in each filename.</source>
+            <translation>输入单个文件夹，按文件名开头的编号自动分组。</translation>
+        </message>
+        <message>
+            <source>No videos found in this folder.</source>
+            <translation>这个文件夹里没有视频。</translation>
+        </message>
+        <message>
+            <source>More than 8 videos in this scene.</source>
+            <translation>该场景超过 8 个视频。</translation>
+        </message>
+        <message>
+            <source>No complete scene. Check the scene numbers and the eight-video limit.</source>
+            <translation>没有完整场景。请检查场景编号以及 8 路视频上限。</translation>
+        </message>
+        <message>
+            <source>All videos</source>
+            <translation>全部视频</translation>
+        </message>
+        <message>
+            <source>Unnumbered videos</source>
+            <translation>未编号视频</translation>
+        </message>
     </context>
     <context>
         <name>QPlatformTheme</name>

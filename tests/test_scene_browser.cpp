@@ -106,10 +106,27 @@ int main(int argc, char** argv)
     auto* files = browser.findChild<QListWidget*>("sceneFiles");
     auto* stride = browser.findChild<QSpinBox*>("sceneStride");
     auto* open = browser.findChild<QPushButton*>("openScene");
+    auto* build = browser.findChild<QPushButton*>("buildSceneGroups");
     auto* location = browser.findChild<QLineEdit*>("sceneLocation");
     auto* locations = browser.findChild<QListWidget*>("sceneLocations");
+    auto* folders = browser.findChild<QListWidget*>("sceneFolders");
+    auto* remove = browser.findChild<QPushButton*>("removeSceneFolder");
     auto* order = browser.findChild<QCheckBox*>("matchSceneOrder");
-    require(mode && scenes && files && stride && open && location && locations && order, "sidebar controls found");
+    require(mode && scenes && files && stride && open && build && location && locations
+        && folders && remove && order, "sidebar controls found");
+    require(mode->count() == 2, "only two folder modes are offered");
+    require(mode->currentIndex() == 1, "single-folder mode is the default");
+    require(files->isHidden() && stride->isHidden() && build->isHidden(),
+            "manual selection, stride and the old by-name mode controls are hidden");
+
+    QStringList opened;
+    int requests = 0;
+    QObject::connect(&browser, &vcs::SceneBrowser::sceneRequested, &browser,
+        [&](const QStringList& paths, const QString&) { opened = paths; ++requests; });
+
+    // Multi-folder mode: adding the folders must request the first complete
+    // scene automatically. Scene 2 is missing in model2, so the next/previous
+    // walk must skip that incomplete scene in both directions.
     mode->setCurrentIndex(0);
     QStringList dirs;
     for (int i = 0; i < 4; ++i) {
@@ -121,132 +138,146 @@ int main(int argc, char** argv)
         touch(dir + "/scene10.mov");
         touch(dir + "/scene1.vcsproxy.mp4"); // excluded
     }
-    QStringList opened;
-    int requests = 0;
-    QObject::connect(&browser, &vcs::SceneBrowser::sceneRequested, &browser,
-        [&](const QStringList& paths, const QString&) { opened = paths; ++requests; });
     browser.addFolderPaths(dirs);
+    require(requests == 1, "adding model folders automatically opens the first complete scene");
+    require(opened.size() == 4 && opened[0].endsWith("model0/scene1.mp4")
+        && opened[3].endsWith("model3/scene1.mp4"), "automatic first multi-folder scene");
     require(scenes->count() == 2 && scenes->item(1)->text() == "2  scene10", "incomplete group hidden");
-    open->click();
-    require(requests == 1 && opened.size() == 4 && opened[2].endsWith("model2/scene1.mp4"), "first 4-folder request");
-    require(generatedFiles().isEmpty(), "comparison JSON waits for successful open");
     browser.navigate(1); require(requests == 1, "busy navigation blocked");
     browser.finishRequest(true); require(browser.active(), "scene active");
     const auto firstSet = generatedFiles();
-    require(firstSet.size() == 1, "4-folder comparison automatically saved beside program");
+    require(firstSet.size() == 1, "first successful multi-folder comparison automatically saves JSON");
     QFile firstManifest(autoSets.filePath(firstSet.constFirst()));
     require(firstManifest.open(QIODevice::ReadOnly), "open generated manifest");
     const auto obj = QJsonDocument::fromJson(firstManifest.readAll()).object();
     firstManifest.close();
+    require(obj.value("mode").toInt() == 0, "multi-folder manifest records mode 0");
     require(obj.value("folders").toArray().at(2).toString() == dirs[2], "absolute external folder paths");
     require(obj.value("scenes").toArray().size() == 3
         && obj.value("scenes").toArray().at(1).toObject().value("files").toArray().at(2).toString().isEmpty(),
         "all groups and missing slots recorded");
-    browser.navigate(1); require(requests == 2 && opened[0].endsWith("scene10.mov"), "skip incomplete group");
-    browser.finishRequest(false, "probe failed");
-    browser.navigate(1); require(requests == 3 && opened[0].endsWith("scene10.mov"), "failed probe keeps old index");
+    browser.navigate(1); require(requests == 2 && opened[0].endsWith("scene10.mov"), "next skips incomplete group");
     browser.finishRequest(true);
-    require(generatedFiles() == firstSet, "scene navigation does not create a new manifest");
-    browser.navigate(-1); require(requests == 4 && opened[0].endsWith("scene1.mp4"), "back to original scene");
+    browser.navigate(1); require(requests == 2, "no wrap beyond last complete scene");
+    browser.navigate(-1); require(requests == 3 && opened[0].endsWith("scene1.mp4"), "previous goes back");
     browser.finishRequest(true);
-    browser.deactivate(); browser.navigate(1); require(requests == 4 && !browser.active(), "manual frame mode");
+    browser.deactivate(); browser.navigate(1); require(requests == 3 && !browser.active(), "manual frame mode after exit");
 
+    // Remove one model folder: the remaining comparison reloads automatically.
+    // Then add another model folder: it participates automatically in the new
+    // comparison, without a right-click or manual file selection.
+    folders->setCurrentRow(2);
+    remove->click();
+    require(requests == 4, "removing a model folder auto-opens the remaining comparison");
+    require(opened.size() == 3 && opened[0].endsWith("model0/scene1.mp4")
+        && opened[2].endsWith("model3/scene1.mp4")
+        && !opened.join('\n').contains("model2/scene1.mp4"), "removed model is no longer in the comparison");
+    browser.finishRequest(true);
+    require(generatedFiles().size() == 2, "changed model list saves its own manifest");
+    const auto model4 = temp.filePath("model4");
+    require(QDir().mkpath(model4), "replacement model directory");
+    touch(model4 + "/scene1.mp4"); touch(model4 + "/scene2.mp4"); touch(model4 + "/scene10.mov");
+    browser.addFolderPaths({model4});
+    require(requests == 5 && opened.size() == 4 && opened[3].endsWith("model4/scene1.mp4"),
+            "adding the replacement model auto-loads a four-model comparison");
+    browser.finishRequest(true);
+    require(generatedFiles().size() == 3, "replacement comparison saves its own manifest");
+
+    // Single folder: all files with the same leading number form one scene.
+    // Participant counts vary between scenes; next/previous walks all of them.
+    const auto single = temp.filePath("single");
+    require(QDir().mkpath(single), "single folder");
+    const std::pair<const char*, const char*> singleClips[] = {
+        {"00", "Luna"}, {"00", "Pocket3"}, {"00", "Pocket4"}, {"00", "Pocket4P"},
+        {"01", "Luna"}, {"01", "Pocket4P"},
+        {"02", "Pocket3"}, {"02", "Pocket4"}, {"02", "Pocket4P"},
+        {"10", "Luna"}, {"10", "Pocket3"}};
+    for (const auto& [scene, model] : singleClips)
+        touch(single + QStringLiteral("/%1_%2_clip.mp4").arg(scene, model));
     mode->setCurrentIndex(1);
-    const auto single = temp.filePath("single"); require(QDir().mkpath(single), "single folder");
-    for (int scene = 1; scene <= 3; ++scene)
-        for (int model = 0; model < 5; ++model)
-            touch(single + QStringLiteral("/scene%1_model%2.mp4").arg(scene).arg(model));
-    location->setText(QStringLiteral("\"%1\"").arg(single));
-    QMetaObject::invokeMethod(location, "returnPressed");
-    require(files->count() == 15 && locations->count() >= 1, "paste a quoted folder path");
-    stride->setValue(5);
-    for (int row : {5, 7, 8, 9}) files->item(row)->setSelected(true);
-    // The named button is also accessible without relying on translated text.
-    auto* build = browser.findChild<QPushButton*>("buildSceneGroups");
-    require(build, "build group button"); build->click();
-    require(requests == 5 && opened.size() == 4 && opened[1].endsWith("scene2_model2.mp4"), "noncontiguous seed from scene 2");
+    require(requests == 5, "switching to single-folder mode does not keep the old multi-folder load");
+    browser.addFolderPaths({single});
+    require(requests == 6, "entering the single folder auto-opens its first numbered scene");
+    require(opened.size() == 4 && opened[0].endsWith("00_Luna_clip.mp4")
+        && opened[1].endsWith("00_Pocket3_clip.mp4")
+        && opened[2].endsWith("00_Pocket4_clip.mp4")
+        && opened[3].endsWith("00_Pocket4P_clip.mp4"),
+        "single-folder scene 00 includes all four models in natural order");
+    require(scenes->count() == 4, "numeric prefix grouping exposes scenes 00, 01, 02 and 10");
     browser.finishRequest(true);
-    require(generatedFiles().size() == 2, "stride comparison automatically saved");
-    browser.navigate(1); require(requests == 6 && opened[3].endsWith("scene3_model4.mp4"), "stride=5 next group");
-    browser.finishRequest(true);
-    browser.navigate(1); require(requests == 6, "no wrap beyond last scene");
-    browser.navigate(-1); require(requests == 7 && opened[0].endsWith("scene2_model0.mp4"), "stride=5 previous group");
-    browser.finishRequest(true);
-
-    const auto named = temp.filePath("named"); require(QDir().mkpath(named), "named folder");
-    for (const QString& scene : QStringList{"00", "01", "02"}) {
-        for (const QString& model : QStringList{"Luna", "Pocket3", "Pocket4", "Pocket4P"}) {
-            if (scene == "01" && model == "Pocket3") continue;
-            touch(named + QStringLiteral("/%1_%2_clip.mp4").arg(scene, model));
-        }
-    }
-    browser.addFolderPaths({named});
-    mode->setCurrentIndex(2);
-    require(files->count() == 11 && stride->isHidden(), "name mode keeps folder and hides stride");
-    for (int row : {0, 1, 2, 3}) files->item(row)->setSelected(true);
-    build->click();
-    require(requests == 8 && opened.size() == 4 && opened[1].endsWith("00_Pocket3_clip.mp4"), "open four models by filename");
-    browser.finishRequest(true);
-    require(scenes->count() == 2 && scenes->item(1)->text() == "2  02", "missing named model hides scene");
+    require(generatedFiles().size() == 4, "first successful single-folder comparison auto-saves JSON");
     browser.navigate(1);
-    require(requests == 9 && opened[1].endsWith("02_Pocket3_clip.mp4") && opened[3].endsWith("02_Pocket4P_clip.mp4"),
-            "name navigation skips incomplete group and preserves slots");
+    require(requests == 7 && opened.size() == 2 && opened[0].endsWith("01_Luna_clip.mp4")
+        && opened[1].endsWith("01_Pocket4P_clip.mp4"), "single-folder next reaches 01 with its two present models");
     browser.finishRequest(true);
-    const auto manifest = named + "/comparison.vcset.json";
-    require(browser.saveSetTo(manifest), "export explicit scene paths");
-    QFile saved(manifest);
-    require(saved.open(QIODevice::ReadOnly), "read saved manifest");
-    const auto json = saved.readAll();
-    saved.close();
-    require(json.contains("00_Pocket3_clip.mp4") && json.contains("02_Pocket3_clip.mp4")
-        && !json.contains(named.toUtf8()), "manifest lists all scenes using relative paths");
-    const auto relocated = temp.filePath("relocated");
-    require(QDir().rename(named, relocated), "move dataset including manifest");
-    touch(relocated + "/02_Pocket3_duplicate.mp4");
-    location->setText(relocated + "/comparison.vcset.json");
-    QMetaObject::invokeMethod(location, "returnPressed");
-    require(requests == 10 && opened[1] == relocated + "/02_Pocket3_clip.mp4", "open exact saved path after relocation");
+    browser.navigate(1);
+    require(requests == 8 && opened.size() == 3 && opened[0].endsWith("02_Pocket3_clip.mp4"),
+            "single-folder next reaches 02 with its three present models");
+    browser.finishRequest(true);
+    browser.navigate(1);
+    require(requests == 9 && opened.size() == 2 && opened[0].endsWith("10_Luna_clip.mp4"),
+            "single-folder next reaches the last numbered scene 10");
+    browser.finishRequest(true);
+    browser.navigate(1); require(requests == 9, "single-folder navigation stops at the last scene");
+    browser.navigate(-1);
+    require(requests == 10 && opened[0].endsWith("02_Pocket3_clip.mp4"), "single-folder previous walks back");
     browser.finishRequest(true);
     browser.navigate(-1);
-    require(requests == 11 && opened[1] == relocated + "/00_Pocket3_clip.mp4", "saved navigation survives relocation");
+    require(requests == 11 && opened[0].endsWith("01_Luna_clip.mp4"), "single-folder previous reaches 01 again");
     browser.finishRequest(true);
 
-    mode->setCurrentIndex(1);
-    stride->setValue(0);
-    location->setText(single);
-    QMetaObject::invokeMethod(location, "returnPressed");
-    browser.resize(300, 960);
-    browser.show();
-    app.processEvents();
-    for (int row : {1, 5, 10}) files->item(row)->setSelected(true);
-    selectContextAction(files, 5, 1);
-    require(requests == 12 && opened.size() == 3 && opened[2].endsWith("scene3_model0.mp4"),
-            "open any three selected videos without configuring navigation");
+    // Save and reopen the JSON: the selected scene is reopened and navigation
+    // continues exactly as before.
+    const auto manifest = single + "/comparison.vcset.json";
+    require(browser.saveSetTo(manifest), "save single-folder comparison set");
+    QFile saved(manifest);
+    require(saved.open(QIODevice::ReadOnly), "read saved set");
+    const auto json = saved.readAll();
+    saved.close();
+    require(json.contains("00_Pocket3_clip.mp4") && json.contains("10_Pocket3_clip.mp4"),
+            "manifest lists all single-folder scene files");
+    require(!json.contains(single.toUtf8()), "manifest uses relative scene paths");
+    require(browser.loadSetFrom(manifest), "load saved single-folder set");
+    require(requests == 12 && opened[0].endsWith("01_Luna_clip.mp4"), "saved start scene reopens once");
     browser.finishRequest(true);
-    require(!browser.active(), "ordinary frame keys when group size is off");
-    require(generatedFiles().size() == 4, "named and ungrouped selections each yield one manifest");
+    browser.navigate(1); require(requests == 13 && opened[0].endsWith("02_Pocket3_clip.mp4"), "navigation after JSON reload");
+    browser.finishRequest(true);
 
-    const auto another = temp.filePath("another");
-    require(QDir().mkpath(another), "second positional folder");
-    for (int scene = 1; scene <= 3; ++scene)
-        for (int model = 0; model < 5; ++model)
-            touch(another + QStringLiteral("/test%1_cam%2.mp4").arg(scene).arg(model));
-    selectContextAction(locations, 0, 1);
-    location->setText(another);
+    // Older single-folder manifests used mode 2. They must remain readable and
+    // map to the new automatic single-folder mode.
+    QJsonObject legacy = obj; // not the single manifest; only used for type
+    QFile manifestFile(manifest);
+    require(manifestFile.open(QIODevice::ReadOnly), "read manifest for legacy test");
+    legacy = QJsonDocument::fromJson(manifestFile.readAll()).object();
+    manifestFile.close();
+    legacy["mode"] = 2;
+    legacy["stride"] = 5;
+    const auto legacyPath = single + "/legacy.vcset.json";
+    QFile legacyFile(legacyPath);
+    require(legacyFile.open(QIODevice::WriteOnly), "write legacy manifest");
+    legacyFile.write(QJsonDocument(legacy).toJson());
+    legacyFile.close();
+    require(browser.loadSetFrom(legacyPath), "legacy mode-2 manifest still loads");
+    require(requests == 14 && opened[0].endsWith("01_Luna_clip.mp4"), "legacy manifest keeps its saved start scene");
+    browser.finishRequest(true);
+    browser.navigate(-1); require(requests == 15 && opened[0].endsWith("00_Luna_clip.mp4"), "legacy manifest navigation");
+    browser.finishRequest(true);
+
+    // Location-field entry is also an add action in multi-folder mode.
+    mode->setCurrentIndex(0);
+    require(folders->count() == 0, "switching modes clears the previous folder layout");
+    browser.addFolderPaths({dirs[0]});
+    require(requests == 15, "one model folder waits for another folder");
+    location->setText(dirs[1]);
     QMetaObject::invokeMethod(location, "returnPressed");
-    selectContextAction(locations, 0, 1);
+    require(requests == 16 && opened.size() == 2 && opened[0].endsWith("model0/scene1.mp4"),
+            "entering a folder path adds it and auto-loads without a context menu");
+    browser.finishRequest(true);
     order->setChecked(true);
-    open->click();
-    require(requests == 13 && opened[0].endsWith("scene1_model0.mp4") && opened[1].endsWith("test1_cam0.mp4"),
-            "compare same positions with different filenames");
+    require(requests == 17 && opened.size() == 2 && opened[0].endsWith("model0/scene1.mp4"),
+            "match-by-order refresh also auto-loads");
     browser.finishRequest(true);
-    require(browser.loadSetFrom(autoSets.filePath(firstSet.constFirst())), "reload generated exact-name set");
-    browser.finishRequest(true);
-    require(scenes->count() == 2, "reloaded manifest hides incomplete scenes as well");
-    scenes->setCurrentRow(1);
-    open->click();
-    require(requests == 15 && opened[0].endsWith("scene10.mov"), "direct open resolves visible row after hidden scene");
-    browser.finishRequest(true);
+
     testSourceNames();
-    std::cout << "PASS: folder browser and navigation signals\n";
+    std::cout << "PASS: two folder modes, automatic grouping and loading, remove/add models, JSON reload, navigation\n";
 }

@@ -32,6 +32,11 @@ SceneCatalog matchFolderScenes(const std::vector<std::vector<SceneFile>>& folder
 SceneCatalog matchModelFolders(const std::vector<std::vector<SceneFile>>& folders);
 // Match <numeric scene>_<model>[_suffix] within a single folder.
 SceneCatalog matchNamedScenes(const std::vector<SceneFile>& files, std::vector<int> selected);
+// Group a single folder by the leading scene number in <scene>_<rest> names.
+// Every file sharing a number is compared together, in natural order of the
+// part after the number. Files without a numbered prefix form one unnumbered
+// scene (up to the eight-slot limit).
+SceneCatalog matchSingleFolderScenes(const std::vector<SceneFile>& files);
 // File list is already in visible natural order. Groups are anchored at index 0.
 // Selected indices establish the model offsets and the initial group.
 SceneCatalog makeStrideScenes(const std::vector<SceneFile>& files,

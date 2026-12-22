@@ -27,6 +27,7 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -35,7 +36,12 @@
 
 namespace vcs {
 namespace {
-enum SceneMode { ModelFolders, FixedGroupSize, SceneAndModelName };
+enum SceneMode {
+    ModelFolders = 0,
+    SingleFolder = 1,
+    // Accepted only when reading older manifests; the UI no longer offers it.
+    LegacyNamedScenes = 2
+};
 QString fromUtf8(const std::string& s) { return QString::fromStdString(s); }
 QString pathKey(const QString& path) {
     const QFileInfo fi(path);
@@ -67,9 +73,8 @@ SceneBrowser::SceneBrowser(QWidget* parent, const QString& applicationDirectory)
     connect(location_, &QLineEdit::returnPressed, this, &SceneBrowser::openLocation);
     mode_ = new QComboBox(this);
     mode_->setObjectName("sceneMode");
-    mode_->addItems({uiText("Compare folders"), uiText("Single folder"),
-        uiText("Single folder / by name")});
-    mode_->setCurrentIndex(FixedGroupSize);
+    mode_->addItems({uiText("Compare folders"), uiText("Single folder")});
+    mode_->setCurrentIndex(SingleFolder);
     layout->addWidget(mode_);
     locations_ = new QListWidget(this);
     locations_->setObjectName("sceneLocations");
@@ -84,10 +89,14 @@ SceneBrowser::SceneBrowser(QWidget* parent, const QString& applicationDirectory)
     });
     auto* folderButtons = new QHBoxLayout;
     add_ = new QPushButton(uiText("Browse…"), this);
+    add_->setObjectName("browseSceneFolder");
     add_->setIcon(folderIcon());
     remove_ = new QPushButton(tr("−"), this);
+    remove_->setObjectName("removeSceneFolder");
     up_ = new QPushButton(tr("↑"), this);
+    up_->setObjectName("moveSceneFolderUp");
     down_ = new QPushButton(tr("↓"), this);
+    down_->setObjectName("moveSceneFolderDown");
     up_->setToolTip(uiText("Move model up (slot order)")); down_->setToolTip(uiText("Move model down (slot order)"));
     for (auto* b : {add_, remove_, up_, down_}) folderButtons->addWidget(b);
     layout->addLayout(folderButtons);
@@ -136,6 +145,7 @@ SceneBrowser::SceneBrowser(QWidget* parent, const QString& applicationDirectory)
     layout->addWidget(open_);
     auto* nav = new QHBoxLayout;
     previous_ = new QPushButton(uiText("← Prev"), this); next_ = new QPushButton(uiText("Next →"), this);
+    previous_->setObjectName("previousScene"); next_->setObjectName("nextScene");
     nav->addWidget(previous_); nav->addWidget(next_); layout->addLayout(nav);
     auto* persistence = new QHBoxLayout;
     save_ = new QPushButton(uiText("Save set"), this); load_ = new QPushButton(uiText("Load set"), this);
@@ -151,11 +161,6 @@ SceneBrowser::SceneBrowser(QWidget* parent, const QString& applicationDirectory)
     connect(refresh_, &QPushButton::clicked, this, &SceneBrowser::refresh);
     connect(recursive_, &QCheckBox::toggled, this, [this] { refresh(); });
     connect(build_, &QPushButton::clicked, this, &SceneBrowser::openSelectedModels);
-    connect(stride_, &QSpinBox::valueChanged, this, [this](int) {
-        if (mode_->currentIndex() == FixedGroupSize) {
-            catalog_ = {}; active_ = false; current_ = -1; autoSaveNeeded_ = false; showCatalog();
-        }
-    });
     connect(open_, &QPushButton::clicked, this, [this] { request(selectedScene()); });
     files_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(files_, &QListWidget::customContextMenuRequested, this, &SceneBrowser::openFileMenu);
@@ -185,17 +190,24 @@ SceneBrowser::SceneBrowser(QWidget* parent, const QString& applicationDirectory)
 void SceneBrowser::modeChanged()
 {
     const bool single = mode_->currentIndex() != ModelFolders;
-    const bool fixed = mode_->currentIndex() == FixedGroupSize;
-    if (single && folders_->count() > 1) folders_->clear();
+    // The two modes have different folder layouts (one root vs 1-8 model
+    // folders), so switching modes starts from an empty folder list. Otherwise
+    // a folder added in single-folder mode would silently become a model slot.
+    folders_->clear();
     folders_->setVisible(!single);
     foldersLabel_->setVisible(!single);
     matchOrder_->setVisible(!single);
     remove_->setVisible(!single);
-    files_->setVisible(single); stride_->setVisible(fixed); strideLabel_->setVisible(fixed);
-    build_->setVisible(single); strideWarning_->setVisible(single); up_->setVisible(!single); down_->setVisible(!single);
-    strideWarning_->setText(fixed
-        ? uiText("Ctrl-click videos to compare. Set files per scene to enable switching.")
-        : uiText("Ctrl-click models from one scene, e.g. 00_Luna and 00_Pocket3."));
+    // Single-folder scenes are derived from the numeric filename prefix. The
+    // old manual file selection, files-per-scene stride and by-name mode are
+    // intentionally not exposed any more.
+    files_->setVisible(false);
+    stride_->setVisible(false);
+    strideLabel_->setVisible(false);
+    strideWarning_->setVisible(false);
+    build_->setVisible(false);
+    up_->setVisible(!single);
+    down_->setVisible(!single);
     refresh();
 }
 
@@ -257,7 +269,16 @@ void SceneBrowser::browseFolder(const QString& path)
         addLocation(child.fileName(), child.absoluteFilePath());
     }
     locations_->show();
-    if (mode_->currentIndex() != ModelFolders) addFolderPaths({browsedFolder_});
+    if (!scan(browsedFolder_).empty()) {
+        // Entering a folder path now adds it directly to the comparison (a
+        // second model folder in multi-folder mode, or the single source
+        // folder). No context-menu confirmation is needed.
+        addFolderPaths({browsedFolder_});
+    } else {
+        // This is often the common parent of the model folders: keep it in the
+        // subfolder list for navigation instead of adding an empty slot.
+        info_->setText(uiText("No videos directly in this folder. Open a subfolder to add it to the comparison."));
+    }
 }
 
 void SceneBrowser::openFolderMenu(const QPoint& position)
@@ -362,6 +383,10 @@ void SceneBrowser::refresh()
             if (catalog_.error.empty()) {
                 catalog_ = matchOrder_->isChecked() ? matchFolderScenes(folders) : matchModelFolders(folders);
             }
+        } else if (folders.empty()) {
+            catalog_.error = "Enter or browse 2-8 model folders to compare.";
+        } else {
+            catalog_.error = "Add another model folder to compare.";
         }
     } else if (!folders.empty()) {
         singleFiles_ = std::move(folders.front());
@@ -371,14 +396,22 @@ void SceneBrowser::refresh()
             auto* item = new QListWidgetItem(QStringLiteral("%1  %2").arg(i + 1).arg(root.relativeFilePath(path)), files_);
             item->setToolTip(path);
         }
+        catalog_ = matchSingleFolderScenes(singleFiles_);
+    } else {
+        catalog_.error = "Enter a folder path to auto-group its videos.";
     }
     autoSaveNeeded_ = catalog_.initialIndex >= 0;
     showCatalog();
+    // The first complete group is opened automatically after a folder path is
+    // entered, dropped or added, and after removing/moving a model folder.
+    // Loading a saved manifest suppresses this until its saved start scene is
+    // installed.
+    if (!suppressAutoLoad_ && catalog_.initialIndex >= 0) request(catalog_.initialIndex);
 }
 
 SceneCatalog SceneBrowser::selectedModelCatalog(std::vector<int> selected) const
 {
-    if (mode_->currentIndex() == SceneAndModelName) {
+    if (mode_->currentIndex() == LegacyNamedScenes) {
         return matchNamedScenes(singleFiles_, std::move(selected));
     }
     if (stride_->value() == 0) {
@@ -429,11 +462,9 @@ void SceneBrowser::showCatalog()
     if (!catalog_.error.empty()) info_->setText(uiText(catalog_.error.c_str()));
     else if (!visibleSceneIndices_.empty()) info_->setText(uiText("%1 scenes. Double-click to open.").arg(visibleSceneIndices_.size()));
     else if (mode_->currentIndex() == ModelFolders)
-        info_->setText(uiText("Right-click two or more folders and add them to the comparison."));
-    else if (mode_->currentIndex() == FixedGroupSize)
-        info_->setText(uiText("Select videos and open them together. Set files per scene for Left/Right navigation."));
+        info_->setText(uiText("Add 2-8 model folders; scenes load automatically."));
     else
-        info_->setText(uiText("Select the videos from one scene, then open them together. Navigation skips incomplete scenes."));
+        info_->setText(uiText("Enter a single folder; scenes are grouped by the leading number in each filename."));
     updateControls();
 }
 
@@ -657,14 +688,18 @@ bool SceneBrowser::loadSetFrom(const QString& path)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { info_->setText(uiText("Cannot read comparison set.")); return false; }
     const auto obj = QJsonDocument::fromJson(file.readAll()).object();
-    const int mode = obj.value("mode").toInt(-1), stride = obj.value("stride").toInt(0);
+    const int savedMode = obj.value("mode").toInt(-1), stride = obj.value("stride").toInt(0);
     const int version = obj.value("version").toInt();
     const auto dirs = obj.value("folders").toArray();
-    if ((version != 1 && version != 2) || mode < ModelFolders || mode > SceneAndModelName
+    if ((version != 1 && version != 2) || savedMode < ModelFolders || savedMode > LegacyNamedScenes
         || stride < (version == 1 ? 1 : 0) || stride > 10000 || dirs.isEmpty() || dirs.size() > 8
-        || (mode != ModelFolders && dirs.size() != 1)) {
+        || (savedMode != ModelFolders && dirs.size() != 1)) {
         info_->setText(uiText("Invalid comparison set.")); return false;
     }
+    // "Single folder / by name" was removed from the UI. Its saved manifests
+    // use the same one-root layout, so they load as the automatic single-folder
+    // mode and keep their saved scene paths/start index intact.
+    const int mode = savedMode == LegacyNamedScenes ? SingleFolder : savedMode;
     const QStringList roots = setFolders(dirs, path);
     if (roots.isEmpty()) { info_->setText(uiText("Comparison set needs its media folders.")); return false; }
     SceneCatalog savedCatalog;
@@ -695,6 +730,7 @@ bool SceneBrowser::loadSetFrom(const QString& path)
         }
         savedCatalog.initialIndex = savedCatalog.scenes[start].complete() ? start : savedCatalog.nextComplete(-1, 1);
     }
+    QScopedValueRollback<bool> autoLoadGuard(suppressAutoLoad_, true);
     { const QSignalBlocker b(mode_), r(recursive_), s(stride_), order(matchOrder_);
       mode_->setCurrentIndex(mode); recursive_->setChecked(obj.value("recursive").toBool()); stride_->setValue(stride);
       matchOrder_->setChecked(obj.value("matchByPosition").toBool()); }

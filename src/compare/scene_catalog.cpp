@@ -196,4 +196,59 @@ SceneCatalog matchNamedScenes(const std::vector<SceneFile>& files, std::vector<i
     return result;
 }
 
+SceneCatalog matchSingleFolderScenes(const std::vector<SceneFile>& files)
+{
+    SceneCatalog result;
+    if (files.empty()) {
+        result.error = "No videos found in this folder.";
+        return result;
+    }
+
+    std::map<std::string, std::vector<const SceneFile*>, NaturalOrder> numbered;
+    std::vector<const SceneFile*> unnumbered;
+    for (const auto& file : files) {
+        const auto end = scenePrefixEnd(file.key);
+        if (end == std::string::npos) unnumbered.push_back(&file);
+        else numbered[file.key.substr(0, end)].push_back(&file);
+    }
+
+    auto appendScene = [&result](const std::string& name,
+                                 std::vector<const SceneFile*> members) {
+        ComparisonScene scene{name, {}, {}};
+        if (members.size() > 8) {
+            scene.issue = "More than 8 videos in this scene.";
+        } else {
+            scene.paths.reserve(members.size());
+            for (const auto* file : members) scene.paths.push_back(file->path);
+        }
+        result.scenes.push_back(std::move(scene));
+    };
+
+    for (auto& [sceneName, members] : numbered) {
+        // Compare the model token between underscores so Pocket4 sorts before
+        // Pocket4P (a raw full-name sort puts the '_' after Pocket4 after the
+        // 'P' in Pocket4P and would reverse them).
+        std::sort(members.begin(), members.end(), [](const SceneFile* a, const SceneFile* b) {
+            const auto as = namedSceneKey(a->key).second;
+            const auto bs = namedSceneKey(b->key).second;
+            if (as != bs) return naturalLess(as, bs);
+            return naturalLess(a->key, b->key);
+        });
+        appendScene(sceneName, std::move(members));
+    }
+    if (!unnumbered.empty()) {
+        std::sort(unnumbered.begin(), unnumbered.end(), [](const SceneFile* a, const SceneFile* b) {
+            return naturalLess(a->key, b->key);
+        });
+        const std::string name = result.scenes.empty() ? "All videos" : "Unnumbered videos";
+        appendScene(name, std::move(unnumbered));
+    }
+
+    result.initialIndex = result.nextComplete(-1, 1);
+    if (result.initialIndex < 0) {
+        result.error = "No complete scene. Check the scene numbers and the eight-video limit.";
+    }
+    return result;
+}
+
 } // namespace vcs

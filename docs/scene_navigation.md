@@ -1,34 +1,168 @@
-# JDD/SR batch scene navigation — implementation & acceptance
+# Batch scene navigation — implementation & acceptance
+
+Updated 2026-12-22: folder comparisons are automatic. The old manual selection,
+**Files per scene**, **Open selected together** and **Single folder / by name**
+controls are no longer exposed. There are exactly two modes.
 
 ## Use
 
-In the left Media panel, open **Folders** and paste a path at the top. Enter opens a comparison JSON or browses a folder. Double-click a child directory to browse it. Right-click a directory, including the current folder, and choose **Add to comparison (CMP)** to register it in the next A/B/C/D slot. Double-click a complete scene to open it. Matching first uses relative paths without extensions. If that yields no complete scene, filenames starting with a scene number and an underscore can match by that prefix within the same relative subfolder. **Match by file order** is available for folders with equal numbers of clips in the same natural scene order.
+In the left Media panel, open **Folders** and paste a folder path at the top
+(or use **Browse…**). A folder that directly contains supported videos is added
+to the comparison and processed immediately. Rows are no longer added only by a
+right-click context menu. A folder with no direct videos (for example the
+common parent of several model folders) only fills the subfolder list so it can
+be opened first without adding an empty slot.
 
-Mode `Single folder / by name`: add one folder and select the desired models from one numbered scene. For files like `00_Luna_clip.mp4` and `00_Pocket3_clip.MP4`, the prefix before the first underscore is the scene number and the next field is the model name. Click **Open selected models**. Scene navigation retains the selected models and skips scenes with missing or ambiguous matches.
+### Single folder
 
-Mode **Single folder** lets you open any selection together with **Files per scene** off. To navigate repeating groups, set the total files per scene (for example, 5), select files from one naturally sorted group and choose **Open selected together** from the context menu or button. The same positions are used in every group. Groups start at the first sorted file and require consistent group size and model order.
+Pick **Single folder** and enter one folder such as `G:\tmp\横评对比`. Video
+files are grouped by the leading digits before the first underscore
+(`00_Luna...`, `00_Pocket3...`, `00_Pocket4...`, `00_Pocket4P...` become scene
+`00`). Every file with the same prefix participates. The part between the first
+and second underscore is the model token; slots are in natural model-token
+order (Luna, Pocket3, Pocket4, Pocket4P), then natural filename order. Scenes
+may have different participant counts (the real folder has 2–4 per scene).
+The first complete scene opens automatically. Files without a numeric prefix
+form one naturally ordered `All videos` comparison (up to eight); a numbered
+group with more than eight videos is marked incomplete and skipped.
 
-The scene list shows only complete scenes and numbers the visible rows consecutively. Left/Right switch scenes when scene navigation is active. Ctrl+Left/Right and the transport buttons still step frames. Space plays/pauses. Scene navigation ignores repeated keys while a switch is pending. Exit scene navigation retains the loaded videos and returns to ordinary arrow-key stepping. Individual file loads or a different source count deactivate scene navigation. Configuration changes invalidate the current catalog until another scene is opened.
+### Multiple folders
 
-Right-click a video name to open that video. When several files are selected, right-click one of them and choose **Open selected together**. Right-click a complete scene to open it.
+Pick **Compare folders** and enter the model folders one at a time, drag/drop
+them, or add them with **Browse…**. Example order:
+`G:\tmp\多文件夹\luna_ultra`, `pocket3`, `pocket4`, `pocket4p`. Folder order is
+the A/B/C/D model slot order. The first complete scene opens automatically as
+soon as enough folders exist; no right-click or manual file selection is
+needed. Matching first uses the same relative filename stem in every folder;
+when that cannot produce a complete scene, it matches the numeric prefix before
+the first underscore. **Match by file order** remains available for folders
+with equal clip counts in the same natural order.
 
-After a folder comparison opens successfully, the app writes one `.vcset.json` for the configuration to `video_cmp_json` beside the executable. It records every scene's exact files, incomplete slots and the starting scene. Automated manifests store absolute media roots and file paths relative to each root. **Save set** also lets you choose where to write a manual copy, with roots relative to the manifest when possible. **Load set** opens in the manifest directory and prompts for unavailable media roots. Added files do not change saved version 2 scene membership. Older version 1 sets still load.
+The folder list has **−**, **↑** and **↓**. Removing a model folder refreshes
+the catalog and auto-loads the remaining comparison; adding a replacement
+folder auto-loads it too. For example, with ModelA and ModelB loaded, select
+ModelB and press **−**, then enter ModelC: the new comparison is ModelA/ModelC
+and the file slots update immediately. Folder order changes reload the same
+way. Scenes with a missing model are shown as incomplete and skipped.
+
+### Navigation, playback and persistence
+
+The scene list shows complete scenes only. **Next →** / **← Prev** (or
+Left/Right while scene navigation is active) move to the next complete group.
+Navigation stops at the last/first group rather than wrapping. Ctrl+Left/Right
+and the transport buttons still step frames. Previous/next become disabled at
+the two boundaries. A scene switch pauses the old decoders and publishes the
+new scene only after all of its first frames are ready; probe/first-frame
+failure leaves the old scene intact and keeps the user in the browser. If
+playback was running, it resumes after the new scene becomes ready.
+
+The first successful comparison automatically writes a `.vcset.json` to
+`video_cmp_json` beside the executable. A changed folder list (remove/add/
+reorder) writes its own manifest after its first successful load. The manifest
+records all candidate scenes including incomplete slots, exact relative file
+paths, the mode, folder roots and the starting scene. Paste that JSON path (or
+use **Load set**) to reopen it: the saved start scene returns and Next/Prev,
+playback, zoom and pause behave exactly as before. Older version 2 manifests
+using the removed `mode: 2` by-name layout are still accepted as single-folder
+manifests; version 1 manifests still load as a compatibility path. **Save set**
+writes a user-chosen shareable copy; **Load set** can relocate missing media
+roots. Automatic manifests store absolute roots, while an explicit Save set
+stores roots relative to the manifest when possible.
+
+Right-clicking a scene still opens it directly. Right-clicking a file in the
+(hidden) legacy file list is not part of the current UI flow.
 
 ## Implementation
 
-- `compare/scene_catalog.*`: platform-independent natural ordering, exact multi-folder match, stride-based catalog, complete scene navigation.
-- `ui/scene_browser.*`: scan, select, list, navigation, persistence, drag/drop. `MediaPanel` hosts Videos and Folders tabs.
-- `MainWindow::openComparisonScene` probes all paths on the existing QtConcurrent watcher. On probe failure the old scene remains intact. On success it pauses playback, clears old presentation and comparison overrides, stops existing decoders and starts the new group in the same slots. It retains existing renderer policies, ROI transforms, link mode, comparison mode and HDR preferences. Temporal offsets, per-source local clocks and start-frame numbers reset to zero; the new scene starts at its first frame.
-- `MainWindow::pollComparisonScene` stages first frames independently, then submits the resolved scene in one GUI tick (one unified-grid present where applicable). A terminal/30-second first-frame failure is shown in the sidebar; missing frames stay blank and playback remains paused. Mismatched raster/FPS is a warning, not an automatic resize or retime. The barrier does not guarantee physical scan-out atomicity across independent swap chains.
-- The code uses the existing DecoderSession, master clock and D3D11/HDR policies unchanged. It does not create a proxy or a second player. Renderer selection may still change with source characteristics under existing rules.
-- When at least four UHD sources are active, the decoder gives each eligible local MP4/MOV/M4V a 1 MiB FFmpeg input buffer to reduce interleaved disk reads. If opening or probing with that buffer fails, the decoder retries using FFmpeg's default input. The decoded-frame queue limit stays the same.
+- `compare/scene_catalog.*`: natural ordering, exact multi-folder match and
+  numeric-prefix fallback, `matchSingleFolderScenes` for automatic single-folder
+  groups, complete-scene navigation. Legacy stride/named helpers remain for
+  reading older data but are not used by the two UI modes.
+- `ui/scene_browser.*`: two-item mode combo; path entry and browsing add
+  directly; `refresh()` auto-requests `catalog_.initialIndex`; a
+  `suppressAutoLoad_` guard lets JSON loading install its saved scene without a
+  spurious second request. Changing modes clears the previous folder layout.
+  The single-folder file list, stride and by-name controls are hidden; model
+  folder remove/up/down remain active.
+- `MainWindow::openComparisonScene` probes all paths on the existing
+  QtConcurrent watcher. On probe failure the old scene remains intact. On
+  success it pauses playback, clears old presentation and comparison
+  overrides, stops existing decoders and starts the new group in the same
+  slots. It retains existing renderer policies, ROI transforms, link mode,
+  comparison mode and HDR preferences. Temporal offsets, per-source local
+  clocks and start-frame numbers reset to zero; the new scene starts at its
+  first frame. `sceneResumePlayback_` restores playback after the new scene is
+  ready.
+- `MainWindow::pollComparisonScene` stages first frames independently, then
+  submits the resolved scene in one GUI tick. A terminal/30-second first-frame
+  failure is shown in the sidebar; missing frames stay blank and playback
+  remains paused. Mismatched raster/FPS is a warning, not an automatic resize
+  or retime.
+- `VCS_TRACE_VIEW=1` logs each `D3D11VideoWidget` and unified-grid linked wheel
+  transform. The workflow test uses these logs to assert equal zoom on all
+  participants; it is an env-gated diagnostic log.
 
-## Windows verification — 2026-12-12
+## Windows verification — 2026-12-22
 
-The Release native D3D11/libplacebo build in `out/hdr-gpu` passed 30/30 CTest tests. The catalog and Qt sidebar tests cover natural ordering, missing and duplicate relative stems, nonconsecutive selections with a stride of five, boundaries, incomplete trailing groups and probe-failure handling in the sidebar.
+Release native D3D11/libplacebo build `8B788D92…` in `out/hdr-gpu`:
+CTest **37/37** after the scene-browser and catalog test rewrite. Earlier
+verification before this UI redesign was 30/30 CTest and used the removed
+manual stride/name flow; those steps are superseded by the automatic workflow
+below. The four-source 4K60 Dolby Vision gate **could not be rerun on this
+pass**: the active Windows display changed to `USB Mobile Monitor Virtual
+Display` at 1920×1080 (the VX2478-4K-HD monitor is currently not attached /
+`CM_PROB_PHANTOM`), so `validate_portable_release.ps1` measured the 1080p
+target (762×429 for the four-tile case versus 1525×858 on the previous 4K
+run) and failed at about 21 fps (`out/verify-1219/dv-gate-scene-workflow-validation.txt`).
+This is the previously documented virtual-display limitation, not a scene
+browser change, but the gate is still a release blocker and must be rerun
+after the 4K display is reconnected.
 
-The portable build was also exercised with three generated 320×180 H.264 scenes with distinct frame colors. The four-folder case opened four clips and switched them together with Right. Ctrl+Right advanced to frame 2 of the same scene. The single-folder case kept model positions 1, 3, 4 and 5 with a group size of five while switching forward and backward. During the first run a paused tile retained the old scene when its swap chain was busy. The per-tile renderer now schedules a repaint after a busy nonblocking Present while paused. The repaired build displayed the new scene in all four tiles in both modes.
+`scripts/validate_scene_workflow.ps1` drives the real windowed UI with UI
+Automation and Win32 mouse/keyboard input. It does not set a decode override.
+It passed **280 checks, 0 failures** on the real 68-clip folder and the four
+model folders. Evidence: `out/verify-1219/scene-workflow-run.txt`,
+`out/verify-1219/scene-workflow/` (12 screenshots and `diagnostics.log`).
 
-The Windows smoke test used the per-tile SDR renderer. It did not measure switching latency or four-source 4K60 HDR throughput. Directory scanning is synchronous. Scene navigation opens the requested group on demand, caches successful probes while file size and modification time match, and retires old decoders on a worker before initializing the next group.
+- Single folder `G:\tmp\横评对比`: entering the path produced scenes
+  `00`(4), `01`(2), `02`(4), `03`(4), `04`(2), `05`(2), `06`(4), `07`(4),
+  `08`(4), `09`(2), `10`(2), `11`(4), `12`(2), `13`(4), `14`(4), `15`(4),
+  `16`(4), `17`(4), `18`(4), `19`(4), auto-opened 00 as four hardware-decoded
+  tiles and wrote `横评对比-6fd6a5cf66ea.vcset.json` (mode 1, one root, 20
+  scenes). The test walked **00→19**, verified Next is disabled at 19, walked
+  **19→00**, verified Previous is disabled at 00, and repeated 00↔01. Each
+  load was matched against the `VCS_SCENE_READY` log name and the UIA tile
+  count (A–D for 4-participant scenes).
+- At scene 02 the test clicked Play, watched the timeline time advance, sent
+  two linked wheel notches, and read the unified-grid `VCS_VIEW` log: all four
+  slots reported **1.440000×** (1.2²). Playback stayed in Pause mode through
+  the zoom, time stopped after clicking Pause, right-click reset all tiles to
+  **1.000000×**, and the paused state remained. It then started playback,
+  clicked Next, and verified playback resumed and frames continued advancing
+  after scene 03 loaded.
+- The same full cycle (including play→zoom→pause→reset and Next-while-playing)
+  was repeated after reopening the generated single-folder JSON: the saved
+  start scene 00 reopened as four tiles and the 20-scene navigation ran again.
+- Multiple folders: entering `luna_ultra` alone did not load a scene. Adding
+  `pocket3` auto-loaded scene 00 with two tiles and wrote a manifest. Removing
+  the `pocket3` row (select + **−**) cleared the scene and showed the
+  "Add another model folder" hint. Adding `pocket4` auto-loaded a two-tile
+  comparison; adding `pocket4p` auto-loaded three tiles; adding `pocket3`
+  back auto-loaded four tiles. Complete intersections were exactly
+  `00, 02, 03, 07`; the four-folder manifest (mode 0, four roots) contains six
+  scene records because 05 and 06 are incomplete in some models, exactly as
+  recorded in previous manifests.
+- The multi-folder cycle walked **00→02→03→07**, verified Next disabled at 07,
+  walked **07→03→02→00**, verified Previous disabled at 00, and repeated
+  00↔02. At scene 00 it ran the same play→2-notch zoom (1.44×)→pause→reset
+  checks and Next-while-playing resume. Reopening
+  `多文件夹-7b369e32b07d.vcset.json` restored the four model-folder rows,
+  reopened saved scene 00 and repeated the whole cycle again.
+- The workflow script waits for all `VCS_SCENE_READY` log lines and for the
+  UIA "Scene n/N" label before the next action. It never saw an error dialog,
+  a failed probe, or a dead process. It always closes the app it launched and
+  copies the diagnostic log to its output directory.
 
-The name-based mode was also tested on a 68-clip, 20-scene camera comparison folder. Scene 00 opened Luna, Pocket3, Pocket4 and Pocket4P. Right skipped scene 01 and displayed all four views of scene 02. Left returned to scene 00 in the same slot order.
+See `docs/scene_workflow_checklist_zh.md` for the step-by-step reusable
+checklist to run for every future change to scene loading, playback, zoom,
+folder handling, or screenshot/UI interactions.
