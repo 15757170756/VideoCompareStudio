@@ -6,7 +6,9 @@ if not exist "%~2\clang.exe" exit /b 2
 if not exist "%~3" exit /b 2
 call "%~f1" >nul || exit /b 1
 for %%I in ("%~dp0..\..") do set "root=%%~fI"
-set "lp=%root%\libplacebo"
+for %%I in ("%~dp0..") do set "repo=%%~fI"
+set "lp=%repo%\3rdparty\libplacebo"
+if not exist "%lp%\src\include\libplacebo\d3d11.h" set "lp=%root%\libplacebo"
 set "deps=%root%\third_party"
 set "lpbuild=%deps%\build-libplacebo-d3d11-clang"
 set "ff=%root%\ffmpeg-9.1-full_build-shared"

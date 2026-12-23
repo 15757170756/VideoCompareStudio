@@ -94,6 +94,7 @@ The source tree contains:
 - Qt 6 MSVC 2022 x64, including Widgets, Concurrent and LinguistTools. Set `VCS_UI_LANGUAGE=en` before launching if you want English UI or run English automation scripts.
 - FFmpeg x64 development package containing `include`, `lib` and `bin`.
 - The FFmpeg build must include `avfilter` and the `libplacebo` filter with a working Vulkan device for HDR preview (verified with FFmpeg 9.1 full build shared; `ffmpeg -filters` shows `libplacebo`).
+- Native D3D11/libplacebo preview is compiled into Release 1.0 (`VCS_HAVE_NATIVE_PLACEBO_D3D11=1`). Its source is pinned as the `3rdparty/libplacebo` submodule at commit `1618bccc` and is configured through the external Clang/Meson build tree; see [Native D3D11/libplacebo build](docs/native_libplacebo_build.md).
 - Qt and FFmpeg must use compatible architecture/toolchain/runtime builds.
 
 Set environment variables:

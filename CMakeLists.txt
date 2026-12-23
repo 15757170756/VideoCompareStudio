@@ -59,12 +59,17 @@ add_library(vcs_ffmpeg INTERFACE)
 target_include_directories(vcs_ffmpeg INTERFACE "${FFMPEG_INCLUDE_DIR}")
 target_link_libraries(vcs_ffmpeg INTERFACE ${FFMPEG_LIBRARIES})
 
-# Optional native-D3D11 interop probe. Keep the normal player build and its
-# dependencies unchanged until the native rendering path is wired into playback.
-set(VCS_PLACEBO_SOURCE_DIR "" CACHE PATH "libplacebo source tree for the D3D11 interop probe")
+# Optional native-D3D11 libplacebo preview. The Release build enables it; a
+# normal build without VCS_PLACEBO_BUILD_DIR keeps the FFmpeg-filter fallback.
+# libplacebo is pinned as a submodule at 3rdparty/libplacebo.
+set(VCS_PLACEBO_SOURCE_DIR "" CACHE PATH "libplacebo source tree for D3D11 preview (default: pinned 3rdparty/libplacebo)")
 set(VCS_PLACEBO_BUILD_DIR "" CACHE PATH "Clang/Meson D3D11 libplacebo build tree")
-set(VCS_PLACEBO_RUNTIME_DIR "" CACHE PATH "Directory containing shaderc and SPIRV-Cross DLLs")
+set(VCS_PLACEBO_RUNTIME_DIR "" CACHE PATH "Directory containing libplacebo, shaderc and SPIRV-Cross DLLs")
 set(VCS_PLACEBO_TEST_CLIPS "" CACHE STRING "Semicolon-separated HLG/PQ files for interop CTest")
+if(NOT VCS_PLACEBO_SOURCE_DIR
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/libplacebo/src/include/libplacebo/d3d11.h")
+    set(VCS_PLACEBO_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/libplacebo")
+endif()
 if(VCS_PLACEBO_BUILD_DIR)
     enable_language(C)
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")

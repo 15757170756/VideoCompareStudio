@@ -52,7 +52,7 @@ VideoCompare Studio 是一款 Windows 桌面视频对比工具。它可以在一
 
 ## 源码构建
 
-需要 Windows 10/11 x64、Visual Studio 2022 的 C++ 桌面开发工具、CMake 3.24+、Qt 6 MSVC x64（Widgets、Concurrent、LinguistTools），以及含头文件、导入库和 DLL 的 FFmpeg x64 发行包。HDR 预览需要 FFmpeg 提供 libplacebo 滤镜。原生 D3D11/libplacebo 为可选构建，配置和便携打包步骤见 [英文文档](README.en.md)。
+需要 Windows 10/11 x64、Visual Studio 2022 的 C++ 桌面开发工具、CMake 3.24+、Qt 6 MSVC x64（Widgets、Concurrent、LinguistTools），以及含头文件、导入库和 DLL 的 FFmpeg x64 发行包。HDR 预览需要 FFmpeg 提供 libplacebo 滤镜。原生 D3D11/libplacebo 为可选构建，配置和便携打包步骤见 [英文文档](README.en.md)；1.0 Release 已启用原生路径。libplacebo 源码现以固定 commit 作为 `3rdparty/libplacebo` 子模块，构建步骤见 [原生 D3D11/libplacebo 构建](docs/native_libplacebo_build.md)。
 
 在 Visual Studio 2022 x64 Developer PowerShell 中运行，将示例路径替换为本机安装位置：
 

@@ -1,0 +1,3 @@
+[submodule "libplacebo"]
+	path = 3rdparty/libplacebo
+	url = https://github.com/haasn/libplacebo.git
