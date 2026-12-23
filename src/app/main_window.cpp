@@ -264,6 +264,7 @@ void MainWindow::buildUi()
     fillToggle->setToolTip(uiText("Off: fit the entire frame. On: keep aspect ratio and crop the edges to fill each tile."));
     topLayout->addWidget(fillToggle);
     connect(fillToggle, &QToolButton::toggled, this, [this](bool on) {
+        gridFillMode_ = on;
         if (videoGrid_) {
             videoGrid_->setFillMode(on);
         }
@@ -283,7 +284,7 @@ void MainWindow::buildUi()
     });
     exportButton_ = new QToolButton(topBar_);
     exportButton_->setText(uiText("Export…"));
-    exportButton_->setToolTip(uiText("Export the selected reference/candidate pair as an MP4 video"));
+    exportButton_->setToolTip(uiText("Export the current grid view with all visible sources, or the selected comparison, as an MP4 video"));
     topLayout->addWidget(exportButton_);
     connect(exportButton_, &QToolButton::clicked, this, &MainWindow::chooseAndStartExport);
     screenshotButton_ = new QToolButton(topBar_);
@@ -2983,9 +2984,14 @@ double MainWindow::exportSourceOffsetSeconds(int slot) const
 
 double MainWindow::exportEndSeconds() const
 {
+    return exportEndSecondsForSlots(QVector<int>{referenceSlot_, targetSlot_});
+}
+
+double MainWindow::exportEndSecondsForSlots(const QVector<int>& exportSlots) const
+{
     double start = 0.0;
     double end = std::numeric_limits<double>::infinity();
-    for (const int slot : {referenceSlot_, targetSlot_}) {
+    for (const int slot : exportSlots) {
         if (!slotHasMedia(slot)) return 0.0;
         const double offset = exportSourceOffsetSeconds(slot);
         start = qMax(start, -offset);
@@ -3001,31 +3007,48 @@ void MainWindow::chooseAndStartExport()
     if (exportRunning_) {
         return;
     }
-    if (!slotHasMedia(referenceSlot_) || !slotHasMedia(targetSlot_)
-        || referenceSlot_ == targetSlot_) {
-        QMessageBox::warning(
-            this, uiText("Export comparison"),
-            uiText("Load a reference and a candidate source before exporting."));
-        return;
+    const bool gridView = compareMode_ == static_cast<int>(CompareMode::Grid);
+    QVector<int> exportSlots;
+    if (gridView) {
+        for (int slot = 0; slot < activeSlotCount_; ++slot) {
+            if (slotHasMedia(slot)) {
+                exportSlots.append(slot);
+            }
+        }
+        if (exportSlots.isEmpty()) {
+            QMessageBox::warning(
+                this, uiText("Export comparison"),
+                uiText("Load at least one video source before exporting."));
+            return;
+        }
+    } else {
+        if (!slotHasMedia(referenceSlot_) || !slotHasMedia(targetSlot_)
+            || referenceSlot_ == targetSlot_) {
+            QMessageBox::warning(
+                this, uiText("Export comparison"),
+                uiText("Load a reference and a candidate source before exporting."));
+            return;
+        }
+        exportSlots = QVector<int>{referenceSlot_, targetSlot_};
     }
-    if (compareMode_ == static_cast<int>(CompareMode::Grid)) {
-        QMessageBox::information(
-            this, uiText("Export comparison"),
-            uiText("Grid mode has no single comparison image. Select Split, Wipe, "
-            "Overlay, Blink or Difference in the Compare tab, then export."));
-        return;
-    }
-    if (!(exportEndSeconds() > 0.0)) {
+    const double exportEnd = exportEndSecondsForSlots(exportSlots);
+    if (!(exportEnd > 0.0)) {
         QMessageBox::warning(
             this, uiText("Export comparison"),
             uiText("The selected sources have no known overlapping range at their current alignment."));
         return;
     }
 
-    const QFileInfo referenceInfo(slotMedia_[referenceSlot_].filePath);
-    const QFileInfo candidateInfo(slotMedia_[targetSlot_].filePath);
-    const QString suggestedName = QStringLiteral("%1_vs_%2.mp4")
-        .arg(referenceInfo.completeBaseName(), candidateInfo.completeBaseName());
+    const QFileInfo referenceInfo(slotMedia_[exportSlots.first()].filePath);
+    QString suggestedName;
+    if (gridView) {
+        suggestedName = QStringLiteral("%1_%2way.mp4")
+            .arg(referenceInfo.completeBaseName()).arg(exportSlots.size());
+    } else {
+        const QFileInfo candidateInfo(slotMedia_[targetSlot_].filePath);
+        suggestedName = QStringLiteral("%1_vs_%2.mp4")
+            .arg(referenceInfo.completeBaseName(), candidateInfo.completeBaseName());
+    }
     QString outputPath = QFileDialog::getSaveFileName(
         this,
         uiText("Export comparison as MP4"),
@@ -3039,20 +3062,37 @@ void MainWindow::chooseAndStartExport()
     }
 
     VideoExportRequest request;
-    request.referencePath = slotMedia_[referenceSlot_].filePath;
-    request.candidatePath = slotMedia_[targetSlot_].filePath;
     request.outputPath = outputPath;
-    request.mode = static_cast<CompareMode>(compareMode_);
-    request.wipePosition = wipePosition_;
-    request.overlayOpacity = overlayOpacity_;
     request.startSeconds = 0.0;
-    request.endSeconds = exportEndSeconds();
-    // Offline export follows the configured master alignment, not local playheads.
-    request.referenceOffsetSeconds = exportSourceOffsetSeconds(referenceSlot_);
-    request.candidateOffsetSeconds = exportSourceOffsetSeconds(targetSlot_);
-    request.outputFps = slotMedia_[referenceSlot_].frameRate;
-    request.referenceView = activeViewTransform(referenceSlot_);
-    request.candidateView = activeViewTransform(targetSlot_);
+    request.endSeconds = exportEnd;
+    // The windowed export uses the original source raster instead of the old
+    // 1280-pixel preview cap.
+    request.maxDimension = 0;
+    if (gridView) {
+        // Grid export is a recording of the current view: every visible tile,
+        // its own zoom/pan transform, the current fit/fill mode, and the
+        // largest source resolution and frame rate among the active videos.
+        request.gridFill = gridFillMode_;
+        request.outputFps = 0.0;
+        for (const int slot : exportSlots) {
+            request.sources.push_back(VideoExportSource{
+                slotMedia_[slot].filePath,
+                exportSourceOffsetSeconds(slot),
+                activeViewTransform(slot)});
+        }
+    } else {
+        request.referencePath = slotMedia_[referenceSlot_].filePath;
+        request.candidatePath = slotMedia_[targetSlot_].filePath;
+        request.mode = static_cast<CompareMode>(compareMode_);
+        request.wipePosition = wipePosition_;
+        request.overlayOpacity = overlayOpacity_;
+        // Offline export follows the configured master alignment, not local playheads.
+        request.referenceOffsetSeconds = exportSourceOffsetSeconds(referenceSlot_);
+        request.candidateOffsetSeconds = exportSourceOffsetSeconds(targetSlot_);
+        request.outputFps = slotMedia_[referenceSlot_].frameRate;
+        request.referenceView = activeViewTransform(referenceSlot_);
+        request.candidateView = activeViewTransform(targetSlot_);
+    }
     startExport(request);
 }
 
@@ -3100,13 +3140,16 @@ void MainWindow::onExportFinished()
             QStringLiteral("Export complete: %1").arg(result.outputPath), 12000);
         QMessageBox::information(
             this, uiText("Export complete"),
-            QStringLiteral("%1\n%2 × %3 · %4 fps · %5 frames · %6 s")
+            QStringLiteral("%1\n%2 × %3 · %4 fps · %5 frames · %6 s\n%7 · %8-bit%9")
                 .arg(result.outputPath)
                 .arg(result.width)
                 .arg(result.height)
                 .arg(result.fps, 0, 'f', 2)
                 .arg(result.frameCount)
-                .arg(result.durationSeconds, 0, 'f', 2));
+                .arg(result.durationSeconds, 0, 'f', 2)
+                .arg(result.encoderName.isEmpty() ? QStringLiteral("video") : result.encoderName)
+                .arg(result.bitDepth)
+                .arg(result.usedGpu ? QStringLiteral(" · GPU") : QStringLiteral(" · CPU")));
         return;
     }
 

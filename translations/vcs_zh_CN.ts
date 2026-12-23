@@ -216,8 +216,8 @@
             <translation>导出失败</translation>
         </message>
         <message>
-            <source>Export the selected reference/candidate pair as an MP4 video</source>
-            <translation>将参考路和对比路导出为 MP4</translation>
+            <source>Export the current grid view with all visible sources, or the selected comparison, as an MP4 video</source>
+            <translation>将当前网格画面（全部可见视频）或所选对比导出为 MP4</translation>
         </message>
         <message>
             <source>Export…</source>
@@ -802,6 +802,10 @@
         <message>
             <source>Load a reference and a candidate source before exporting.</source>
             <translation>导出前请先选定参考路和对比路。</translation>
+        </message>
+        <message>
+            <source>Load at least one video source before exporting.</source>
+            <translation>导出前请先加载至少一路视频。</translation>
         </message>
         <message>
             <source>MP4 video (*.mp4)</source>

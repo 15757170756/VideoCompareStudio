@@ -44,4 +44,34 @@ inline const QIcon& folderIcon()
     return icon;
 }
 
+inline const QIcon& videoIcon()
+{
+    static const QIcon icon = [] {
+        QIcon result;
+        for (const int scale : {1, 2, 3}) {
+            QPixmap pixmap(20 * scale, 20 * scale);
+            pixmap.setDevicePixelRatio(scale);
+            pixmap.fill(Qt::transparent);
+            QPainter painter(&pixmap);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            QLinearGradient frame(0, 3, 0, 17);
+            frame.setColorAt(0, QColor(109, 196, 255));
+            frame.setColorAt(1, QColor(65, 148, 236));
+            painter.setBrush(frame);
+            painter.drawRoundedRect(QRectF(2, 4, 16, 12), 2.4, 2.4);
+            QPainterPath play;
+            play.moveTo(8.2, 7.1);
+            play.lineTo(13.5, 10);
+            play.lineTo(8.2, 12.9);
+            play.closeSubpath();
+            painter.fillPath(play, QColor(20, 43, 72));
+            painter.end();
+            result.addPixmap(pixmap);
+        }
+        return result;
+    }();
+    return icon;
+}
+
 } // namespace vcs

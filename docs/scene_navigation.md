@@ -114,9 +114,10 @@ Display` at 1920×1080 (the VX2478-4K-HD monitor is currently not attached /
 `CM_PROB_PHANTOM`), so `validate_portable_release.ps1` measured the 1080p
 target (762×429 for the four-tile case versus 1525×858 on the previous 4K
 run) and failed at about 21 fps (`out/verify-1219/dv-gate-scene-workflow-validation.txt`).
-This is the previously documented virtual-display limitation, not a scene
-browser change, but the gate is still a release blocker and must be rerun
-after the 4K display is reconnected.
+That was the previously documented virtual-display limitation, not a scene
+browser change. On 2026-12-23 the 4K display was active again and the gate
+passed on the final `7F25CFAF…` binary (all four tiles 60.00 fps, 4/4 runs;
+`out/verify-1219/dv-gate-export-view-validation.txt`).
 
 `scripts/validate_scene_workflow.ps1` drives the real windowed UI with UI
 Automation and Win32 mouse/keyboard input. It does not set a decode override.

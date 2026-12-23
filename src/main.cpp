@@ -135,6 +135,10 @@ int main(int argc, char* argv[])
     QVector<QPair<int, QString>> slotLoads;
 
     bool exportRequested = false;
+    bool exportViewRequested = false;
+    bool exportViewFill = false;
+    double exportViewScale = 1.0;
+    QStringList exportViewSources;
     QString exportOutput;
     QString exportReference;
     QString exportCandidate;
@@ -192,6 +196,43 @@ int main(int argc, char* argv[])
         }
         if (argument == QStringLiteral("--play")) {
             autoPlay = true;
+            continue;
+        }
+        if (argument == QStringLiteral("--export-view")) {
+            exportRequested = true;
+            exportViewRequested = true;
+            continue;
+        }
+        if (argument == QStringLiteral("--export-view-fill")) {
+            exportRequested = true;
+            exportViewRequested = true;
+            exportViewFill = true;
+            continue;
+        }
+        if (argument == QStringLiteral("--export-input")) {
+            QString value;
+            if (!readArgumentValue(arguments, index, value)) {
+                argumentError = QStringLiteral("Missing value for --export-input");
+                break;
+            }
+            exportRequested = true;
+            exportViewRequested = true;
+            exportViewSources.append(value);
+            continue;
+        }
+        if (argument == QStringLiteral("--export-view-scale")) {
+            QString value;
+            if (!readArgumentValue(arguments, index, value)) {
+                argumentError = QStringLiteral("Missing value for --export-view-scale");
+                break;
+            }
+            bool ok = false;
+            exportViewScale = value.toDouble(&ok);
+            if (!ok || !std::isfinite(exportViewScale)
+                || exportViewScale < 1.0 || exportViewScale > 16.0) {
+                argumentError = QStringLiteral("Invalid --export-view-scale: %1").arg(value);
+                break;
+            }
             continue;
         }
         if (argument == QStringLiteral("--maximized")) {
@@ -255,7 +296,7 @@ int main(int argc, char* argv[])
                     break;
                 }
                 if (argument == QStringLiteral("--export-max-dimension")) {
-                    if (parsed < 64 || parsed > 4096) {
+                    if (parsed < 0 || parsed > 8192) {
                         argumentError = QStringLiteral("Export dimension out of range: %1")
                                             .arg(parsed);
                         break;
@@ -288,6 +329,46 @@ int main(int argc, char* argv[])
     }
 
     if (exportRequested) {
+        if (exportViewRequested) {
+            if (exportOutput.isEmpty() || exportViewSources.isEmpty()) {
+                QTextStream(stderr)
+                    << "Grid view export requires --export-out and at least one --export-input.\n";
+                return 1;
+            }
+            for (const QString& path : exportViewSources) {
+                if (!QFileInfo::exists(path)) {
+                    QTextStream(stderr) << "Export input not found: " << path << '\n';
+                    return 1;
+                }
+            }
+            if (!(exportEnd > exportStart)) {
+                QTextStream(stderr) << "Export end must be after start.\n";
+                return 1;
+            }
+            vcs::VideoExportRequest request;
+            request.outputPath = exportOutput;
+            request.startSeconds = exportStart;
+            request.endSeconds = exportEnd;
+            request.outputFps = exportFps;
+            request.maxDimension = 0; // View export always uses the source raster.
+            request.gridFill = exportViewFill;
+            for (const QString& path : exportViewSources) {
+                vcs::VideoExportSource source;
+                source.path = path;
+                source.view.scale = exportViewScale;
+                request.sources.push_back(source);
+            }
+            const auto result = vcs::VideoExporter::run(request);
+            if (!result.ok) {
+                QTextStream(stderr) << result.error << '\n';
+                return 1;
+            }
+            QTextStream(stdout) << result.outputPath << '\n'
+                << result.encoderName << '\t' << result.bitDepth << '\t'
+                << result.width << 'x' << result.height << '\t'
+                << result.fps << '\t' << (result.usedGpu ? "GPU" : "CPU") << '\n';
+            return 0;
+        }
         if (exportOutput.isEmpty() || exportReference.isEmpty()
             || exportCandidate.isEmpty()) {
             QTextStream(stderr)
@@ -324,7 +405,10 @@ int main(int argc, char* argv[])
             QTextStream(stderr) << result.error << '\n';
             return 1;
         }
-        QTextStream(stdout) << result.outputPath << '\n';
+        QTextStream(stdout) << result.outputPath << '\n'
+            << result.encoderName << '\t' << result.bitDepth << '\t'
+            << result.width << 'x' << result.height << '\t'
+            << result.fps << '\t' << (result.usedGpu ? "GPU" : "CPU") << '\n';
         return 0;
     }
     if (headless) {

@@ -48,7 +48,7 @@ The source tree contains:
 - In **Folders**, choose **Single folder** and enter one path: files are grouped automatically by the leading number before the first underscore (`00_`, `01_`, `02_`, ...), all files of that number participate, and the first complete group opens automatically. Choose **Compare folders** to enter or browse model folders one at a time: each path is added and auto-loaded immediately (no right-click or manual file selection), **−** removes a model and adding another auto-reloads the replacement, and **↑/↓** reorder slots. Exact filename matching is tried first, then numeric scene-prefix matching. Left/Right switch scenes and Ctrl+Left/Right step frames while navigation is active; boundaries do not wrap. [Scene workflow and verification](docs/scene_navigation.md)
 - Right-click a scene in **Folders** to open it. The first successful comparison, and every changed folder/model configuration, auto-saves a `.vcset.json` beside the executable in `video_cmp_json`. Reopen it (or **Load set**) to return to the saved start scene and continue the same navigation, playback, zoom and pause. **Save set** exports a shareable copy. [Sharing a comparison set](docs/scene_navigation.md#use)
 - Selected-pair Split, Wipe, Overlay, Blink and preview Difference modes.
-- Offline comparison export to MP4 for Split, Wipe, Overlay, Blink and Difference: two software decoders, the existing `CompareEngine` composition, and libx264 (with an MPEG-4 Part 2 fallback) in-process — no `ffmpeg.exe` subprocess.
+- **Export…** in the default Grid view writes the current multi-source picture: every visible tile, each tile's zoom/pan, and the current fit/fill state. It keeps the largest source raster and highest source frame rate. HEVC 10-bit sources are encoded as HEVC Main10 10-bit 4:2:0, using NVIDIA NVENC when available and CPU libx265 otherwise; other inputs use libx264. Split/Wipe/Overlay/Blink/Difference still export the selected Reference/Candidate pair. No `ffmpeg.exe` subprocess is used.
 - Left-click two video tiles to select the Reference and Candidate. Red borders mark the pair. Selecting a third tile replaces the earliest selection. Hold Shift to show the Candidate in the Reference tile, then release to restore the Reference.
 - D3D11 video presentation and an initial software fallback/preview path.
 - Per-tile decoder-path indicator: `GPU decode · D3D11VA`, `CPU decode · software` or `Proxy preview`.
@@ -84,7 +84,7 @@ The source tree contains:
 - Requested HDR10/scRGB output uses per-tile swap chains. Use the [four-source HDR benchmark](docs/performance_4k60.md#four-source-hdr-preview) to measure throughput on the target PC.
 - The first seek to an unindexed frame scans from the source origin. Subsequent seeks to verified frames can land by raw PTS and check the next frame before displaying; ambiguous timestamps fall back to an exact scan. The bounded index is local to each decoder session and is not saved to disk.
 - 8×4K60 HEVC 4:2:2 software decoding is not guaranteed to be real-time.
-- Comparison export is offline only: it uses software decode and software encoding, contains no audio track, and renders HDR sources through the existing SDR BT.709 libplacebo tone map (HDR output is not implemented). Project/session save/load and audio synchronization are not implemented.
+- Comparison export is offline only: decoding is still software. HEVC Main10 encoding prefers the NVENC GPU (P010LE) and falls back to CPU libx265; the legacy/libx264 path is used for non-10-bit-HEVC inputs. Exports contain no audio track, and HDR sources go through the existing SDR BT.709 libplacebo tone map (HDR output is not implemented). The encoded stream can be 10-bit, but the composed QImage is 8-bit RGB, so this is not a bit-depth-accurate HDR/10-bit pipeline.
 
 ## Windows development prerequisites
 
@@ -144,6 +144,23 @@ VideoCompareStudio.exe --export-out build\compare.mp4 `
   --export-cand build\testmedia\clipB_1080p25.mp4
 ```
 
+To export the current multi-source Grid view (2–8 tiles, native resolution):
+
+```powershell
+VideoCompareStudio.exe --export-out build\grid.mp4 `
+  --export-view --export-start 0 --export-end 2 `
+  --export-input build\testmedia\clipA_720p30.mp4 `
+  --export-input build\testmedia\clipB_1080p25.mp4 `
+  --export-input build\testmedia\clipC_hevc10_420.mp4 `
+  --export-input build\testmedia\clipD_hevc10_422.mp4
+```
+
+`--export-input` may be repeated for up to eight tiles. `--export-view-scale`
+sets the same zoom for all tiles in this headless path (the window uses each
+tile's actual zoom/pan), and `--export-view-fill` enables Crop to fill. Grid-view
+export always uses the source raster, the highest source frame rate, and the
+highest source codec profile (HEVC Main10 when any input is 10-bit HEVC).
+
 The application loads both files through the normal probe/decoder path, waits
 for the first decoded frame of each source, runs the export, prints the absolute
 output path to stdout and exits with code 0 on success or 1 on failure. Optional
@@ -151,37 +168,51 @@ output path to stdout and exits with code 0 on success or 1 on failure. Optional
 choice even when the display probe reports SDR (useful for validation); the
 status bar then reports how many tiles actually hold an HDR swap chain, and
 unsupported colour spaces fall back to SDR. `--export-fps <fps>` overrides the output frame rate. `--export-max-dimension <px>`
-sets the longest edge of the decoded previews (64–4096, default 1280), which also
-determines the output resolution. `--export-mode` uses the
+sets the longest edge of the decoded previews (0–8192, default 1280; 0 keeps the
+source raster), which also determines the output resolution. `--export-mode` uses the
 CompareMode values: 1 Split, 2 Wipe, 3 Overlay, 4 Blink, 5 Difference; Grid (0)
-is rejected because it has no single comparison image.
+is rejected in this legacy two-source path because it has no single comparison
+image. Use `--export-view` for the current multi-source Grid view.
 
 ## Comparison export
 
-The top toolbar's **Export…** button writes the selected Reference/Candidate
-pair to an MP4 file. It uses the current compare mode, wipe position, overlay
-opacity and both per-source view transforms, and exports the full common
-duration of the two sources.
+The top toolbar's **Export…** button in Grid mode writes the current multi-source
+view: all visible sources, the same 1×2 / 1×3 / 2×2 / … grid as the preview,
+each tile's zoom/pan, and the current Crop-to-fill state. It exports the full
+common duration of all active sources. In Split, Wipe, Overlay, Blink or
+Difference mode it keeps the older behavior: the selected Reference/Candidate
+pair, the current compare mode, wipe position, overlay opacity and both
+per-source view transforms.
 
 - Offline composition and encoding run on a `QtConcurrent` worker; the status
   bar shows percentage progress and the button is disabled until the export
   finishes. Failures show the exporter error in a message box.
-- Both inputs are decoded with FFmpeg software decoders. Output frames are
+- All inputs are decoded with FFmpeg software decoders. Output frames are
   paired by PTS on the export timeline (never by frame index): each output time
   uses the newest source frame at or before it, and a missing source frame
   reuses the previous one.
-- Frames are converted to QImage at a maximum 1280-pixel long edge, composed
-  through `vcs::CompareEngine`, converted to `yuv420p` and encoded with libx264
-  (CRF 20). If libx264 cannot be opened, MPEG-4 Part 2 is used automatically.
-  The MP4 video timeline starts at PTS 0.
-- The output frame rate defaults to the reference stream rate and is clamped to
-  1–60 fps.
+- The windowed UI uses the original source raster (0 maximum-dimension cap), so
+  the test 4K sources produce 3840×2160 output. The legacy two-source CLI
+  default remains a 1280-pixel long edge unless `--export-max-dimension 0` is
+  passed. The output uses the largest source raster and highest source frame
+  rate; the two-source comparison path keeps the reference stream rate.
+- If any source is HEVC 10-bit, the output is HEVC Main10 10-bit 4:2:0. The
+  encoder tries `hevc_nvenc` (GPU, P010LE) first, then `libx265` (CPU), then
+  falls back to libx264. Other inputs use libx264 (CRF 20), then MPEG-4 Part 2.
+  The completion dialog reports the encoder and bit depth. The MP4 video
+  timeline starts at PTS 0.
+- The export zoom is resampled on the CPU with swscale Lanczos (the same
+  quality class as the hardware preview's Lanczos path). It interpolates the
+  visible source crop; it does not invent detail, so heavy zoom can look
+  softer. The composed RGB image is 8-bit even when the encoded stream is
+  10-bit.
+- The output frame rate is clamped to 1–60 fps.
 - There is no audio track.
 - HDR (PQ/HLG) sources go through the same libplacebo BT.2390 SDR BT.709 tone
   map as the preview. HDR output is not implemented.
-- Grid mode is rejected with an explicit error; Split/Wipe/Overlay/Blink/
-  Difference are supported. Blink alternates Reference and Candidate every
-  500 ms on the export timeline.
+- In the two-source comparison path, Split/Wipe/Overlay/Blink/Difference are
+  supported; Blink alternates Reference and Candidate every 500 ms on the
+  export timeline. Grid mode is handled by the multi-source view path above.
 
 ## Verified local build (Ninja)
 
@@ -220,6 +251,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_eight_sourc
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stress_eight_4k60.ps1        # 7 checks: 8 x 4K60, GPU/VRAM sampling, clock tracking
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_hdr_tonemap.ps1     # 12 checks x 3 runs: HDR tone map, play/seek/step, close
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_export.ps1          # 20 checks: Wipe + Difference MP4 export verified with ffprobe
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_export_view.ps1     # 84 checks: 2/3/4-source native grid, zoom, fill, HEVC Main10
 ```
 
 `validate_hdr_tonemap.ps1` needs a real HDR clip (default: the DJI Dolby Vision

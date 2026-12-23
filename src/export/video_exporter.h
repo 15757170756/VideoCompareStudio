@@ -7,8 +7,16 @@
 #include <QtGlobal>
 
 #include <functional>
+#include <vector>
 
 namespace vcs {
+
+struct VideoExportSource {
+    QString path;
+    // Input time = export timeline time + offsetSeconds.
+    double offsetSeconds = 0.0;
+    ViewTransform view;
+};
 
 // Offline comparison render request. The exporter decodes both inputs with
 // software decoders, composes one output frame per output-timeline tick using
@@ -34,9 +42,18 @@ struct VideoExportRequest {
     double differenceGain = 4.0;
     // Longest edge of each decoded preview frame. 1280 keeps memory bounded on
     // long 4K exports; the composed output inherits the largest component size.
+    // 0 keeps the source raster (the windowed UI uses native resolution).
     int maxDimension = 1280;
     ViewTransform referenceView;
     ViewTransform candidateView;
+
+    // When non-empty, export the current multi-source grid instead of the
+    // two-source comparison above. Every entry contributes one tile in source
+    // order; the output uses the largest source raster (subject to
+    // maxDimension) and each tile uses its own saved zoom/pan view. The window
+    // fills the export with this list when the compare mode is Grid.
+    std::vector<VideoExportSource> sources;
+    bool gridFill = false;
 };
 
 struct VideoExportResult {
@@ -50,6 +67,11 @@ struct VideoExportResult {
     double durationSeconds = 0.0;
     // True when libx264 was unavailable and the MPEG-4 Part 2 encoder was used.
     bool usedMpeg4 = false;
+    // Actual encoder chosen for this file, e.g. hevc_nvenc (GPU), libx265 or
+    // libx264. bitDepth is the encoded stream's bit depth (10 for Main10).
+    QString encoderName;
+    int bitDepth = 8;
+    bool usedGpu = false;
 };
 
 // Offline encoder. run() is synchronous and must be called from a worker

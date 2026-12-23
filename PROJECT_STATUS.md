@@ -4,6 +4,18 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Timeline slider, Video tab icon, native multi-source view export · 2026-12-23
+
+The timeline's leading stretch now pushes the seek slider down with the bottom-aligned transport buttons (at 3840×2160 UI scale the slider bottom is 6 px above the Play button top instead of floating at the top of the timeline bar). The **Videos** tab now uses a blue video/play icon matching the **Folders** tab.
+
+In the default **Grid** view, **Export…** now exports the current multi-source picture rather than only a selected pair: all visible sources in the same 1×2 / 1×3 / 2×2 / … layout, each source's own zoom/pan, and the current Fit/Crop-to-fill state. It uses the largest source raster (3840×2160 for the test data) and highest source frame rate (29.97 fps). Split/Wipe/Overlay/Blink/Difference still export the selected reference/candidate pair, now also at native windowed resolution. The legacy two-source CLI keeps its 1280 default unless `--export-max-dimension 0` is passed.
+
+Export encoding now follows the highest source profile: HEVC 10-bit inputs produce HEVC Main10 10-bit 4:2:0 at 4K/29.97. The encoder tries GPU `hevc_nvenc` (P010LE) first, then CPU `libx265`, then the existing libx264/MPEG-4 fallbacks; other inputs stay on libx264. The completion dialog reports encoder name, bit depth and GPU/CPU. Zoomed tiles are resampled with swscale Lanczos on CPU; it is high-quality interpolation, not recovered detail, and the composed QImage is still 8-bit RGB even though the encoded stream can be 10-bit. Export still has no audio track and no HDR output.
+
+New `scripts/validate_export_view.ps1` passed **84/84 checks** on real 4K clips: 2/3/4-source exports are all 3840×2160 HEVC Main10 `yuv420p10le` at 29.9697 fps with the expected preview-fit grid bounds (2-source 1080-row letterbox, 3-source 720-row, 4-source full 2×2), distinct tiles, Crop-to-fill full-frame output, and a 1.44× zoom matching the centered source crop (PSNR 39.09 dB). The encoder was `hevc_nvenc` GPU. `scripts/validate_scene_workflow.ps1` was rerun after the UI changes: **280 checks, 0 failures**. CTest is **37/37**.
+
+The display returned to 3840×2160, and the final four-source 4K60 Dolby Vision gate passed on the final `7F25CFAFFAAABD0F7A0DEF1F9307139D3659F3DAEB135D3157D3C423DBF5A44B` binary: all four tiles 60.00 distinct frames/s in every run, 4/4 runs, exit 0 (`out/verify-1219/dv-gate-export-view-validation.txt`). An earlier gate invocation without the Qt `bin`/plugin directories on PATH failed CTest with missing `Qt6Widgets.dll`; that was an environment error and the rerun above used the proper Qt environment.
+
 ## Scene browser: two automatic folder modes and real-data workflow · 2026-12-22
 
 The folder browser now has only **Single folder** (default) and **Compare folders**. The third `Single folder / by name`, the manual file list selection, `Files per scene` and `Open selected together` are hidden/removed from the UI. Single-folder mode groups every file by the leading number before the first underscore (`00_`, `01_`, ...) and includes every file of that number; model slots are sorted by the model token (Luna, Pocket3, Pocket4, Pocket4P) and scene sizes may vary. Compare-folders mode auto-adds every entered/browsed/dropped folder and auto-loads the first complete scene (exact relative names first, numeric prefix fallback); the `−` button removes a model and the new configuration auto-loads, so ModelA/ModelB → ModelA/ModelC only needs remove then add. Changing modes clears the previous folder layout. First successful comparison and every changed folder configuration auto-save a `.vcset.json`; reopening restores the saved start scene. Legacy mode 2 manifests still load as single-folder.
@@ -12,7 +24,7 @@ The folder browser now has only **Single folder** (default) and **Compare folder
 
 Also in this pass: the bottom-left timeline playback controls are bottom-aligned to the timeline's bottom edge (no 4 px bottom gap), and the in-picture HUD font sizes are smaller: filename 15→13 px, details 12→10 px, red note 18→15 px. `VCS_TRACE_VIEW=1` now logs unified-grid wheel/reset transforms as well.
 
-CTest is **37/37**. The 4K60 four-source gate attempt on this build did not pass because the active display had changed to the 1920×1080 `USB Mobile Monitor Virtual Display` (the VX2478-4K-HD monitor is not attached): the four-tile target halved (762×429 versus 1525×858) and frame rate fell to about 21 fps. Log: `out/verify-1219/dv-gate-scene-workflow-validation.txt`. The gate remains a release blocker and must be rerun once the 4K display is connected again.
+CTest is **37/37**. The 4K60 four-source gate attempt on this build did not pass because the active display had changed to the 1920×1080 `USB Mobile Monitor Virtual Display` (the VX2478-4K-HD monitor is not attached): the four-tile target halved (762×429 versus 1525×858) and frame rate fell to about 21 fps. Log: `out/verify-1219/dv-gate-scene-workflow-validation.txt`. After the 4K display was connected again, this gate was rerun on 2026-12-23 and passed (see the top section).
 
 ## Windowed screenshot and hard-vs-soft sharpness check · 2026-12-22
 

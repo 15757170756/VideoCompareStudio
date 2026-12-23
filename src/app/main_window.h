@@ -135,6 +135,7 @@ private:
     qint64 slotTotalFrames(int slot) const;
     double exportSourceOffsetSeconds(int slot) const;
     double exportEndSeconds() const;
+    double exportEndSecondsForSlots(const QVector<int>& exportSlots) const;
     ViewTransform activeViewTransform(int slot) const;
 
     static constexpr int MaxSources = 8;
@@ -207,6 +208,7 @@ private:
     bool inspectorEnabled_ = false;
     bool timelineEnabled_ = true;
     bool fullscreenMode_ = false;
+    bool gridFillMode_ = false;
 
     // Per-slot source model. Slots can be filled out of order by dragging a file
     // onto a specific tile; only the first activeSlotCount_ slots are visible.

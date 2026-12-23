@@ -95,7 +95,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_scene_workf
   Mobile Monitor Virtual Display（VX2478-4K-HD 未连接），gate 目标尺寸从
   1525×858 降到 762×429，只有约 21 fps，属于之前已知的 1080p 虚拟显示限制。
   该次失败日志保留在 `out\verify-1219\dv-gate-scene-workflow-validation.txt`；
-  接回 4K 显示器后要重新运行。
+  2026-12-23 接回 4K 显示器后重跑通过（每路 60.00 fps，4/4 runs）。
 
 ## 配套 UI 小改动（随这次一起检查）
 
@@ -104,3 +104,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_scene_workf
   底边 950→965，即贴在时间轴最下沿）。
 - 画面左上角 HUD：文件名 15→13 px、说明行 12→10 px、红色备注 18→15 px。
   只改字体，不改信息内容和缩放算法。
+- 2026-12-23：时间轴前导 stretch 把进度条也推到底部（滑块底边距播放按钮顶部约
+  6 px）；**视频** 标签页新增蓝色视频/播放图标，与 **文件夹** 图标匹配。
+
+## 导出当前画面的检查（2026-12-23 起）
+
+1. 用 2 路（`00` 场景）打开，不放大，点 **导出…**，保存为 MP4。完成对话框应显示
+   `3840×2160`、约 `29.97 fps`、编码器 `hevc_nvenc`、`10-bit · GPU`
+   （没有 NVIDIA 的机器可为 `libx265 · CPU`）。用播放器打开确认有两路，且
+   画布按预览 Fit 有上下黑边。
+2. 用 3 路打开并导出，确认 3 路都在，输出仍是 3840×2160，内容约 720 行。
+3. 用 4 路打开，在网格上做一次真实滚轮放大（例如 2 格→1.44×），点导出，
+   确认放大后的画面进入导出；导出结果应与不放大时不同。再测一次
+   **裁切填满** 开/关。
+4. 关闭软件重新启动后再重复一次，确认不是缓存或上次会话的结果。
+5. 无界面自动回归（每次都跑）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\validate_export_view.ps1
+```
+
+期望最后一行 `Export view validation checks: 84/84 passed`，exit 0；日志
+`out\verify-1219\export-view-validation.txt`。详细规格、放大算法、编码器回退
+顺序和限制见 [导出当前画面说明](export_view_zh.md)。

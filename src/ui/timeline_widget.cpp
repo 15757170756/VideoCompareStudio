@@ -30,11 +30,12 @@ TimelineWidget::TimelineWidget(QWidget* parent)
     : QWidget(parent)
 {
     auto* root = new QVBoxLayout(this);
-    // Keep the playback rows at the bottom edge of the window. The time label
-    // is taller than the buttons, so without bottom alignment the buttons sit
-    // visibly above that edge.
+    // Keep the playback rows at the bottom edge of the window. The leading
+    // stretch pushes both the seek slider and the buttons down together so the
+    // slider no longer floats at the top of a tall timeline bar.
     root->setContentsMargins(8, 2, 8, 0);
     root->setSpacing(3);
+    root->addStretch(1);
 
     slider_ = new QSlider(Qt::Horizontal, this);
     slider_->setAccessibleName(uiText("Timeline position"));

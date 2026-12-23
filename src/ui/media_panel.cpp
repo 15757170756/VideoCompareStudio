@@ -83,7 +83,7 @@ MediaPanel::MediaPanel(QWidget* parent)
         }
     });
     manualLayout->addWidget(listWidget_, 1);
-    tabs->addTab(manual, uiText("Videos"));
+    tabs->addTab(manual, videoIcon(), uiText("Videos"));
     auto* scroll = new QScrollArea(tabs);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
