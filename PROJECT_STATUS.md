@@ -4,6 +4,10 @@
 > Handoff revision: `0.3.1-harness-handoff-2026-11-28`  
 > Target: Windows 10/11 x64, MSVC 2022, C++20, Qt 6, FFmpeg, Direct3D 11.
 
+## Inspector rail cleanup · 2026-12-25
+
+Removed the duplicate vertical `INSPECTOR` tab at the far right of the window. The **Inspector** checkbox in the top toolbar remains the single open/close control for the right-hand inspector panel. A real UI Automation check confirmed the rail is absent and the toolbar toggle changes Off → On → Off, opening and closing the panel. CTest is **37/37** and the four-source 4K60 Dolby Vision gate passed again (exit 0, all runs near 60 fps per tile). New portable exe SHA-256: `18EFE824F542F7261B7E93BC927D8F2BDB18E8299C192845BF6956C5103BCB80`.
+
 ## Timeline slider, Video tab icon, native multi-source view export · 2026-12-23
 
 The timeline's leading stretch now pushes the seek slider down with the bottom-aligned transport buttons (at 3840×2160 UI scale the slider bottom is 6 px above the Play button top instead of floating at the top of the timeline bar). The **Videos** tab now uses a blue video/play icon matching the **Folders** tab.

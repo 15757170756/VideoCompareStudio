@@ -71,66 +71,6 @@ namespace {
 
 constexpr int WindowedPlaybackMargin = 6;
 
-class InspectorRail final : public QToolButton {
-public:
-    explicit InspectorRail(QWidget* parent) : QToolButton(parent) {}
-
-    QSize sizeHint() const override
-    {
-        const QFontMetrics metrics(font());
-        const QString label = text();
-        if (hasUprightLabel(label)) {
-            int glyphWidth = 0;
-            for (const auto character : label) {
-                glyphWidth = qMax(glyphWidth, metrics.horizontalAdvance(character));
-            }
-            return {qMax(28, glyphWidth + 12), lineHeight(metrics) * static_cast<int>(label.size()) + 12};
-        }
-        return {qMax(28, metrics.height() + 12), qMax(96, metrics.horizontalAdvance(label) + 16)};
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override
-    {
-        QStyleOptionToolButton option;
-        initStyleOption(&option);
-        const QString label = text();
-        if (hasUprightLabel(label)) {
-            QPainter painter(this);
-            painter.setFont(font());
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setBrush(underMouse() ? QColor(64, 68, 79) : QColor(52, 54, 62));
-            painter.setPen(QColor(67, 70, 80));
-            painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 9, 9);
-            const int line = lineHeight(painter.fontMetrics());
-            int y = (height() - line * static_cast<int>(label.size())) / 2;
-            painter.setPen(palette().buttonText().color());
-            for (const auto character : label) {
-                painter.drawText(QRect(0, y, width(), line), Qt::AlignCenter | Qt::TextSingleLine,
-                                 QString(character));
-                y += line;
-            }
-            return;
-        }
-        QStylePainter painter(this);
-        painter.translate(0, height());
-        painter.rotate(-90);
-        option.rect = QRect(0, 0, height(), width());
-        painter.drawComplexControl(QStyle::CC_ToolButton, option);
-    }
-
-private:
-    static bool hasUprightLabel(const QString& label)
-    {
-        return !label.isEmpty() && label.front().script() == QChar::Script_Han;
-    }
-
-    static int lineHeight(const QFontMetrics& metrics)
-    {
-        return metrics.height() + 4;
-    }
-};
-
 // Compact media clock for the small per-source caption under each slider.
 QString formatClock(double seconds)
 {
@@ -422,21 +362,8 @@ void MainWindow::buildUi()
     fullscreenTransportTimer_->setInterval(30);
     connect(fullscreenTransportTimer_, &QTimer::timeout, this, [this] { updateFullscreenTransport(); });
     centerSplitter->addWidget(inspectorScroll);
-    inspectorRail_ = new QWidget(centerSplitter);
-    inspectorRail_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
-    auto* railLayout = new QVBoxLayout(inspectorRail_);
-    railLayout->setContentsMargins(0, 0, 0, 0);
-    auto* inspectorTab = new InspectorRail(inspectorRail_);
-    inspectorTab->setText(uiText("INSPECTOR"));
-    inspectorTab->setAccessibleName(uiText("Toggle Inspector sidebar"));
-    inspectorTab->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    railLayout->addWidget(inspectorTab);
-    railLayout->addStretch();
-    centerSplitter->addWidget(inspectorRail_);
-    centerSplitter->setCollapsible(2, false);
-    connect(inspectorTab, &QToolButton::clicked, inspectorToggle_, &QToolButton::toggle);
     centerSplitter->setStretchFactor(0, 1);
-    centerSplitter->setSizes({1050, 340, 28});
+    centerSplitter->setSizes({1100, 340});
 
     mainSplitter->addWidget(mediaPanel_);
     mainSplitter->addWidget(centerSplitter);
@@ -880,7 +807,6 @@ void MainWindow::updatePanelVisibility()
     if (inspectorScroll_) {
         inspectorScroll_->setVisible(!fullscreenMode_ && inspectorEnabled_);
     }
-    if (inspectorRail_) inspectorRail_->setVisible(!fullscreenMode_);
     if (timeline_) {
         timeline_->setVisible(!fullscreenMode_ && timelineEnabled_);
     }

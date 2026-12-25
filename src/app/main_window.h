@@ -168,7 +168,6 @@ private:
     QWidget* topBar_ = nullptr;
     QToolButton* mediaToggle_ = nullptr;
     QToolButton* inspectorToggle_ = nullptr;
-    QWidget* inspectorRail_ = nullptr;
     QToolButton* timelineToggle_ = nullptr;
     QToolButton* fullscreenToggle_ = nullptr;
     QToolButton* infoToggle_ = nullptr;
